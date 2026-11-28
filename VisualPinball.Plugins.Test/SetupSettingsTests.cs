@@ -129,12 +129,17 @@ namespace VisualPinball.Plugins.Test
 					Assert.That(provider.Later, Is.False, "a snapshot, safe to read on a worker thread");
 				}
 			}
+			var swap = session.SwapOutputsAsync("ports", "1", "2", 1, default); PluginHostTests.Run(host, swap);
+			Assert.That(swap.Result.Success, Is.True); Assert.That(provider.Swapped, Is.EqualTo("ports:1>2x1"));
+			Assert.That(session.SwapOutputsAsync("ports", "1", "2", 0, default).Result.Success, Is.False, "nothing to swap");
+			Assert.That(session.HasEdits("outputs"), Is.False, "a swap takes effect without the draft");
 			Assert.Throws<ArgumentException>(() => host.CommitSettingAsync(factory, "outputs", new JValue("x")));
 			session.Reset(); Assert.That(session.HasEdits("outputs"), Is.False);
 			var plain = new TestFactory("plain") { SettingsProvider = new PlainProvider() };
 			using var plainSession = new PluginSettingsSession(plain, Host(plain).Configuration, "windows");
 			Assert.That(plainSession.DescribeOutputsAsync("ports", default).Result.Boards, Is.Empty);
 			Assert.That(plainSession.TestOutputAsync("ports", "1", default).Result.Success, Is.False);
+			Assert.That(plainSession.SwapOutputsAsync("ports", "1", "2", 1, default).Result.Success, Is.False);
 			var twice = new PluginOutputBoard("twice", "", new[] { new PluginOutput("1", 1, ""), new PluginOutput("1", 1, "") });
 			Assert.Throws<ArgumentException>(() => new PluginOutputMap(new[] { twice }), "a test could not tell the outputs apart");
 		}
@@ -148,9 +153,12 @@ namespace VisualPinball.Plugins.Test
 		}
 		private sealed class ProgressSink : IProgress<PluginActionProgress>
 		{ internal PluginActionProgress Last; public void Report(PluginActionProgress value) => Last = value; }
-		private sealed class Provider : IPluginSettingsProvider, IPluginSettingsInfoProvider, IPluginOutputMapProvider
+		private sealed class Provider : IPluginSettingsProvider, IPluginSettingsInfoProvider, IPluginOutputMapProvider, IPluginOutputRearranger
 		{
 			internal string? Tested;
+			internal string? Swapped;
+			public Task<PluginActionResult> SwapOutputsAsync(string provider, string first, string second, int count, PluginChoiceRequest request, CancellationToken cancellation)
+			{ Swapped = $"{provider}:{first}>{second}x{count}"; return Task.FromResult(new PluginActionResult(true, "Swapped")); }
 			internal PluginOutputLeases? Leases;
 			internal bool Later;
 			public Task<PluginOutputMap> DescribeOutputsAsync(string provider, PluginChoiceRequest request, CancellationToken cancellation)
