@@ -708,6 +708,12 @@ namespace VisualPinball.Plugins
 		/// runs. Never null.
 		/// </summary>
 		public IReadOnlyList<PluginResourceDescriptor> Resources { get; }
+		/// <summary>
+		/// A snapshot of what the host publishes to every plugin (<see cref="PluginCapabilities.Snapshot"/>), such as the Player's
+		/// output leases, so a settings page can work with the devices before a game ran. Safe to read on any thread. Filled by
+		/// the host and by the settings session when the host gave it one; null otherwise.
+		/// </summary>
+		public PluginCapabilities? Capabilities { get; set; }
 		/// <summary>Creates a request.</summary>
 		/// <param name="game">The game being configured, or null for global settings.</param>
 		/// <param name="settings">The effective settings to work with.</param>

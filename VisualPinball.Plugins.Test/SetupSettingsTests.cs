@@ -118,6 +118,17 @@ namespace VisualPinball.Plugins.Test
 			Assert.That(map.Result.Boards[0].Outputs.Select(output => output.Channel), Is.EqualTo(new[] { PluginOutputChannel.None, PluginOutputChannel.Red }));
 			var test = session.TestOutputAsync("ports", "2", default); PluginHostTests.Run(host, test);
 			Assert.That(test.Result.Success, Is.True); Assert.That(provider.Tested, Is.EqualTo("ports:2"));
+			Assert.That(provider.Leases, Is.Null, "without the host's capabilities, the provider gets none");
+			// the host's capabilities reach the provider, as they were when the session got them
+			var capabilities = new PluginCapabilities(); var leases = new PluginOutputLeases();
+			using (capabilities.Publish("vpe.outputs.v1", leases)) {
+				session.Capabilities = capabilities;
+				using (capabilities.Publish("vpe.later.v1", new object())) {
+					test = session.TestOutputAsync("ports", "1", default); PluginHostTests.Run(host, test);
+					Assert.That(provider.Leases, Is.SameAs(leases));
+					Assert.That(provider.Later, Is.False, "a snapshot, safe to read on a worker thread");
+				}
+			}
 			Assert.Throws<ArgumentException>(() => host.CommitSettingAsync(factory, "outputs", new JValue("x")));
 			session.Reset(); Assert.That(session.HasEdits("outputs"), Is.False);
 			var plain = new TestFactory("plain") { SettingsProvider = new PlainProvider() };
@@ -140,11 +151,18 @@ namespace VisualPinball.Plugins.Test
 		private sealed class Provider : IPluginSettingsProvider, IPluginSettingsInfoProvider, IPluginOutputMapProvider
 		{
 			internal string? Tested;
+			internal PluginOutputLeases? Leases;
+			internal bool Later;
 			public Task<PluginOutputMap> DescribeOutputsAsync(string provider, PluginChoiceRequest request, CancellationToken cancellation)
 				=> Task.FromResult(new PluginOutputMap(new[] { new PluginOutputBoard(provider, "", new[] {
 					new PluginOutput("1", 1, "Knocker"), new PluginOutput("2", 2, "Flasher", PluginOutputChannel.Red) }) }));
 			public Task<PluginActionResult> TestOutputAsync(string provider, string output, PluginChoiceRequest request, CancellationToken cancellation)
-			{ Tested = provider + ":" + output; return Task.FromResult(new PluginActionResult(true, "Pulsed")); }
+			{
+				Tested = provider + ":" + output;
+				Leases = request.Capabilities?.Find<PluginOutputLeases>("vpe.outputs.v1");
+				Later = request.Capabilities?.Find<object>("vpe.later.v1") != null;
+				return Task.FromResult(new PluginActionResult(true, "Pulsed"));
+			}
 			public Task<PluginInfo> DescribeAsync(string provider, PluginChoiceRequest request, CancellationToken cancellation)
 				=> Task.FromResult(new PluginInfo(provider, PluginInfoTone.Good, new[] { new KeyValuePair<string, string>("Count", "1") }, new[] { "undo" }));
 			internal PluginPackageReference? Package;
