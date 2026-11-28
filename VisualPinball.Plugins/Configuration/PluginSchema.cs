@@ -149,6 +149,8 @@ namespace VisualPinball.Plugins
 		/// <c>PUPVideos</c> library folder.
 		/// </remarks>
 		public bool FullWidth { get; set; }
+		/// <summary>The label of the button that adds an item to a <see cref="SettingKind.Collection"/>, such as <c>Add a controller</c>; <c>Add item</c> when empty.</summary>
+		public string AddLabel { get; set; } = "";
 		/// <summary>Optional previous setting in guided launch setup. Enables changing an earlier choice when setup resumes at this field.</summary>
 		public string SetupPrevious { get; set; } = "";
 		/// <summary>For an Action field, runs it without another confirmation when a launch check requires it during guided setup.</summary>
@@ -892,6 +894,12 @@ namespace VisualPinball.Plugins
 		/// state, such as undo without a previous configuration. The Player shows their buttons disabled; other ids are ignored.
 		/// </summary>
 		public IReadOnlyCollection<string> UnavailableActions { get; }
+		/// <summary>
+		/// The ids of other top-level fields of the same group that have nothing to offer in this state, such as settings for
+		/// controllers the configuration does not have. The Player hides them, with the actions attached to them; other ids are
+		/// ignored.
+		/// </summary>
+		public IReadOnlyCollection<string> HiddenFields { get; set; } = Array.Empty<string>();
 		/// <summary>Creates the information of an <see cref="SettingKind.Info"/> field.</summary>
 		/// <param name="summary">The headline.</param>
 		/// <param name="tone">How the headline is marked.</param>
@@ -951,6 +959,11 @@ namespace VisualPinball.Plugins
 		public string Label { get; }
 		/// <summary>The colour it drives of an RGB toy, or <see cref="PluginOutputChannel.None"/>.</summary>
 		public PluginOutputChannel Channel { get; }
+		/// <summary>
+		/// A short remark the Player shows with the output, such as that what is wired to it was moved here from another output;
+		/// empty for none.
+		/// </summary>
+		public string Note { get; set; } = "";
 		/// <summary>Creates an output.</summary>
 		/// <param name="id">What the test gets; see <see cref="Id"/>.</param>
 		/// <param name="number">The number on its board.</param>
@@ -969,6 +982,11 @@ namespace VisualPinball.Plugins
 		public string Detail { get; }
 		/// <summary>The outputs in board order.</summary>
 		public IReadOnlyList<PluginOutput> Outputs { get; }
+		/// <summary>
+		/// Whether what is wired to its outputs can be moved between them, through <see cref="IPluginOutputRearranger"/>; for
+		/// cabling that differs from what the configuration says.
+		/// </summary>
+		public bool Rearrangeable { get; set; }
 		/// <summary>Creates a board.</summary>
 		/// <param name="title">The board's name.</param>
 		/// <param name="detail">Where it is set up or how it is connected, or null for nothing.</param>
@@ -1030,5 +1048,31 @@ namespace VisualPinball.Plugins
 		/// <param name="cancellation">Cancelled when the page is closed; leave the output off and throw <see cref="OperationCanceledException"/>.</param>
 		/// <returns>The result to show; <see cref="PluginActionResult.Changes"/> is ignored.</returns>
 		Task<PluginActionResult> TestOutputAsync(string provider, string output, PluginChoiceRequest request, CancellationToken cancellation);
+	}
+
+	/// <summary>
+	/// Implemented, in addition to <see cref="IPluginOutputMapProvider"/>, by a provider whose boards can be rearranged
+	/// (<see cref="PluginOutputBoard.Rearrangeable"/>): what is wired to outputs moves between them, such as a knocker the
+	/// configuration puts on output 16 but that is cabled to output 14.
+	/// </summary>
+	/// <remarks>
+	/// A swap takes effect at once, like a test, without the settings page's Apply: the plugin keeps the arrangement itself, and
+	/// the Player draws the map again afterwards. The same threading rules as for <see cref="IPluginOutputMapProvider"/> apply.
+	/// </remarks>
+	public interface IPluginOutputRearranger
+	{
+		/// <summary>
+		/// Swaps what is wired to two runs of outputs of one board: <paramref name="count"/> outputs from <paramref name="first"/>
+		/// on, in board order, with as many from <paramref name="second"/> on, such as the three of an RGB toy. The runs don't
+		/// overlap.
+		/// </summary>
+		/// <param name="provider">The field's <see cref="PluginField.Provider"/>.</param>
+		/// <param name="first">The <see cref="PluginOutput.Id"/> where the first run starts.</param>
+		/// <param name="second">The <see cref="PluginOutput.Id"/> where the second run starts.</param>
+		/// <param name="count">How many outputs each run has, at least 1.</param>
+		/// <param name="request">The game, table and draft settings; <see cref="PluginChoiceRequest.Resources"/> is empty.</param>
+		/// <param name="cancellation">Cancelled when the page is closed.</param>
+		/// <returns>The result to show; <see cref="PluginActionResult.Changes"/> is ignored.</returns>
+		Task<PluginActionResult> SwapOutputsAsync(string provider, string first, string second, int count, PluginChoiceRequest request, CancellationToken cancellation);
 	}
 }

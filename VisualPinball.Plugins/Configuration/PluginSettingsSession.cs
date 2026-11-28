@@ -202,6 +202,20 @@ namespace VisualPinball.Plugins
 			=> (_factory.SettingsProvider as IPluginOutputMapProvider)?.TestOutputAsync(provider, output, Request(Effective), cancellation)
 				?? Task.FromResult(new PluginActionResult(false, "This plugin cannot test outputs."));
 		/// <summary>
+		/// Swaps what is wired to two runs of outputs of an <see cref="SettingKind.Outputs"/> field through
+		/// <see cref="IPluginOutputRearranger.SwapOutputsAsync"/>. Takes effect at once; the draft is not involved.
+		/// </summary>
+		/// <param name="provider">The field's <see cref="PluginField.Provider"/>.</param>
+		/// <param name="first">The <see cref="PluginOutput.Id"/> where the first run starts.</param>
+		/// <param name="second">The <see cref="PluginOutput.Id"/> where the second run starts.</param>
+		/// <param name="count">How many outputs each run has.</param>
+		/// <param name="cancellation">Passed to the provider.</param>
+		/// <returns>The provider's result, or a failure when the plugin cannot rearrange outputs.</returns>
+		public Task<PluginActionResult> SwapOutputsAsync(string provider, string first, string second, int count, CancellationToken cancellation)
+			=> count < 1 ? Task.FromResult(new PluginActionResult(false, "Nothing to swap."))
+				: (_factory.SettingsProvider as IPluginOutputRearranger)?.SwapOutputsAsync(provider, first, second, count, Request(Effective), cancellation)
+				?? Task.FromResult(new PluginActionResult(false, "This plugin cannot rearrange outputs."));
+		/// <summary>
 		/// Runs the action of an action field through <see cref="IPluginSettingsProvider.RunActionAsync"/>, such as PinUP locating
 		/// LibVLC. When it succeeds and returns <see cref="PluginActionResult.Changes"/>, the values of the fields editable in this
 		/// scope are put into the draft as pending edits; the user still has to apply them.
