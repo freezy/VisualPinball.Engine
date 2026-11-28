@@ -37,12 +37,9 @@ namespace VisualPinball.Unity
 
 		public InputManager()
 		{
-			_asset = UnityEngine.Resources.Load<InputActionAsset>(RESOURCE_NAME);
-
-			if (_asset == null)
-			{
-				_asset = GetDefaultInputActionAsset();
-			}
+			// a copy of the project's bindings: what a host takes off this table's actions stays with this table
+			var asset = UnityEngine.Resources.Load<InputActionAsset>(RESOURCE_NAME);
+			_asset = asset != null ? UnityEngine.Object.Instantiate(asset) : GetDefaultInputActionAsset();
 		}
 
 		public InputManager(string directory)
@@ -121,18 +118,18 @@ namespace VisualPinball.Unity
 		}
 
 		/// <summary>
-		/// Takes the keyboard off an action, for a host that binds its own key to what the action does. The
-		/// action's other bindings stay.
+		/// Takes every device off an action, for a host that does what the action does itself, on inputs its
+		/// user chose.
 		/// </summary>
-		public void DisableKeyboardBindings(string mapName, string actionName)
+		public void DisableBindings(string mapName, string actionName)
 		{
 			var action = FindAction(mapName, actionName);
 			if (action == null) {
 				return;
 			}
 			for (var i = 0; i < action.bindings.Count; i++) {
-				var path = action.bindings[i].path;
-				if (path != null && path.StartsWith("<Keyboard>", StringComparison.OrdinalIgnoreCase)) {
+				// a composite has no control of its own, its parts do
+				if (!action.bindings[i].isComposite) {
 					action.ApplyBindingOverride(i, new InputBinding { overridePath = string.Empty });
 				}
 			}

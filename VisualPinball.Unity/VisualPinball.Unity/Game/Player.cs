@@ -261,8 +261,8 @@ namespace VisualPinball.Unity
 
 			BallManager = new BallManager(GetComponentInChildren<PhysicsEngine>(), this, Playfield.transform);
 			_inputManager = new InputManager();
-			if (_slowMotionKeyReleased) {
-				_inputManager.DisableKeyboardBindings(InputConstants.MapDebug, InputConstants.ActionSlowMotion);
+			if (_timeScaleInputReleased) {
+				ApplyTimeScaleInputRelease();
 			}
 			EnsureSimulationThreadComponent();
 
@@ -769,17 +769,25 @@ namespace VisualPinball.Unity
 		#endregion
 
 		/// <summary>
-		/// Takes the keyboard off slow motion. A host with its own key bindings holds the time scale down
-		/// itself, on the key its user chose.
+		/// Takes the table's own speed controls, slow motion and time lapse, off every input device. A host
+		/// with its own bindings sets the time scale itself, on the inputs its user chose. Otherwise their
+		/// default bindings keep working next to the host's, such as the gamepad's left stick, which also
+		/// nudges.
 		/// </summary>
 		public void ReleaseSlowMotionKey()
 		{
 			// a host may ask before the table is active, when there is no input manager yet: Awake applies it then
-			_slowMotionKeyReleased = true;
-			_inputManager?.DisableKeyboardBindings(InputConstants.MapDebug, InputConstants.ActionSlowMotion);
+			_timeScaleInputReleased = true;
+			ApplyTimeScaleInputRelease();
 		}
 
-		private bool _slowMotionKeyReleased;
+		private bool _timeScaleInputReleased;
+
+		private void ApplyTimeScaleInputRelease()
+		{
+			_inputManager?.DisableBindings(InputConstants.MapDebug, InputConstants.ActionSlowMotion);
+			_inputManager?.DisableBindings(InputConstants.MapDebug, InputConstants.ActionTimeLapse);
+		}
 
 		private void HandleInput(object obj, InputActionChange change)
 		{
