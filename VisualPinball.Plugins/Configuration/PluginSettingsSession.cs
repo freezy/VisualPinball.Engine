@@ -155,7 +155,14 @@ namespace VisualPinball.Plugins
 			return _factory.Schema.Validate(effective).Concat(_factory.SettingsProvider?.Validate(Request(effective)) ?? Array.Empty<PluginValidationIssue>()).ToArray();
 		}
 		private PluginChoiceRequest Request(PluginSettingsSnapshot settings, IReadOnlyList<PluginResourceDescriptor>? resources = null)
-			=> new PluginChoiceRequest(Game, settings, _platform, resources) { Package = Package };
+			=> new PluginChoiceRequest(Game, settings, _platform, resources) { Package = Package, Capabilities = Capabilities };
+		/// <summary>
+		/// The host's capabilities, passed on to the plugin in every request (<see cref="PluginChoiceRequest.Capabilities"/>). The
+		/// Player sets <see cref="PluginHost.Capabilities"/>. Set it on the owner thread: the session keeps a snapshot of what is
+		/// published then, since it builds requests on worker threads too.
+		/// </summary>
+		public PluginCapabilities? Capabilities { get => _capabilities; set => _capabilities = value?.Snapshot(); }
+		private PluginCapabilities? _capabilities;
 		/// <summary>
 		/// Lists the items a choice or screen layout field can select, through the plugin's
 		/// <see cref="IPluginSettingsProvider.DiscoverAsync"/>, based on the draft's effective values, <see cref="Package"/> and the

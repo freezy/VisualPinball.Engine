@@ -68,7 +68,7 @@ namespace VisualPinball.Plugins
 					var settings = Configuration.Effective(descriptor, factory.Schema, game);
 					var package = new PluginPackageReference(packagePath, title);
 					issues.AddRange(factory.Schema.Validate(settings));
-					issues.AddRange(factory.SettingsProvider?.Validate(new PluginChoiceRequest(game, settings, Platform) { Package = package }) ?? Array.Empty<PluginValidationIssue>());
+					issues.AddRange(factory.SettingsProvider?.Validate(new PluginChoiceRequest(game, settings, Platform) { Package = package, Capabilities = Capabilities.Snapshot() }) ?? Array.Empty<PluginValidationIssue>());
 					if (issues.Count == 0) {
 						using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
 						deadline.CancelAfter(StartupTimeout);

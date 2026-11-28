@@ -78,5 +78,15 @@ namespace VisualPinball.Plugins
 		/// Nothing is published under <paramref name="id"/>, or the service does not implement <typeparamref name="T"/>.
 		/// </exception>
 		public T Require<T>(string id) where T : class => Find<T>(id) ?? throw new InvalidOperationException("Required capability is unavailable: " + id);
+		/// <summary>
+		/// A copy of what is published now, for code that looks capabilities up on another thread, such as a settings provider
+		/// in <see cref="PluginChoiceRequest.Capabilities"/>. Take it on the owner thread; it does not follow later publishing.
+		/// </summary>
+		public PluginCapabilities Snapshot()
+		{
+			var copy = new PluginCapabilities();
+			foreach (var service in _services) copy._services.Add(service.Key, service.Value);
+			return copy;
+		}
 	}
 }

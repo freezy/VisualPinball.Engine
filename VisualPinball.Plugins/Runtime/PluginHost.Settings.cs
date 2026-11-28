@@ -110,8 +110,8 @@ namespace VisualPinball.Plugins
 				if (issues.Count > 0) return new PluginActionResult(false, string.Join("\n", issues.Select(issue => issue.Field + ": " + issue.Message)));
 				// Providers validate on the owner thread. Existing unrelated errors must not disable other shared controls.
 				if (single != null && factory.SettingsProvider != null) {
-					var before = factory.SettingsProvider.Validate(new PluginChoiceRequest(game, prepared.Before!, Platform) { Package = package }).ToArray();
-					var providerIssues = factory.SettingsProvider.Validate(new PluginChoiceRequest(game, prepared.Effective, Platform) { Package = package })
+					var before = factory.SettingsProvider.Validate(new PluginChoiceRequest(game, prepared.Before!, Platform) { Package = package, Capabilities = Capabilities.Snapshot() }).ToArray();
+					var providerIssues = factory.SettingsProvider.Validate(new PluginChoiceRequest(game, prepared.Effective, Platform) { Package = package, Capabilities = Capabilities.Snapshot() })
 						.Where(issue => string.IsNullOrEmpty(issue.Field) || issue.Field == single.Id || issue.Field.StartsWith(single.Id + ".", StringComparison.Ordinal)
 							|| issue.Field.StartsWith(single.Id + "[", StringComparison.Ordinal)
 							|| !before.Any(previousIssue => previousIssue.Field == issue.Field && previousIssue.Message == issue.Message)).ToArray();
@@ -120,7 +120,7 @@ namespace VisualPinball.Plugins
 				}
 				if (single != null && !single.Visible(prepared.Effective)) return new PluginActionResult(false, "This setting is currently unavailable.");
 				if (single != null && factory.SettingsProvider != null) {
-					var request = new PluginChoiceRequest(game, prepared.Effective, Platform, Resources.Snapshot()) { Package = package };
+					var request = new PluginChoiceRequest(game, prepared.Effective, Platform, Resources.Snapshot()) { Package = package, Capabilities = Capabilities.Snapshot() };
 					foreach (var binding in PluginSettingsSession.ChoiceBindings(new[] { single }, prepared.Effective)) {
 						var selections = binding.Field.Kind == SettingKind.ScreenLayout ? (binding.Value as JArray)?.OfType<JObject>().Select(item => item.Value<string>("screen") ?? "").ToArray() ?? Array.Empty<string>()
 							: binding.Field.Multiple ? (binding.Value as JArray)?.Select(item => item.ToString()).ToArray() ?? Array.Empty<string>() : new[] { binding.Value?.ToString() ?? "" };
