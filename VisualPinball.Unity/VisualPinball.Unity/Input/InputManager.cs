@@ -35,9 +35,6 @@ namespace VisualPinball.Unity
 
 		private InputActionAsset _asset;
 
-		// what a host took off the project's actions, and what was there before
-		private readonly List<(InputAction Action, int Binding, InputBinding Previous)> _released = new();
-
 		public InputManager()
 		{
 			_asset = UnityEngine.Resources.Load<InputActionAsset>(RESOURCE_NAME);
@@ -92,7 +89,6 @@ namespace VisualPinball.Unity
 		{
 			InputSystem.onActionChange -= action;
 			_asset.Disable();
-			RestoreBindings();
 		}
 
 		public List<string> GetActionMapNames()
@@ -125,49 +121,21 @@ namespace VisualPinball.Unity
 		}
 
 		/// <summary>
-		/// Takes every device off an action, for a host that does what the action does itself, on inputs its
-		/// user chose. <see cref="Disable"/> puts the bindings back.
+		/// Takes the keyboard off an action, for a host that binds its own key to what the action does. The
+		/// action's other bindings stay.
 		/// </summary>
-		public void DisableBindings(string mapName, string actionName)
+		public void DisableKeyboardBindings(string mapName, string actionName)
 		{
 			var action = FindAction(mapName, actionName);
 			if (action == null) {
 				return;
 			}
 			for (var i = 0; i < action.bindings.Count; i++) {
-				// a composite has no control of its own, its parts do
-				if (action.bindings[i].isComposite) {
-					continue;
+				var path = action.bindings[i].path;
+				if (path != null && path.StartsWith("<Keyboard>", StringComparison.OrdinalIgnoreCase)) {
+					action.ApplyBindingOverride(i, new InputBinding { overridePath = string.Empty });
 				}
-				var binding = i;
-				var current = action.bindings[binding];
-				var index = _released.FindIndex(released => released.Action == action && released.Binding == binding);
-				if (index < 0) {
-					_released.Add((action, binding, current));
-				} else if (current.overridePath != string.Empty) {
-					// rebound since it was released: the newer binding is what comes back
-					_released[index] = (action, binding, current);
-				}
-				action.ApplyBindingOverride(binding, new InputBinding { overridePath = string.Empty });
 			}
-		}
-
-		// The asset is the project's own: actions elsewhere, such as a plunger's analog input, reference it, and the
-		// next player uses it too.
-		private void RestoreBindings()
-		{
-			foreach (var (action, binding, previous) in _released) {
-				// rebound meanwhile: that binding stays
-				if (action.bindings[binding].overridePath != string.Empty) {
-					continue;
-				}
-				action.ApplyBindingOverride(binding, new InputBinding {
-					overridePath = previous.overridePath,
-					overrideInteractions = previous.overrideInteractions,
-					overrideProcessors = previous.overrideProcessors,
-				});
-			}
-			_released.Clear();
 		}
 
 		public InputAction FindAction(string mapName, string actionName)
@@ -252,8 +220,8 @@ namespace VisualPinball.Unity
 			map = new InputActionMap(InputConstants.MapDebug);
 			map.AddAction(InputConstants.ActionCreateBall, InputActionType.Button, "<Keyboard>/b");
 			map.AddAction(InputConstants.ActionKicker, InputActionType.Button, "<Keyboard>/n");
-			map.AddAction(InputConstants.ActionSlowMotion, InputActionType.Button, "<Keyboard>/s").AddBinding("<Gamepad>/leftStick/down");
-			map.AddAction(InputConstants.ActionTimeLapse, InputActionType.Button, "<Gamepad>/leftStick/up");
+			map.AddAction(InputConstants.ActionSlowMotion, InputActionType.Button, "<Keyboard>/s");
+			map.AddAction(InputConstants.ActionTimeLapse, InputActionType.Button);
 
 			asset.AddActionMap(map);
 
