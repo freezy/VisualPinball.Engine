@@ -33,6 +33,10 @@ namespace VisualPinball.Unity
 
 		private static readonly Logger Logger = LogManager.GetCurrentClassLogger();
 
+		// The actions go off with the last listener: disabling them cancels the ones held, such as the plunger key
+		// that quit the table, and those cancellations would reach the listeners still there, of a table half gone.
+		private readonly HashSet<Action<object, InputActionChange>> _listeners = new();
+
 		private InputActionAsset _asset;
 
 		public InputManager()
@@ -82,12 +86,19 @@ namespace VisualPinball.Unity
 		public void Enable(Action<object, InputActionChange> action)
 		{
 			_asset.Enable();
-			InputSystem.onActionChange += action;
+			if (_listeners.Add(action)) {
+				InputSystem.onActionChange += action;
+			}
 		}
 
 		public void Disable(Action<object, InputActionChange> action)
 		{
-			InputSystem.onActionChange -= action;
+			if (_listeners.Remove(action)) {
+				InputSystem.onActionChange -= action;
+			}
+			if (_listeners.Count > 0) {
+				return;
+			}
 			_asset.Disable();
 		}
 

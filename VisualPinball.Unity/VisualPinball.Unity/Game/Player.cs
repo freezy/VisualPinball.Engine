@@ -499,6 +499,14 @@ namespace VisualPinball.Unity
 				i.OnDestroy();
 			}
 
+			// before the input actions go off with the last of the listeners below, which cancels the ones held
+			foreach (var (action, callback) in _actions) {
+				action.performed -= callback;
+			}
+			foreach (var (action, callback) in _canceledActions) {
+				action.canceled -= callback;
+			}
+
 			InputSystem.onBeforeUpdate -= OnBeforeInputUpdate;
 			_inputManager.Disable(HandleInput);
 			_coilPlayer.OnDestroy();
@@ -506,13 +514,6 @@ namespace VisualPinball.Unity
 			_lampPlayer.OnDestroy();
 			_wirePlayer.OnDestroy();
 			_displayPlayer.OnDestroy();
-
-			foreach (var (action, callback) in _actions) {
-				action.performed -= callback;
-			}
-			foreach (var (action, callback) in _canceledActions) {
-				action.canceled -= callback;
-			}
 		}
 
 		#endregion

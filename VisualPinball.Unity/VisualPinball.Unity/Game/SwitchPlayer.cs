@@ -187,9 +187,7 @@ namespace VisualPinball.Unity
 
 		public void OnDestroy()
 		{
-			if (_keySwitchAssignments.Count > 0) {
-				_inputManager.Disable(HandleKeyInput);
-			}
+			_inputManager.Disable(HandleKeyInput);
 		}
 	}
 
