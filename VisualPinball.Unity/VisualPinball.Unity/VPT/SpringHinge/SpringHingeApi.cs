@@ -89,7 +89,9 @@ namespace VisualPinball.Unity
 			}
 		}
 
-		bool IApiColliderGenerator.IsColliderAvailable => _colliderComponent && _colliderComponent.IsCollidable;
+		// whether it has a collider, not whether that is enabled yet: the hinge registers in its Awake, often before the collider
+		// component on the same object is enabled, and its hits need a handler once the physics engine builds the collider
+		bool IApiColliderGenerator.IsColliderAvailable => _colliderComponent;
 
 		void IApiColliderGenerator.CreateColliders(ref ColliderReference colliders,
 			float4x4 translateWithinPlayfieldMatrix, float margin)
