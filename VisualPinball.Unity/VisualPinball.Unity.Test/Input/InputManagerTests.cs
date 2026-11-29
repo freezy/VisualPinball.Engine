@@ -6,6 +6,7 @@
 using System.IO;
 using System.Linq;
 using NUnit.Framework;
+using UnityEngine.InputSystem;
 using VisualPinball.Engine.Common;
 
 namespace VisualPinball.Unity.Test
@@ -54,5 +55,47 @@ namespace VisualPinball.Unity.Test
 			Assert.That(leftFlipper.bindings.Select(b => b.effectivePath), Is.EqualTo(leftFlipper.bindings.Select(b => b.path)));
 			Assert.That(leftFlipper.bindings.Select(b => b.effectivePath), Has.Some.StartsWith("<Gamepad>"));
 		}
+
+		[Test]
+		public void StoppingThePlayerPutsTheBindingsBack()
+		{
+			var inputManager = DefaultBindings();
+			var slowMotion = inputManager.FindAction(InputConstants.MapDebug, InputConstants.ActionSlowMotion);
+			// an override that was there before the host took the action
+			slowMotion.ApplyBindingOverride(0, "<Keyboard>/x");
+			var before = slowMotion.bindings.Select(b => b.effectivePath).ToArray();
+
+			inputManager.DisableBindings(InputConstants.MapDebug, InputConstants.ActionSlowMotion);
+			inputManager.DisableBindings(InputConstants.MapDebug, InputConstants.ActionSlowMotion);
+			Assert.That(slowMotion.bindings.Select(b => b.effectivePath), Is.All.Empty);
+			inputManager.Disable(OnActionChange);
+
+			Assert.That(slowMotion.bindings.Select(b => b.effectivePath), Is.EqualTo(before));
+			Assert.That(slowMotion.bindings[0].overridePath, Is.EqualTo("<Keyboard>/x"));
+			Assert.That(slowMotion.bindings[1].overridePath, Is.Null);
+		}
+
+		[Test]
+		public void BindingsReboundAfterTheReleaseStay()
+		{
+			var inputManager = DefaultBindings();
+			var slowMotion = inputManager.FindAction(InputConstants.MapDebug, InputConstants.ActionSlowMotion);
+
+			inputManager.DisableBindings(InputConstants.MapDebug, InputConstants.ActionSlowMotion);
+			slowMotion.ApplyBindingOverride(0, "<Keyboard>/y");
+			inputManager.Disable(OnActionChange);
+			Assert.That(slowMotion.bindings[0].overridePath, Is.EqualTo("<Keyboard>/y"));
+			Assert.That(slowMotion.bindings[1].overridePath, Is.Null);
+
+			// released again after a rebinding: the rebinding comes back
+			inputManager.DisableBindings(InputConstants.MapDebug, InputConstants.ActionSlowMotion);
+			slowMotion.ApplyBindingOverride(0, "<Keyboard>/z");
+			inputManager.DisableBindings(InputConstants.MapDebug, InputConstants.ActionSlowMotion);
+			inputManager.Disable(OnActionChange);
+			Assert.That(slowMotion.bindings[0].overridePath, Is.EqualTo("<Keyboard>/z"));
+			Assert.That(slowMotion.bindings[1].overridePath, Is.Null);
+		}
+
+		private static void OnActionChange(object obj, InputActionChange change) { }
 	}
 }
