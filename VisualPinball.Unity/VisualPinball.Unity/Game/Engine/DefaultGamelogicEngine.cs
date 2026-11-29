@@ -224,14 +224,16 @@ namespace VisualPinball.Unity
 				_frameSent = true;
 			}
 
-			if (Keyboard.current.fKey.wasPressedThisFrame) {
-				Logger.Info("Flippers disabled.");
-				_flippersEnabled = false;
-			}
-
-			if (Keyboard.current.fKey.wasReleasedThisFrame) {
-				Logger.Info("Flippers enabled.");
-				_flippersEnabled = true;
+			// the flippers are off while F is held, and on without a keyboard (in batch mode, or one that was unplugged)
+			var keyboard = Keyboard.current;
+			var flippersEnabled = keyboard == null || !keyboard.fKey.isPressed;
+			if (flippersEnabled != _flippersEnabled) {
+				_flippersEnabled = flippersEnabled;
+				if (flippersEnabled) {
+					Logger.Info("Flippers enabled.");
+				} else {
+					Logger.Info("Flippers disabled.");
+				}
 			}
 		}
 
