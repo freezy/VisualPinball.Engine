@@ -264,6 +264,25 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void AHingeTakesItsHitsBeforeItsColliderIsEnabled()
+		{
+			// the hinge registers in its Awake, which can run before the collider component on the same object is enabled
+			var gameObject = new GameObject("spring-hinge-registration-test");
+			try {
+				gameObject.SetActive(false);
+				var hinge = gameObject.AddComponent<SpringHingeComponent>();
+				var collider = gameObject.AddComponent<SpringHingeColliderComponent>();
+				collider.HalfExtents = new Vector3(10f, 20f, 30f);
+				Assert.That(collider.isActiveAndEnabled, Is.False);
+
+				IApiColliderGenerator api = new SpringHingeApi(hinge, null);
+				Assert.That(api.IsColliderAvailable, Is.True, "without it, the player has no handler for the hinge's hits");
+			} finally {
+				UnityEngine.Object.DestroyImmediate(gameObject);
+			}
+		}
+
+		[Test]
 		public void GeneratorRejectsShearedBoxFrame()
 		{
 			var gameObject = new GameObject("spring-hinge-sheared-test");
