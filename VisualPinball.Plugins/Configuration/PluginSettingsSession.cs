@@ -241,6 +241,22 @@ namespace VisualPinball.Plugins
 				: (_factory.SettingsProvider as IPluginOutputAssigner)?.AddToyAsync(provider, output, name.Trim(), Request(Effective), cancellation)
 				?? Task.FromResult(new PluginActionResult(false, "This plugin cannot add toys."));
 		/// <summary>
+		/// Sets what makes an output of an <see cref="SettingKind.Outputs"/> field fire in the session's game, or gives it back to
+		/// the configuration, through <see cref="IPluginOutputTriggerEditor.SetTriggerAsync"/>. Takes effect at once; the draft is
+		/// not involved.
+		/// </summary>
+		/// <param name="provider">The field's <see cref="PluginField.Provider"/>.</param>
+		/// <param name="output">The <see cref="PluginOutput.Id"/> of the output.</param>
+		/// <param name="trigger">
+		/// The trigger, surrounding spaces left out; empty for nothing to fire it in this game; null for what the configuration says.
+		/// </param>
+		/// <param name="cancellation">Passed to the provider.</param>
+		/// <returns>The provider's result, or a failure outside a game or when the plugin cannot change triggers.</returns>
+		public Task<PluginActionResult> SetOutputTriggerAsync(string provider, string output, string? trigger, CancellationToken cancellation)
+			=> !Game.HasValue ? Task.FromResult(new PluginActionResult(false, "Choose a game first: a trigger is changed for one game."))
+				: (_factory.SettingsProvider as IPluginOutputTriggerEditor)?.SetTriggerAsync(provider, output, trigger?.Trim(), Request(Effective), cancellation)
+				?? Task.FromResult(new PluginActionResult(false, "This plugin cannot change what makes its outputs fire."));
+		/// <summary>
 		/// Runs the action of an action field through <see cref="IPluginSettingsProvider.RunActionAsync"/>, such as PinUP locating
 		/// LibVLC. When it succeeds and returns <see cref="PluginActionResult.Changes"/>, the values of the fields editable in this
 		/// scope are put into the draft as pending edits; the user still has to apply them.

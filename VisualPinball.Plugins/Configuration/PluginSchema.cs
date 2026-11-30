@@ -969,6 +969,13 @@ namespace VisualPinball.Plugins
 		/// three outputs of an RGB toy; empty for none, or when the board lists no toys.
 		/// </summary>
 		public string Toy { get; set; } = "";
+		/// <summary>
+		/// For a game: what makes the output fire in it, as the plugin writes it, such as <c>S28 Blink</c> for while solenoid 28
+		/// is on; empty when nothing does, and outside a game. Of an RGB toy, its first output has it.
+		/// </summary>
+		public string Trigger { get; set; } = "";
+		/// <summary>Whether <see cref="Trigger"/> is the user's own for the game instead of the configuration's.</summary>
+		public bool TriggerChanged { get; set; }
 		/// <summary>Creates an output.</summary>
 		/// <param name="id">What the test gets; see <see cref="Id"/>.</param>
 		/// <param name="number">The number on its board.</param>
@@ -995,6 +1002,22 @@ namespace VisualPinball.Plugins
 		/// <param name="label">Its name.</param>
 		/// <param name="rgb">Whether it takes three outputs, red, green and blue.</param>
 		public PluginOutputToy(string id, string label, bool rgb = false) { Id = id ?? ""; Label = label ?? ""; Rgb = rgb; }
+	}
+
+	/// <summary>
+	/// Something of a game that can make an output fire, offered to pick when changing its <see cref="PluginOutput.Trigger"/>,
+	/// such as solenoid 28, the shaker.
+	/// </summary>
+	public sealed class PluginGameOutput
+	{
+		/// <summary>The trigger as the plugin writes it, such as <c>S28</c>; unique in its map.</summary>
+		public string Trigger { get; }
+		/// <summary>What the game calls it, such as <c>Shaker</c>; may be empty.</summary>
+		public string Label { get; }
+		/// <summary>Creates a game output.</summary>
+		/// <param name="trigger">The trigger, such as <c>S28</c>.</param>
+		/// <param name="label">What the game calls it, or null for nothing.</param>
+		public PluginGameOutput(string trigger, string label) { Trigger = trigger ?? ""; Label = label ?? ""; }
 	}
 
 	/// <summary>A board of a <see cref="PluginOutputMap"/> and its outputs.</summary>
@@ -1041,6 +1064,16 @@ namespace VisualPinball.Plugins
 		/// grid and turns the test buttons off.
 		/// </summary>
 		public string TestUnavailableReason { get; }
+		/// <summary>
+		/// For a game: whether the user can change what makes an output fire in it, through <see cref="IPluginOutputTriggerEditor"/>.
+		/// The outputs say what does in <see cref="PluginOutput.Trigger"/>.
+		/// </summary>
+		public bool TriggersEditable { get; set; }
+		/// <summary>
+		/// For a game whose <see cref="TriggersEditable"/>: what of the game can make an output fire, such as its solenoids and
+		/// lamps by name, for the user to pick from instead of typing a trigger; may be empty.
+		/// </summary>
+		public IReadOnlyList<PluginGameOutput> GameOutputs { get; set; } = Array.Empty<PluginGameOutput>();
 		/// <summary>Creates the map of an <see cref="SettingKind.Outputs"/> field.</summary>
 		/// <param name="boards">The boards in display order.</param>
 		/// <param name="emptyMessage">Shown when there are no boards.</param>
@@ -1158,5 +1191,30 @@ namespace VisualPinball.Plugins
 		/// <param name="cancellation">Cancelled when the page is closed.</param>
 		/// <returns>The result to show; <see cref="PluginActionResult.Changes"/> is ignored.</returns>
 		Task<PluginActionResult> AddToyAsync(string provider, string output, string name, PluginChoiceRequest request, CancellationToken cancellation);
+	}
+
+	/// <summary>
+	/// Implemented, in addition to <see cref="IPluginOutputMapProvider"/>, by a provider whose map lets the user change, for one
+	/// game, what makes an output fire (<see cref="PluginOutputMap.TriggersEditable"/>), such as the shaker on a solenoid the
+	/// configuration doesn't use for it.
+	/// </summary>
+	/// <remarks>
+	/// Like an assignment, a change takes effect at once, without the settings page's Apply, and only for the game of the request:
+	/// the plugin keeps it itself, also when the configuration is imported again. A call that fails or is cancelled changes
+	/// nothing. The same threading rules as for <see cref="IPluginOutputMapProvider"/> apply.
+	/// </remarks>
+	public interface IPluginOutputTriggerEditor
+	{
+		/// <summary>Sets what makes an output fire in the request's game, or gives it back to the configuration.</summary>
+		/// <param name="provider">The field's <see cref="PluginField.Provider"/>.</param>
+		/// <param name="output">The <see cref="PluginOutput.Id"/> of the output.</param>
+		/// <param name="trigger">
+		/// The trigger as the user typed or picked it, such as a <see cref="PluginGameOutput.Trigger"/>; empty for nothing to fire it
+		/// in this game; null for what the configuration says.
+		/// </param>
+		/// <param name="request">The game, table and draft settings; <see cref="PluginChoiceRequest.Resources"/> is empty.</param>
+		/// <param name="cancellation">Cancelled when the page is closed.</param>
+		/// <returns>The result to show; <see cref="PluginActionResult.Changes"/> is ignored.</returns>
+		Task<PluginActionResult> SetTriggerAsync(string provider, string output, string? trigger, PluginChoiceRequest request, CancellationToken cancellation);
 	}
 }

@@ -58,6 +58,26 @@ namespace VisualPinball.Unity
 		/// <exception cref="InvalidDataException">The readers found more than one distinct identity in the package.</exception>
 		/// <exception cref="OperationCanceledException"><paramref name="cancellation"/> was cancelled.</exception>
 		public static Task<GameIdentity> ReadAsync(string path, CancellationToken cancellation = default) => Task.Run(() => Read(path, cancellation), cancellation);
+		/// <summary>
+		/// Reads what a table package wires, its switches, coils, lamps and wires with their ids and descriptions, on a worker thread
+		/// and without loading the table; such as for a plugin that names a game's outputs on its settings page. Safe to call from any
+		/// thread. The references to the table's elements are not restored, and nothing is cached.
+		/// </summary>
+		/// <param name="path">Path of the table package; a relative path is resolved against the current directory.</param>
+		/// <param name="cancellation">Cancels the read.</param>
+		/// <returns>The mappings, empty lists for a package without any. Errors opening or reading the file fault the task.</returns>
+		/// <exception cref="OperationCanceledException"><paramref name="cancellation"/> was cancelled.</exception>
+		public static Task<MappingConfig> ReadMappingsAsync(string path, CancellationToken cancellation = default) => Task.Run(() => {
+			using var storage = PackageApi.StorageManager.OpenStorage(Path.GetFullPath(path));
+			cancellation.ThrowIfCancellationRequested();
+			if (!storage.GetFolder(PackageApi.TableFolder).TryGetFolder(PackageApi.GlobalFolder, out var global)) return new MappingConfig();
+			return new MappingConfig {
+				Switches = RuntimePackageReader.ReadGlobalList<SwitchMapping>(global, PackageApi.SwitchesFile),
+				Coils = RuntimePackageReader.ReadGlobalList<CoilMapping>(global, PackageApi.CoilsFile),
+				Lamps = RuntimePackageReader.ReadGlobalList<LampMapping>(global, PackageApi.LampsFile),
+				Wires = RuntimePackageReader.ReadGlobalList<WireMapping>(global, PackageApi.WiresFile),
+			};
+		}, cancellation);
 		private static GameIdentity Read(string path, CancellationToken cancellation)
 		{
 			path = Path.GetFullPath(path);
