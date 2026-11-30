@@ -216,6 +216,31 @@ namespace VisualPinball.Plugins
 				: (_factory.SettingsProvider as IPluginOutputRearranger)?.SwapOutputsAsync(provider, first, second, count, Request(Effective), cancellation)
 				?? Task.FromResult(new PluginActionResult(false, "This plugin cannot rearrange outputs."));
 		/// <summary>
+		/// Gives an output of an <see cref="SettingKind.Outputs"/> field a toy of its board, or nothing, through
+		/// <see cref="IPluginOutputAssigner.AssignOutputAsync"/>. Takes effect at once; the draft is not involved.
+		/// </summary>
+		/// <param name="provider">The field's <see cref="PluginField.Provider"/>.</param>
+		/// <param name="output">The <see cref="PluginOutput.Id"/> of the output.</param>
+		/// <param name="toy">The <see cref="PluginOutputToy.Id"/> of the toy, or null for nothing.</param>
+		/// <param name="cancellation">Passed to the provider.</param>
+		/// <returns>The provider's result, or a failure when the plugin cannot assign outputs.</returns>
+		public Task<PluginActionResult> AssignOutputAsync(string provider, string output, string? toy, CancellationToken cancellation)
+			=> (_factory.SettingsProvider as IPluginOutputAssigner)?.AssignOutputAsync(provider, output, toy, Request(Effective), cancellation)
+				?? Task.FromResult(new PluginActionResult(false, "This plugin cannot change what its outputs drive."));
+		/// <summary>
+		/// Gives an output of an <see cref="SettingKind.Outputs"/> field a new toy of a name the user typed, through
+		/// <see cref="IPluginOutputAssigner.AddToyAsync"/>. Takes effect at once; the draft is not involved.
+		/// </summary>
+		/// <param name="provider">The field's <see cref="PluginField.Provider"/>.</param>
+		/// <param name="output">The <see cref="PluginOutput.Id"/> of the output.</param>
+		/// <param name="name">The toy's name; surrounding spaces are left out.</param>
+		/// <param name="cancellation">Passed to the provider.</param>
+		/// <returns>The provider's result, or a failure for an empty name or when the plugin cannot add toys.</returns>
+		public Task<PluginActionResult> AddToyAsync(string provider, string output, string name, CancellationToken cancellation)
+			=> string.IsNullOrWhiteSpace(name) ? Task.FromResult(new PluginActionResult(false, "Type the toy's name."))
+				: (_factory.SettingsProvider as IPluginOutputAssigner)?.AddToyAsync(provider, output, name.Trim(), Request(Effective), cancellation)
+				?? Task.FromResult(new PluginActionResult(false, "This plugin cannot add toys."));
+		/// <summary>
 		/// Runs the action of an action field through <see cref="IPluginSettingsProvider.RunActionAsync"/>, such as PinUP locating
 		/// LibVLC. When it succeeds and returns <see cref="PluginActionResult.Changes"/>, the values of the fields editable in this
 		/// scope are put into the draft as pending edits; the user still has to apply them.
