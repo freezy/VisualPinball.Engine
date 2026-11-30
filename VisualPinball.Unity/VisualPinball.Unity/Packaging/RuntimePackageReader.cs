@@ -721,7 +721,7 @@ namespace VisualPinball.Unity
 			ReportProgress(progress, RuntimePackageLoadStage.RestoringGlobals, 1f, "Table wiring ready.");
 		}
 
-		private static List<T> ReadGlobalList<T>(IPackageFolder folder, string fileName)
+		internal static List<T> ReadGlobalList<T>(IPackageFolder folder, string fileName)
 		{
 			if (!folder.TryGetFile(fileName, out var file, PackageApi.Packer.FileExtension)) {
 				return new List<T>();
