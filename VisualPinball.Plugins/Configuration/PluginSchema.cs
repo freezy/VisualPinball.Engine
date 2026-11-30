@@ -1128,6 +1128,8 @@ namespace VisualPinball.Plugins
 	/// <remarks>
 	/// Like a swap, an assignment takes effect at once, without the settings page's Apply: the plugin keeps it itself, and the
 	/// Player draws the map again afterwards. The same threading rules as for <see cref="IPluginOutputMapProvider"/> apply.
+	/// Each call is one change: a call that fails or is cancelled leaves the outputs and the toys as they were, so the user
+	/// can try again. The Player waits for a call to finish before it makes the next.
 	/// </remarks>
 	public interface IPluginOutputAssigner
 	{
