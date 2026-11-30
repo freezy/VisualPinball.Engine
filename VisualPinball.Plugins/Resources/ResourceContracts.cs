@@ -759,6 +759,16 @@ namespace VisualPinball.Plugins
 		/// are -7..0), GI strings from 0, user mechs from 1 (position) and -1 (speed).
 		/// </summary>
 		public const string PinMame = "pinmame";
+
+		/// <summary>
+		/// The numbers the machine's service manual prints, for controllers that number their elements that way:
+		/// solenoids and other drivers by driver number, switches by switch number (cabinet switches the manual numbers
+		/// apart as -1, -2, ...), lamps and GI strings by their number in the manual's light table (one table, so a lamp
+		/// and a GI string never share a number), mechs by motor number. Solenoids, lamps and GI strings report their drive
+		/// level 0..255. A mech reports its position, or its drive level 0..255 when the machine drives it straight off a
+		/// lamp line; there are no speed values.
+		/// </summary>
+		public const string ServiceManual = "service-manual";
 	}
 
 	/// <summary>
