@@ -155,6 +155,8 @@ namespace VisualPinball.Plugins.Test
 			var toys = new PluginOutputBoard("toys", "", new[] { new PluginOutput("1", 1, "Shaker") { Toy = "shaker" } }) {
 				Toys = new[] { new PluginOutputToy("shaker", "Shaker"), new PluginOutputToy("shaker", "Shaker 2") } };
 			Assert.Throws<ArgumentException>(() => new PluginOutputMap(new[] { toys }), "an assignment could not tell the toys apart");
+			var empty = new PluginOutputBoard("empty", "", new[] { new PluginOutput("1", 1, "") }) { Toys = new[] { new PluginOutputToy("", "Shaker") } };
+			Assert.Throws<ArgumentException>(() => new PluginOutputMap(new[] { empty }), "an empty toy is an output that drives none");
 			var unlisted = new PluginOutputBoard("unlisted", "", new[] { new PluginOutput("1", 1, "Shaker") { Toy = "shaker" } });
 			Assert.Throws<ArgumentException>(() => new PluginOutputMap(new[] { unlisted }), "an output drives a toy its board doesn't list");
 		}

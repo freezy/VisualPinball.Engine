@@ -1046,8 +1046,8 @@ namespace VisualPinball.Plugins
 		/// <param name="emptyMessage">Shown when there are no boards.</param>
 		/// <param name="testUnavailableReason">Why nothing can be tested now, or null when it can.</param>
 		/// <exception cref="ArgumentException">
-		/// Two outputs have the same <see cref="PluginOutput.Id"/>, so a test could not tell them apart; two toys of a board have the
-		/// same <see cref="PluginOutputToy.Id"/>; or an output drives a toy its board doesn't list.
+		/// Two outputs have the same <see cref="PluginOutput.Id"/>, so a test could not tell them apart; a toy has an empty
+		/// <see cref="PluginOutputToy.Id"/>, or two toys of a board have the same; or an output drives a toy its board doesn't list.
 		/// </exception>
 		public PluginOutputMap(IReadOnlyList<PluginOutputBoard> boards, string emptyMessage = "", string testUnavailableReason = "")
 		{
@@ -1055,8 +1055,11 @@ namespace VisualPinball.Plugins
 			var ids = new HashSet<string>(StringComparer.Ordinal);
 			foreach (var board in Boards) {
 				var toys = new HashSet<string>(StringComparer.Ordinal);
-				foreach (var toy in board.Toys ?? Array.Empty<PluginOutputToy>())
+				foreach (var toy in board.Toys ?? Array.Empty<PluginOutputToy>()) {
+					// an empty toy is an output that drives none
+					if (toy.Id.Length == 0) throw new ArgumentException($"A toy of {board.Title} has no id.", nameof(boards));
 					if (!toys.Add(toy.Id)) throw new ArgumentException($"Toy {toy.Id} of {board.Title} is listed more than once.", nameof(boards));
+				}
 				foreach (var output in board.Outputs) {
 					if (!ids.Add(output.Id)) throw new ArgumentException($"Output {output.Id} is in the map more than once.", nameof(boards));
 					if (!string.IsNullOrEmpty(output.Toy) && !toys.Contains(output.Toy))
