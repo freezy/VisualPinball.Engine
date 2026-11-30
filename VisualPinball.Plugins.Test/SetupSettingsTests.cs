@@ -133,6 +133,14 @@ namespace VisualPinball.Plugins.Test
 			Assert.That(swap.Result.Success, Is.True); Assert.That(provider.Swapped, Is.EqualTo("ports:1>2x1"));
 			Assert.That(session.SwapOutputsAsync("ports", "1", "2", 0, default).Result.Success, Is.False, "nothing to swap");
 			Assert.That(session.HasEdits("outputs"), Is.False, "a swap takes effect without the draft");
+			var assign = session.AssignOutputAsync("ports", "1", "shaker", default); PluginHostTests.Run(host, assign);
+			Assert.That(assign.Result.Success, Is.True); Assert.That(provider.Assigned, Is.EqualTo("ports:1=shaker"));
+			assign = session.AssignOutputAsync("ports", "2", null, default); PluginHostTests.Run(host, assign);
+			Assert.That(provider.Assigned, Is.EqualTo("ports:2=nothing"));
+			var add = session.AddToyAsync("ports", "2", "  Gear motor ", default); PluginHostTests.Run(host, add);
+			Assert.That(add.Result.Success, Is.True); Assert.That(provider.Added, Is.EqualTo("ports:2+Gear motor"), "without the spaces around it");
+			Assert.That(session.AddToyAsync("ports", "2", " ", default).Result.Success, Is.False, "a toy needs a name");
+			Assert.That(session.HasEdits("outputs"), Is.False, "an assignment takes effect without the draft");
 			Assert.Throws<ArgumentException>(() => host.CommitSettingAsync(factory, "outputs", new JValue("x")));
 			session.Reset(); Assert.That(session.HasEdits("outputs"), Is.False);
 			var plain = new TestFactory("plain") { SettingsProvider = new PlainProvider() };
@@ -140,8 +148,15 @@ namespace VisualPinball.Plugins.Test
 			Assert.That(plainSession.DescribeOutputsAsync("ports", default).Result.Boards, Is.Empty);
 			Assert.That(plainSession.TestOutputAsync("ports", "1", default).Result.Success, Is.False);
 			Assert.That(plainSession.SwapOutputsAsync("ports", "1", "2", 1, default).Result.Success, Is.False);
+			Assert.That(plainSession.AssignOutputAsync("ports", "1", null, default).Result.Success, Is.False);
+			Assert.That(plainSession.AddToyAsync("ports", "1", "Shaker", default).Result.Success, Is.False);
 			var twice = new PluginOutputBoard("twice", "", new[] { new PluginOutput("1", 1, ""), new PluginOutput("1", 1, "") });
 			Assert.Throws<ArgumentException>(() => new PluginOutputMap(new[] { twice }), "a test could not tell the outputs apart");
+			var toys = new PluginOutputBoard("toys", "", new[] { new PluginOutput("1", 1, "Shaker") { Toy = "shaker" } }) {
+				Toys = new[] { new PluginOutputToy("shaker", "Shaker"), new PluginOutputToy("shaker", "Shaker 2") } };
+			Assert.Throws<ArgumentException>(() => new PluginOutputMap(new[] { toys }), "an assignment could not tell the toys apart");
+			var unlisted = new PluginOutputBoard("unlisted", "", new[] { new PluginOutput("1", 1, "Shaker") { Toy = "shaker" } });
+			Assert.Throws<ArgumentException>(() => new PluginOutputMap(new[] { unlisted }), "an output drives a toy its board doesn't list");
 		}
 		private sealed class PlainProvider : IPluginSettingsProvider
 		{
@@ -153,10 +168,16 @@ namespace VisualPinball.Plugins.Test
 		}
 		private sealed class ProgressSink : IProgress<PluginActionProgress>
 		{ internal PluginActionProgress Last; public void Report(PluginActionProgress value) => Last = value; }
-		private sealed class Provider : IPluginSettingsProvider, IPluginSettingsInfoProvider, IPluginOutputMapProvider, IPluginOutputRearranger
+		private sealed class Provider : IPluginSettingsProvider, IPluginSettingsInfoProvider, IPluginOutputMapProvider, IPluginOutputRearranger, IPluginOutputAssigner
 		{
 			internal string? Tested;
 			internal string? Swapped;
+			internal string? Assigned;
+			internal string? Added;
+			public Task<PluginActionResult> AssignOutputAsync(string provider, string output, string? toy, PluginChoiceRequest request, CancellationToken cancellation)
+			{ Assigned = $"{provider}:{output}={toy ?? "nothing"}"; return Task.FromResult(new PluginActionResult(true, "Assigned")); }
+			public Task<PluginActionResult> AddToyAsync(string provider, string output, string name, PluginChoiceRequest request, CancellationToken cancellation)
+			{ Added = $"{provider}:{output}+{name}"; return Task.FromResult(new PluginActionResult(true, "Added")); }
 			public Task<PluginActionResult> SwapOutputsAsync(string provider, string first, string second, int count, PluginChoiceRequest request, CancellationToken cancellation)
 			{ Swapped = $"{provider}:{first}>{second}x{count}"; return Task.FromResult(new PluginActionResult(true, "Swapped")); }
 			internal PluginOutputLeases? Leases;

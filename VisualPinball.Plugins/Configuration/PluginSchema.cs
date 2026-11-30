@@ -964,6 +964,11 @@ namespace VisualPinball.Plugins
 		/// empty for none.
 		/// </summary>
 		public string Note { get; set; } = "";
+		/// <summary>
+		/// The <see cref="PluginOutputToy.Id"/> of the toy of its board's <see cref="PluginOutputBoard.Toys"/> it drives, on all
+		/// three outputs of an RGB toy; empty for none, or when the board lists no toys.
+		/// </summary>
+		public string Toy { get; set; } = "";
 		/// <summary>Creates an output.</summary>
 		/// <param name="id">What the test gets; see <see cref="Id"/>.</param>
 		/// <param name="number">The number on its board.</param>
@@ -971,6 +976,25 @@ namespace VisualPinball.Plugins
 		/// <param name="channel">The colour it drives of an RGB toy.</param>
 		public PluginOutput(string id, int number, string label, PluginOutputChannel channel = PluginOutputChannel.None)
 		{ Id = id ?? ""; Number = number; Label = label ?? ""; Channel = channel; }
+	}
+
+	/// <summary>
+	/// A toy an output of a <see cref="PluginOutputBoard"/> can be given through <see cref="IPluginOutputAssigner"/>, such as a
+	/// shaker or a flasher the configuration names, whether an output drives it or not.
+	/// </summary>
+	public sealed class PluginOutputToy
+	{
+		/// <summary>What <see cref="IPluginOutputAssigner.AssignOutputAsync"/> gets to give an output this toy, unique in its board. Private to the plugin.</summary>
+		public string Id { get; }
+		/// <summary>Its name, such as <c>Shaker</c>.</summary>
+		public string Label { get; }
+		/// <summary>Whether it is an RGB toy, which takes three outputs in a row: its red, green and blue.</summary>
+		public bool Rgb { get; }
+		/// <summary>Creates a toy.</summary>
+		/// <param name="id">What the assignment gets; see <see cref="Id"/>.</param>
+		/// <param name="label">Its name.</param>
+		/// <param name="rgb">Whether it takes three outputs, red, green and blue.</param>
+		public PluginOutputToy(string id, string label, bool rgb = false) { Id = id ?? ""; Label = label ?? ""; Rgb = rgb; }
 	}
 
 	/// <summary>A board of a <see cref="PluginOutputMap"/> and its outputs.</summary>
@@ -987,6 +1011,16 @@ namespace VisualPinball.Plugins
 		/// cabling that differs from what the configuration says.
 		/// </summary>
 		public bool Rearrangeable { get; set; }
+		/// <summary>
+		/// The toys its outputs can be given through <see cref="IPluginOutputAssigner"/>, those no output drives included; empty
+		/// when what its outputs drive can't be chosen. Each output names its own in <see cref="PluginOutput.Toy"/>.
+		/// </summary>
+		public IReadOnlyList<PluginOutputToy> Toys { get; set; } = Array.Empty<PluginOutputToy>();
+		/// <summary>
+		/// Whether an output can be given a toy the board doesn't list yet, by a name the user types, through
+		/// <see cref="IPluginOutputAssigner.AddToyAsync"/>; such as a gear motor added to the cabinet that no configuration names.
+		/// </summary>
+		public bool AcceptsNewToys { get; set; }
 		/// <summary>Creates a board.</summary>
 		/// <param name="title">The board's name.</param>
 		/// <param name="detail">Where it is set up or how it is connected, or null for nothing.</param>
@@ -1011,14 +1045,24 @@ namespace VisualPinball.Plugins
 		/// <param name="boards">The boards in display order.</param>
 		/// <param name="emptyMessage">Shown when there are no boards.</param>
 		/// <param name="testUnavailableReason">Why nothing can be tested now, or null when it can.</param>
-		/// <exception cref="ArgumentException">Two outputs have the same <see cref="PluginOutput.Id"/>, so a test could not tell them apart.</exception>
+		/// <exception cref="ArgumentException">
+		/// Two outputs have the same <see cref="PluginOutput.Id"/>, so a test could not tell them apart; two toys of a board have the
+		/// same <see cref="PluginOutputToy.Id"/>; or an output drives a toy its board doesn't list.
+		/// </exception>
 		public PluginOutputMap(IReadOnlyList<PluginOutputBoard> boards, string emptyMessage = "", string testUnavailableReason = "")
 		{
 			Boards = boards ?? Array.Empty<PluginOutputBoard>(); EmptyMessage = emptyMessage ?? ""; TestUnavailableReason = testUnavailableReason ?? "";
 			var ids = new HashSet<string>(StringComparer.Ordinal);
-			foreach (var board in Boards)
-				foreach (var output in board.Outputs)
+			foreach (var board in Boards) {
+				var toys = new HashSet<string>(StringComparer.Ordinal);
+				foreach (var toy in board.Toys ?? Array.Empty<PluginOutputToy>())
+					if (!toys.Add(toy.Id)) throw new ArgumentException($"Toy {toy.Id} of {board.Title} is listed more than once.", nameof(boards));
+				foreach (var output in board.Outputs) {
 					if (!ids.Add(output.Id)) throw new ArgumentException($"Output {output.Id} is in the map more than once.", nameof(boards));
+					if (!string.IsNullOrEmpty(output.Toy) && !toys.Contains(output.Toy))
+						throw new ArgumentException($"Output {output.Id} drives toy {output.Toy}, which {board.Title} doesn't list.", nameof(boards));
+				}
+			}
 		}
 	}
 
@@ -1074,5 +1118,40 @@ namespace VisualPinball.Plugins
 		/// <param name="cancellation">Cancelled when the page is closed.</param>
 		/// <returns>The result to show; <see cref="PluginActionResult.Changes"/> is ignored.</returns>
 		Task<PluginActionResult> SwapOutputsAsync(string provider, string first, string second, int count, PluginChoiceRequest request, CancellationToken cancellation);
+	}
+
+	/// <summary>
+	/// Implemented, in addition to <see cref="IPluginOutputMapProvider"/>, by a provider whose boards list the toys their outputs
+	/// can be given (<see cref="PluginOutputBoard.Toys"/>): the user picks what an output drives, such as the shaker on output 14,
+	/// or that it drives nothing.
+	/// </summary>
+	/// <remarks>
+	/// Like a swap, an assignment takes effect at once, without the settings page's Apply: the plugin keeps it itself, and the
+	/// Player draws the map again afterwards. The same threading rules as for <see cref="IPluginOutputMapProvider"/> apply.
+	/// </remarks>
+	public interface IPluginOutputAssigner
+	{
+		/// <summary>
+		/// Gives an output a toy of its board, or nothing. What the output drove before moves to where the toy was, so nothing is
+		/// lost, or drives nothing when the toy was on no output. An RGB toy takes the output and the next two.
+		/// </summary>
+		/// <param name="provider">The field's <see cref="PluginField.Provider"/>.</param>
+		/// <param name="output">The <see cref="PluginOutput.Id"/> of the output.</param>
+		/// <param name="toy">The <see cref="PluginOutputToy.Id"/> of the toy, or null for nothing.</param>
+		/// <param name="request">The game, table and draft settings; <see cref="PluginChoiceRequest.Resources"/> is empty.</param>
+		/// <param name="cancellation">Cancelled when the page is closed.</param>
+		/// <returns>The result to show; <see cref="PluginActionResult.Changes"/> is ignored.</returns>
+		Task<PluginActionResult> AssignOutputAsync(string provider, string output, string? toy, PluginChoiceRequest request, CancellationToken cancellation);
+		/// <summary>
+		/// Gives an output a new toy of the name the user typed, on a board that <see cref="PluginOutputBoard.AcceptsNewToys"/>;
+		/// what the output drove before then drives nothing. The board lists the toy from then on.
+		/// </summary>
+		/// <param name="provider">The field's <see cref="PluginField.Provider"/>.</param>
+		/// <param name="output">The <see cref="PluginOutput.Id"/> of the output.</param>
+		/// <param name="name">The toy's name, not empty.</param>
+		/// <param name="request">The game, table and draft settings; <see cref="PluginChoiceRequest.Resources"/> is empty.</param>
+		/// <param name="cancellation">Cancelled when the page is closed.</param>
+		/// <returns>The result to show; <see cref="PluginActionResult.Changes"/> is ignored.</returns>
+		Task<PluginActionResult> AddToyAsync(string provider, string output, string name, PluginChoiceRequest request, CancellationToken cancellation);
 	}
 }
