@@ -68,14 +68,20 @@ namespace VisualPinball.Unity
 		/// <returns>The mappings, empty lists for a package without any. Errors opening or reading the file fault the task.</returns>
 		/// <exception cref="OperationCanceledException"><paramref name="cancellation"/> was cancelled.</exception>
 		public static Task<MappingConfig> ReadMappingsAsync(string path, CancellationToken cancellation = default) => Task.Run(() => {
-			using var storage = PackageApi.StorageManager.OpenStorage(Path.GetFullPath(path));
+			using var storage = PackageApi.StorageManager.OpenStorage(Path.GetFullPath(path), cancellation);
 			cancellation.ThrowIfCancellationRequested();
 			if (!storage.GetFolder(PackageApi.TableFolder).TryGetFolder(PackageApi.GlobalFolder, out var global)) return new MappingConfig();
+			List<T> Read<T>(string file)
+			{
+				var list = RuntimePackageReader.ReadGlobalList<T>(global, file);
+				cancellation.ThrowIfCancellationRequested();
+				return list;
+			}
 			return new MappingConfig {
-				Switches = RuntimePackageReader.ReadGlobalList<SwitchMapping>(global, PackageApi.SwitchesFile),
-				Coils = RuntimePackageReader.ReadGlobalList<CoilMapping>(global, PackageApi.CoilsFile),
-				Lamps = RuntimePackageReader.ReadGlobalList<LampMapping>(global, PackageApi.LampsFile),
-				Wires = RuntimePackageReader.ReadGlobalList<WireMapping>(global, PackageApi.WiresFile),
+				Switches = Read<SwitchMapping>(PackageApi.SwitchesFile),
+				Coils = Read<CoilMapping>(PackageApi.CoilsFile),
+				Lamps = Read<LampMapping>(PackageApi.LampsFile),
+				Wires = Read<WireMapping>(PackageApi.WiresFile),
 			};
 		}, cancellation);
 		private static GameIdentity Read(string path, CancellationToken cancellation)
