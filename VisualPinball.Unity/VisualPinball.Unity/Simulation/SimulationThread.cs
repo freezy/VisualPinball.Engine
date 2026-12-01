@@ -557,6 +557,9 @@ namespace VisualPinball.Unity.Simulation
 				{
 					if (_paused)
 					{
+						// A game without a time fence keeps running while the table is paused, and so do its
+						// lamps. Keep taking its real-time outputs, or they pile up until the resume and overflow.
+						_realtimeOutputs?.PollFromSimulationThread();
 						Thread.Sleep(10);
 						// Unity time stands still while paused (the menu sets timeScale to
 						// zero); hold the timetable so no backlog accumulates to replay.

@@ -256,7 +256,9 @@ namespace VisualPinball.Unity
 	/// <see cref="ResourceKind.RealtimeOutputs"/> resource (<c>&lt;controller&gt;/outputs/realtime</c>) and sets a
 	/// listener while that resource has subscribers. VPE then calls <see cref="PollRealtimeOutputs"/> on every tick of
 	/// the simulation thread, after the time fence and before the shared state is written, or once per frame from
-	/// <see cref="Player"/> when the game runs without the simulation thread.
+	/// <see cref="Player"/> when the game runs without the simulation thread. While the table is paused, the simulation
+	/// thread keeps calling it about every 10 ms without moving the time fence, so what an engine that runs on during a
+	/// pause reports does not pile up until the resume.
 	/// <para>
 	/// Unlike <see cref="IGamelogicNativeOutputs"/>, which reports from the engine's frame update, the feed carries
 	/// switches, delivers the current state to each new receiver first, and keeps the order of modulated values. The
