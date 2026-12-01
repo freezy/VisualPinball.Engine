@@ -14,7 +14,8 @@ namespace VisualPinball.Unity
 {
 	/// <summary>
 	/// Decides who calls an engine's <see cref="IGamelogicRealtimeOutputs.PollRealtimeOutputs"/>: the simulation thread
-	/// on every tick while it runs, the player's frame update otherwise, and nobody while no listener is set.
+	/// on every tick while it runs and every 10 ms while it is paused, the player's frame update otherwise, and nobody
+	/// while no listener is set.
 	/// </summary>
 	/// <remarks>
 	/// There is one instance per engine, shared by <see cref="GamelogicPluginResources"/> (which sets the listener),
@@ -69,7 +70,10 @@ namespace VisualPinball.Unity
 		/// <summary>The simulation thread's loop ended, normally or not (called from its <c>finally</c>); the frame update polls again.</summary>
 		internal void SimulationThreadStopped() => Interlocked.Decrement(ref _simulationThreads);
 
-		/// <summary>Called by the simulation thread on every tick, between the time fence and the shared state.</summary>
+		/// <summary>
+		/// Called by the simulation thread on every tick, between the time fence and the shared state, and every 10 ms
+		/// while it is paused.
+		/// </summary>
 		internal void PollFromSimulationThread()
 		{
 			if (Volatile.Read(ref _listening) != 0) {
