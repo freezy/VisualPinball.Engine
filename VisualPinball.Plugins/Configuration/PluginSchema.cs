@@ -1217,4 +1217,36 @@ namespace VisualPinball.Plugins
 		/// <returns>The result to show; <see cref="PluginActionResult.Changes"/> is ignored.</returns>
 		Task<PluginActionResult> SetTriggerAsync(string provider, string output, string? trigger, PluginChoiceRequest request, CancellationToken cancellation);
 	}
+
+	/// <summary>
+	/// Implemented, in addition to <see cref="IPluginOutputAssigner"/> or <see cref="IPluginOutputTriggerEditor"/>, by a provider
+	/// that can put its outputs back as they were: the Player keeps them as the panel that changes an output opens, and its
+	/// Cancel undoes what the user changed there.
+	/// </summary>
+	/// <remarks>
+	/// The same threading rules as for <see cref="IPluginOutputMapProvider"/> apply. The Player waits for a call to finish before it
+	/// makes the next.
+	/// </remarks>
+	public interface IPluginOutputSnapshots
+	{
+		/// <summary>
+		/// Keeps what a field's outputs are now: what they drive and, for a game, what fires them; whatever
+		/// <see cref="IPluginOutputAssigner"/> and <see cref="IPluginOutputTriggerEditor"/> change for that field.
+		/// </summary>
+		/// <param name="provider">The field's <see cref="PluginField.Provider"/>.</param>
+		/// <param name="request">The game, table and draft settings; <see cref="PluginChoiceRequest.Resources"/> is empty.</param>
+		/// <param name="cancellation">Cancelled when the page is closed.</param>
+		/// <returns>The outputs as they are, in a form only the plugin reads; throws when they can't be read.</returns>
+		Task<string> SnapshotOutputsAsync(string provider, PluginChoiceRequest request, CancellationToken cancellation);
+		/// <summary>
+		/// Puts a field's outputs back as <see cref="SnapshotOutputsAsync"/> kept them. A call that fails or is cancelled changes
+		/// nothing.
+		/// </summary>
+		/// <param name="provider">The field's <see cref="PluginField.Provider"/>.</param>
+		/// <param name="snapshot">What <see cref="SnapshotOutputsAsync"/> returned for the same provider.</param>
+		/// <param name="request">The game, table and draft settings; <see cref="PluginChoiceRequest.Resources"/> is empty.</param>
+		/// <param name="cancellation">Cancelled when the page is closed.</param>
+		/// <returns>The result to show; <see cref="PluginActionResult.Changes"/> is ignored.</returns>
+		Task<PluginActionResult> RestoreOutputsAsync(string provider, string snapshot, PluginChoiceRequest request, CancellationToken cancellation);
+	}
 }
