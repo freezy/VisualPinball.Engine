@@ -1181,16 +1181,17 @@ namespace VisualPinball.Plugins
 		/// <returns>The result to show; <see cref="PluginActionResult.Changes"/> is ignored.</returns>
 		Task<PluginActionResult> AssignOutputAsync(string provider, string output, string? toy, PluginChoiceRequest request, CancellationToken cancellation);
 		/// <summary>
-		/// Gives an output a new toy of the name the user typed, on a board that <see cref="PluginOutputBoard.AcceptsNewToys"/>;
-		/// what the output drove before then drives nothing. The board lists the toy from then on.
+		/// Gives an output a new toy of the name the user typed, on a board that <see cref="PluginOutputBoard.AcceptsNewToys"/>,
+		/// or an RGB toy on it and the next two; what they drove before then drives nothing. The board lists the toy from then on.
 		/// </summary>
 		/// <param name="provider">The field's <see cref="PluginField.Provider"/>.</param>
 		/// <param name="output">The <see cref="PluginOutput.Id"/> of the output.</param>
 		/// <param name="name">The toy's name, not empty.</param>
+		/// <param name="rgb">Whether it is an RGB toy: its red on the output, its green and blue on the next two.</param>
 		/// <param name="request">The game, table and draft settings; <see cref="PluginChoiceRequest.Resources"/> is empty.</param>
 		/// <param name="cancellation">Cancelled when the page is closed.</param>
 		/// <returns>The result to show; <see cref="PluginActionResult.Changes"/> is ignored.</returns>
-		Task<PluginActionResult> AddToyAsync(string provider, string output, string name, PluginChoiceRequest request, CancellationToken cancellation);
+		Task<PluginActionResult> AddToyAsync(string provider, string output, string name, bool rgb, PluginChoiceRequest request, CancellationToken cancellation);
 	}
 
 	/// <summary>

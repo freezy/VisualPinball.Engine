@@ -234,11 +234,12 @@ namespace VisualPinball.Plugins
 		/// <param name="provider">The field's <see cref="PluginField.Provider"/>.</param>
 		/// <param name="output">The <see cref="PluginOutput.Id"/> of the output.</param>
 		/// <param name="name">The toy's name; surrounding spaces are left out.</param>
+		/// <param name="rgb">Whether it is an RGB toy, on the output and the next two.</param>
 		/// <param name="cancellation">Passed to the provider.</param>
 		/// <returns>The provider's result, or a failure for an empty name or when the plugin cannot add toys.</returns>
-		public Task<PluginActionResult> AddToyAsync(string provider, string output, string name, CancellationToken cancellation)
+		public Task<PluginActionResult> AddToyAsync(string provider, string output, string name, bool rgb, CancellationToken cancellation)
 			=> string.IsNullOrWhiteSpace(name) ? Task.FromResult(new PluginActionResult(false, "Type the toy's name."))
-				: (_factory.SettingsProvider as IPluginOutputAssigner)?.AddToyAsync(provider, output, name.Trim(), Request(Effective), cancellation)
+				: (_factory.SettingsProvider as IPluginOutputAssigner)?.AddToyAsync(provider, output, name.Trim(), rgb, Request(Effective), cancellation)
 				?? Task.FromResult(new PluginActionResult(false, "This plugin cannot add toys."));
 		/// <summary>
 		/// Sets what makes an output of an <see cref="SettingKind.Outputs"/> field fire in the session's game, or gives it back to
