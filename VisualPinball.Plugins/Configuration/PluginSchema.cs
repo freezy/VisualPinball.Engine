@@ -976,6 +976,17 @@ namespace VisualPinball.Plugins
 		public string Trigger { get; set; } = "";
 		/// <summary>Whether <see cref="Trigger"/> is the user's own for the game instead of the configuration's.</summary>
 		public bool TriggerChanged { get; set; }
+		/// <summary>For a game: what the configuration says fires it, as <see cref="Trigger"/> has it; empty for nothing.</summary>
+		public string ConfiguredTrigger { get; set; } = "";
+		/// <summary>
+		/// What the toy it drives is, which says what of a <see cref="PluginTriggerRule"/> applies to it: of one output, an RGB toy
+		/// (as its <see cref="Channel"/> says), or an LED strip or matrix.
+		/// </summary>
+		public PluginOutputToyKind ToyKind { get; set; }
+		/// <summary>Of an <see cref="PluginOutputToyKind.Area"/> toy: how many lights it has across, or 0 when not known.</summary>
+		public int ToyColumns { get; set; }
+		/// <summary>Of an <see cref="PluginOutputToyKind.Area"/> toy: how many lights it has down, or 0 when not known.</summary>
+		public int ToyRows { get; set; }
 		/// <summary>Creates an output.</summary>
 		/// <param name="id">What the test gets; see <see cref="Id"/>.</param>
 		/// <param name="number">The number on its board.</param>
@@ -1023,6 +1034,12 @@ namespace VisualPinball.Plugins
 		/// <param name="trigger">The trigger, such as <c>S28</c>.</param>
 		/// <param name="label">What the game calls it, or null for nothing.</param>
 		public PluginGameOutput(string trigger, string label) { Trigger = trigger ?? ""; Label = label ?? ""; }
+		/// <summary>What it is, for the Player to group it.</summary>
+		public PluginGameOutputKind Kind { get; set; }
+		/// <summary>Whether the configuration fires any toy with it in this game: one the user likely wants.</summary>
+		public bool Configured { get; set; }
+		/// <summary>Whether the game has it, for one the configuration uses that the game doesn't list; true when not known.</summary>
+		public bool Present { get; set; } = true;
 	}
 
 	/// <summary>A board of a <see cref="PluginOutputMap"/> and its outputs.</summary>
@@ -1079,6 +1096,8 @@ namespace VisualPinball.Plugins
 		/// lamps by name, for the user to pick from instead of typing a trigger; may be empty.
 		/// </summary>
 		public IReadOnlyList<PluginGameOutput> GameOutputs { get; set; } = Array.Empty<PluginGameOutput>();
+		/// <summary>The colours a <see cref="PluginTriggerRule.Color"/> can name, as the configuration defines them; may be empty.</summary>
+		public IReadOnlyList<PluginNamedColor> Colors { get; set; } = Array.Empty<PluginNamedColor>();
 		/// <summary>Creates the map of an <see cref="SettingKind.Outputs"/> field.</summary>
 		/// <param name="boards">The boards in display order.</param>
 		/// <param name="emptyMessage">Shown when there are no boards.</param>

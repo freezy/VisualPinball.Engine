@@ -204,6 +204,11 @@ namespace VisualPinball.Plugins
 		/// <summary>Whether the plugin can test an RGB toy in a colour (<see cref="TestOutputColorAsync"/>).</summary>
 		public bool CanTestColors => _factory.SettingsProvider is IPluginOutputColorTester;
 		/// <summary>
+		/// What reads the triggers of the plugin's outputs into rules to edit and writes them back (<see cref="IPluginOutputTriggerSyntax"/>);
+		/// null when the plugin's triggers are edited as text only.
+		/// </summary>
+		public IPluginOutputTriggerSyntax? TriggerSyntax => _factory.SettingsProvider as IPluginOutputTriggerSyntax;
+		/// <summary>
 		/// Lights the RGB toy an output of an <see cref="SettingKind.Outputs"/> field drives in a colour, through
 		/// <see cref="IPluginOutputColorTester.TestOutputColorAsync"/>.
 		/// </summary>
