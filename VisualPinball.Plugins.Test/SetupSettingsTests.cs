@@ -152,6 +152,12 @@ namespace VisualPinball.Plugins.Test
 				Assert.That(provider.Triggered, Is.EqualTo("ports:1=@t2_l8"), "nothing fires it in this game");
 				Assert.That(gameSession.HasEdits("outputs"), Is.False, "a trigger takes effect without the draft");
 			}
+			Assert.That(session.CanRestoreOutputs, Is.True);
+			var snapshot = session.SnapshotOutputsAsync("ports", default); PluginHostTests.Run(host, snapshot);
+			Assert.That(snapshot.Result, Is.EqualTo("ports@kept"));
+			var restore = session.RestoreOutputsAsync("ports", snapshot.Result!, default); PluginHostTests.Run(host, restore);
+			Assert.That(restore.Result.Success, Is.True); Assert.That(provider.Restored, Is.EqualTo("ports<ports@kept"));
+			Assert.That(session.HasEdits("outputs"), Is.False, "putting outputs back takes effect without the draft");
 			Assert.Throws<ArgumentException>(() => host.CommitSettingAsync(factory, "outputs", new JValue("x")));
 			session.Reset(); Assert.That(session.HasEdits("outputs"), Is.False);
 			var plain = new TestFactory("plain") { SettingsProvider = new PlainProvider() };
@@ -163,6 +169,9 @@ namespace VisualPinball.Plugins.Test
 			Assert.That(plainSession.AddToyAsync("ports", "1", "Shaker", default).Result.Success, Is.False);
 			using (var plainGame = new PluginSettingsSession(plain, Host(plain).Configuration, "windows", new GameIdentity("pinmame", "t2_l8")))
 				Assert.That(plainGame.SetOutputTriggerAsync("ports", "1", "S28", default).Result.Success, Is.False);
+			Assert.That(plainSession.CanRestoreOutputs, Is.False);
+			Assert.That(plainSession.SnapshotOutputsAsync("ports", default).Result, Is.Null);
+			Assert.That(plainSession.RestoreOutputsAsync("ports", "ports@kept", default).Result.Success, Is.False);
 			var twice = new PluginOutputBoard("twice", "", new[] { new PluginOutput("1", 1, ""), new PluginOutput("1", 1, "") });
 			Assert.Throws<ArgumentException>(() => new PluginOutputMap(new[] { twice }), "a test could not tell the outputs apart");
 			var toys = new PluginOutputBoard("toys", "", new[] { new PluginOutput("1", 1, "Shaker") { Toy = "shaker" } }) {
@@ -184,8 +193,13 @@ namespace VisualPinball.Plugins.Test
 		private sealed class ProgressSink : IProgress<PluginActionProgress>
 		{ internal PluginActionProgress Last; public void Report(PluginActionProgress value) => Last = value; }
 		private sealed class Provider : IPluginSettingsProvider, IPluginSettingsInfoProvider, IPluginOutputMapProvider, IPluginOutputRearranger, IPluginOutputAssigner,
-			IPluginOutputTriggerEditor
+			IPluginOutputTriggerEditor, IPluginOutputSnapshots
 		{
+			internal string? Restored;
+			public Task<string> SnapshotOutputsAsync(string provider, PluginChoiceRequest request, CancellationToken cancellation)
+				=> Task.FromResult(provider + "@kept");
+			public Task<PluginActionResult> RestoreOutputsAsync(string provider, string snapshot, PluginChoiceRequest request, CancellationToken cancellation)
+			{ Restored = provider + "<" + snapshot; return Task.FromResult(new PluginActionResult(true, "Restored")); }
 			internal string? Triggered;
 			public Task<PluginActionResult> SetTriggerAsync(string provider, string output, string? trigger, PluginChoiceRequest request, CancellationToken cancellation)
 			{ Triggered = $"{provider}:{output}={trigger ?? "configuration"}@{request.Game?.Key}"; return Task.FromResult(new PluginActionResult(true, "Set")); }

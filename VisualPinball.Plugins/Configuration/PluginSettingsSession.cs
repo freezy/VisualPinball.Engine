@@ -256,6 +256,30 @@ namespace VisualPinball.Plugins
 			=> !Game.HasValue ? Task.FromResult(new PluginActionResult(false, "Choose a game first: a trigger is changed for one game."))
 				: (_factory.SettingsProvider as IPluginOutputTriggerEditor)?.SetTriggerAsync(provider, output, trigger?.Trim(), Request(Effective), cancellation)
 				?? Task.FromResult(new PluginActionResult(false, "This plugin cannot change what makes its outputs fire."));
+		/// <summary>Whether the plugin can put the outputs of a field back as they were, through <see cref="IPluginOutputSnapshots"/>.</summary>
+		public bool CanRestoreOutputs => _factory.SettingsProvider is IPluginOutputSnapshots;
+		/// <summary>
+		/// Keeps what the outputs of an <see cref="SettingKind.Outputs"/> field are now, through
+		/// <see cref="IPluginOutputSnapshots.SnapshotOutputsAsync"/>, for <see cref="RestoreOutputsAsync"/>.
+		/// </summary>
+		/// <param name="provider">The field's <see cref="PluginField.Provider"/>.</param>
+		/// <param name="cancellation">Passed to the provider.</param>
+		/// <returns>What the provider kept, or null when the plugin cannot put outputs back.</returns>
+		public async Task<string?> SnapshotOutputsAsync(string provider, CancellationToken cancellation)
+			=> _factory.SettingsProvider is IPluginOutputSnapshots snapshots
+				? await snapshots.SnapshotOutputsAsync(provider, Request(Effective), cancellation).ConfigureAwait(false)
+				: null;
+		/// <summary>
+		/// Puts the outputs of an <see cref="SettingKind.Outputs"/> field back as <see cref="SnapshotOutputsAsync"/> kept them,
+		/// through <see cref="IPluginOutputSnapshots.RestoreOutputsAsync"/>. Takes effect at once; the draft is not involved.
+		/// </summary>
+		/// <param name="provider">The field's <see cref="PluginField.Provider"/>.</param>
+		/// <param name="snapshot">What <see cref="SnapshotOutputsAsync"/> returned.</param>
+		/// <param name="cancellation">Passed to the provider.</param>
+		/// <returns>The provider's result, or a failure when the plugin cannot put outputs back.</returns>
+		public Task<PluginActionResult> RestoreOutputsAsync(string provider, string snapshot, CancellationToken cancellation)
+			=> (_factory.SettingsProvider as IPluginOutputSnapshots)?.RestoreOutputsAsync(provider, snapshot, Request(Effective), cancellation)
+				?? Task.FromResult(new PluginActionResult(false, "This plugin cannot put its outputs back."));
 		/// <summary>
 		/// Runs the action of an action field through <see cref="IPluginSettingsProvider.RunActionAsync"/>, such as PinUP locating
 		/// LibVLC. When it succeeds and returns <see cref="PluginActionResult.Changes"/>, the values of the fields editable in this
