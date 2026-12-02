@@ -149,6 +149,11 @@ namespace VisualPinball.Plugins
 		/// <c>PUPVideos</c> library folder.
 		/// </remarks>
 		public bool FullWidth { get; set; }
+		/// <summary>
+		/// For a <see cref="SettingKind.Text"/> field, also inside a composite or collection, or a collection of text: the Player shows what it holds as dots, for a key or a token that
+		/// shouldn't show on a screen or in a screenshot. The value is stored like any other text.
+		/// </summary>
+		public bool Secret { get; set; }
 		/// <summary>The label of the button that adds an item to a <see cref="SettingKind.Collection"/>, such as <c>Add a controller</c>; <c>Add item</c> when empty.</summary>
 		public string AddLabel { get; set; } = "";
 		/// <summary>Optional previous setting in guided launch setup. Enables changing an earlier choice when setup resumes at this field.</summary>
