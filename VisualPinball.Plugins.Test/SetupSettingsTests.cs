@@ -137,9 +137,11 @@ namespace VisualPinball.Plugins.Test
 			Assert.That(assign.Result.Success, Is.True); Assert.That(provider.Assigned, Is.EqualTo("ports:1=shaker"));
 			assign = session.AssignOutputAsync("ports", "2", null, default); PluginHostTests.Run(host, assign);
 			Assert.That(provider.Assigned, Is.EqualTo("ports:2=nothing"));
-			var add = session.AddToyAsync("ports", "2", "  Gear motor ", default); PluginHostTests.Run(host, add);
+			var add = session.AddToyAsync("ports", "2", "  Gear motor ", false, default); PluginHostTests.Run(host, add);
 			Assert.That(add.Result.Success, Is.True); Assert.That(provider.Added, Is.EqualTo("ports:2+Gear motor"), "without the spaces around it");
-			Assert.That(session.AddToyAsync("ports", "2", " ", default).Result.Success, Is.False, "a toy needs a name");
+			Assert.That(session.AddToyAsync("ports", "2", " ", false, default).Result.Success, Is.False, "a toy needs a name");
+			add = session.AddToyAsync("ports", "4", "Flasher", true, default); PluginHostTests.Run(host, add);
+			Assert.That(provider.Added, Is.EqualTo("ports:4+Flasher (RGB)"), "an RGB toy");
 			Assert.That(session.HasEdits("outputs"), Is.False, "an assignment takes effect without the draft");
 			var global = session.SetOutputTriggerAsync("ports", "1", "S28", default);
 			Assert.That(global.Result.Success, Is.False, "a trigger is for a game"); Assert.That(provider.Triggered, Is.Null);
@@ -166,7 +168,7 @@ namespace VisualPinball.Plugins.Test
 			Assert.That(plainSession.TestOutputAsync("ports", "1", default).Result.Success, Is.False);
 			Assert.That(plainSession.SwapOutputsAsync("ports", "1", "2", 1, default).Result.Success, Is.False);
 			Assert.That(plainSession.AssignOutputAsync("ports", "1", null, default).Result.Success, Is.False);
-			Assert.That(plainSession.AddToyAsync("ports", "1", "Shaker", default).Result.Success, Is.False);
+			Assert.That(plainSession.AddToyAsync("ports", "1", "Shaker", false, default).Result.Success, Is.False);
 			using (var plainGame = new PluginSettingsSession(plain, Host(plain).Configuration, "windows", new GameIdentity("pinmame", "t2_l8")))
 				Assert.That(plainGame.SetOutputTriggerAsync("ports", "1", "S28", default).Result.Success, Is.False);
 			Assert.That(plainSession.CanRestoreOutputs, Is.False);
@@ -209,8 +211,8 @@ namespace VisualPinball.Plugins.Test
 			internal string? Added;
 			public Task<PluginActionResult> AssignOutputAsync(string provider, string output, string? toy, PluginChoiceRequest request, CancellationToken cancellation)
 			{ Assigned = $"{provider}:{output}={toy ?? "nothing"}"; return Task.FromResult(new PluginActionResult(true, "Assigned")); }
-			public Task<PluginActionResult> AddToyAsync(string provider, string output, string name, PluginChoiceRequest request, CancellationToken cancellation)
-			{ Added = $"{provider}:{output}+{name}"; return Task.FromResult(new PluginActionResult(true, "Added")); }
+			public Task<PluginActionResult> AddToyAsync(string provider, string output, string name, bool rgb, PluginChoiceRequest request, CancellationToken cancellation)
+			{ Added = $"{provider}:{output}+{name}{(rgb ? " (RGB)" : "")}"; return Task.FromResult(new PluginActionResult(true, "Added")); }
 			public Task<PluginActionResult> SwapOutputsAsync(string provider, string first, string second, int count, PluginChoiceRequest request, CancellationToken cancellation)
 			{ Swapped = $"{provider}:{first}>{second}x{count}"; return Task.FromResult(new PluginActionResult(true, "Swapped")); }
 			internal PluginOutputLeases? Leases;
