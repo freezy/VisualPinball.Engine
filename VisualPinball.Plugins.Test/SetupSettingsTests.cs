@@ -142,6 +142,11 @@ namespace VisualPinball.Plugins.Test
 			Assert.That(session.AddToyAsync("ports", "2", " ", false, default).Result.Success, Is.False, "a toy needs a name");
 			add = session.AddToyAsync("ports", "4", "Flasher", true, default); PluginHostTests.Run(host, add);
 			Assert.That(provider.Added, Is.EqualTo("ports:4+Flasher (RGB)"), "an RGB toy");
+			var shape = session.SetToyRgbAsync("ports", "4", false, default); PluginHostTests.Run(host, shape);
+			Assert.That(provider.Shaped, Is.EqualTo("ports:4 single"), "an RGB toy made one of one output");
+			Assert.That(session.CanTestColors, Is.True);
+			var colour = session.TestOutputColorAsync("ports", "2", 255, 128, 0, default); PluginHostTests.Run(host, colour);
+			Assert.That(provider.Tested, Is.EqualTo("ports:2#FF8000"));
 			Assert.That(session.HasEdits("outputs"), Is.False, "an assignment takes effect without the draft");
 			var global = session.SetOutputTriggerAsync("ports", "1", "S28", default);
 			Assert.That(global.Result.Success, Is.False, "a trigger is for a game"); Assert.That(provider.Triggered, Is.Null);
@@ -169,6 +174,9 @@ namespace VisualPinball.Plugins.Test
 			Assert.That(plainSession.SwapOutputsAsync("ports", "1", "2", 1, default).Result.Success, Is.False);
 			Assert.That(plainSession.AssignOutputAsync("ports", "1", null, default).Result.Success, Is.False);
 			Assert.That(plainSession.AddToyAsync("ports", "1", "Shaker", false, default).Result.Success, Is.False);
+			Assert.That(plainSession.SetToyRgbAsync("ports", "1", true, default).Result.Success, Is.False);
+			Assert.That(plainSession.CanTestColors, Is.False);
+			Assert.That(plainSession.TestOutputColorAsync("ports", "1", 255, 0, 0, default).Result.Success, Is.False);
 			using (var plainGame = new PluginSettingsSession(plain, Host(plain).Configuration, "windows", new GameIdentity("pinmame", "t2_l8")))
 				Assert.That(plainGame.SetOutputTriggerAsync("ports", "1", "S28", default).Result.Success, Is.False);
 			Assert.That(plainSession.CanRestoreOutputs, Is.False);
@@ -195,7 +203,7 @@ namespace VisualPinball.Plugins.Test
 		private sealed class ProgressSink : IProgress<PluginActionProgress>
 		{ internal PluginActionProgress Last; public void Report(PluginActionProgress value) => Last = value; }
 		private sealed class Provider : IPluginSettingsProvider, IPluginSettingsInfoProvider, IPluginOutputMapProvider, IPluginOutputRearranger, IPluginOutputAssigner,
-			IPluginOutputTriggerEditor, IPluginOutputSnapshots
+			IPluginOutputTriggerEditor, IPluginOutputSnapshots, IPluginOutputColorTester
 		{
 			internal string? Restored;
 			public Task<string> SnapshotOutputsAsync(string provider, PluginChoiceRequest request, CancellationToken cancellation)
@@ -213,6 +221,12 @@ namespace VisualPinball.Plugins.Test
 			{ Assigned = $"{provider}:{output}={toy ?? "nothing"}"; return Task.FromResult(new PluginActionResult(true, "Assigned")); }
 			public Task<PluginActionResult> AddToyAsync(string provider, string output, string name, bool rgb, PluginChoiceRequest request, CancellationToken cancellation)
 			{ Added = $"{provider}:{output}+{name}{(rgb ? " (RGB)" : "")}"; return Task.FromResult(new PluginActionResult(true, "Added")); }
+			internal string? Shaped;
+			public Task<PluginActionResult> SetToyRgbAsync(string provider, string output, bool rgb, PluginChoiceRequest request, CancellationToken cancellation)
+			{ Shaped = $"{provider}:{output} {(rgb ? "RGB" : "single")}"; return Task.FromResult(new PluginActionResult(true, "Shaped")); }
+			public Task<PluginActionResult> TestOutputColorAsync(string provider, string output, byte red, byte green, byte blue, PluginChoiceRequest request,
+				CancellationToken cancellation)
+			{ Tested = $"{provider}:{output}#{red:X2}{green:X2}{blue:X2}"; return Task.FromResult(new PluginActionResult(true, "Lit")); }
 			public Task<PluginActionResult> SwapOutputsAsync(string provider, string first, string second, int count, PluginChoiceRequest request, CancellationToken cancellation)
 			{ Swapped = $"{provider}:{first}>{second}x{count}"; return Task.FromResult(new PluginActionResult(true, "Swapped")); }
 			internal PluginOutputLeases? Leases;

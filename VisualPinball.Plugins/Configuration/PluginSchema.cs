@@ -997,6 +997,11 @@ namespace VisualPinball.Plugins
 		public string Label { get; }
 		/// <summary>Whether it is an RGB toy, which takes three outputs in a row: its red, green and blue.</summary>
 		public bool Rgb { get; }
+		/// <summary>
+		/// Whether the user can make it an RGB toy or a toy of one output, through <see cref="IPluginOutputAssigner.SetToyRgbAsync"/>,
+		/// such as a toy the user added; a configuration's toys are as it has them.
+		/// </summary>
+		public bool RgbChangeable { get; set; }
 		/// <summary>Creates a toy.</summary>
 		/// <param name="id">What the assignment gets; see <see cref="Id"/>.</param>
 		/// <param name="label">Its name.</param>
@@ -1192,6 +1197,18 @@ namespace VisualPinball.Plugins
 		/// <param name="cancellation">Cancelled when the page is closed.</param>
 		/// <returns>The result to show; <see cref="PluginActionResult.Changes"/> is ignored.</returns>
 		Task<PluginActionResult> AddToyAsync(string provider, string output, string name, bool rgb, PluginChoiceRequest request, CancellationToken cancellation);
+		/// <summary>
+		/// Makes the toy an output drives, one whose <see cref="PluginOutputToy.RgbChangeable"/>, an RGB toy on the output and the
+		/// next two, or a toy of the output alone; the outputs it no longer takes then drive nothing. The plugin refuses when the
+		/// next two outputs drive another toy.
+		/// </summary>
+		/// <param name="provider">The field's <see cref="PluginField.Provider"/>.</param>
+		/// <param name="output">The <see cref="PluginOutput.Id"/> of an output that drives the toy, its first for an RGB toy.</param>
+		/// <param name="rgb">Whether it is to be an RGB toy.</param>
+		/// <param name="request">The game, table and draft settings; <see cref="PluginChoiceRequest.Resources"/> is empty.</param>
+		/// <param name="cancellation">Cancelled when the page is closed.</param>
+		/// <returns>The result to show; <see cref="PluginActionResult.Changes"/> is ignored.</returns>
+		Task<PluginActionResult> SetToyRgbAsync(string provider, string output, bool rgb, PluginChoiceRequest request, CancellationToken cancellation);
 	}
 
 	/// <summary>
@@ -1249,5 +1266,27 @@ namespace VisualPinball.Plugins
 		/// <param name="cancellation">Cancelled when the page is closed.</param>
 		/// <returns>The result to show; <see cref="PluginActionResult.Changes"/> is ignored.</returns>
 		Task<PluginActionResult> RestoreOutputsAsync(string provider, string snapshot, PluginChoiceRequest request, CancellationToken cancellation);
+	}
+
+	/// <summary>
+	/// Implemented, in addition to <see cref="IPluginOutputMapProvider"/>, by a provider that can test an RGB toy in a colour the
+	/// user picks, instead of only turning an output on.
+	/// </summary>
+	/// <remarks>The same rules as for <see cref="IPluginOutputMapProvider.TestOutputAsync"/> apply: one test at a time per plugin.</remarks>
+	public interface IPluginOutputColorTester
+	{
+		/// <summary>
+		/// Lights the RGB toy an output drives in a colour for a moment, and says how it went. Returns when the test is over.
+		/// </summary>
+		/// <param name="provider">The field's <see cref="PluginField.Provider"/>.</param>
+		/// <param name="output">The <see cref="PluginOutput.Id"/> of any of the toy's three outputs.</param>
+		/// <param name="red">The red, 0 to 255.</param>
+		/// <param name="green">The green, 0 to 255.</param>
+		/// <param name="blue">The blue, 0 to 255.</param>
+		/// <param name="request">The game, table and draft settings; <see cref="PluginChoiceRequest.Resources"/> is empty.</param>
+		/// <param name="cancellation">Cancelled when the page is closed; leave the toy off and throw <see cref="OperationCanceledException"/>.</param>
+		/// <returns>The result to show; <see cref="PluginActionResult.Changes"/> is ignored.</returns>
+		Task<PluginActionResult> TestOutputColorAsync(string provider, string output, byte red, byte green, byte blue, PluginChoiceRequest request,
+			CancellationToken cancellation);
 	}
 }

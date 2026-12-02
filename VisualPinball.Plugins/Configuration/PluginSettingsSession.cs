@@ -201,6 +201,22 @@ namespace VisualPinball.Plugins
 		public Task<PluginActionResult> TestOutputAsync(string provider, string output, CancellationToken cancellation)
 			=> (_factory.SettingsProvider as IPluginOutputMapProvider)?.TestOutputAsync(provider, output, Request(Effective), cancellation)
 				?? Task.FromResult(new PluginActionResult(false, "This plugin cannot test outputs."));
+		/// <summary>Whether the plugin can test an RGB toy in a colour (<see cref="TestOutputColorAsync"/>).</summary>
+		public bool CanTestColors => _factory.SettingsProvider is IPluginOutputColorTester;
+		/// <summary>
+		/// Lights the RGB toy an output of an <see cref="SettingKind.Outputs"/> field drives in a colour, through
+		/// <see cref="IPluginOutputColorTester.TestOutputColorAsync"/>.
+		/// </summary>
+		/// <param name="provider">The field's <see cref="PluginField.Provider"/>.</param>
+		/// <param name="output">The <see cref="PluginOutput.Id"/> of any of the toy's outputs.</param>
+		/// <param name="red">The red, 0 to 255.</param>
+		/// <param name="green">The green, 0 to 255.</param>
+		/// <param name="blue">The blue, 0 to 255.</param>
+		/// <param name="cancellation">Passed to the provider.</param>
+		/// <returns>The provider's result, or a failure when the plugin can't test colours.</returns>
+		public Task<PluginActionResult> TestOutputColorAsync(string provider, string output, byte red, byte green, byte blue, CancellationToken cancellation)
+			=> (_factory.SettingsProvider as IPluginOutputColorTester)?.TestOutputColorAsync(provider, output, red, green, blue, Request(Effective), cancellation)
+				?? Task.FromResult(new PluginActionResult(false, "This plugin cannot test colours."));
 		/// <summary>
 		/// Swaps what is wired to two runs of outputs of an <see cref="SettingKind.Outputs"/> field through
 		/// <see cref="IPluginOutputRearranger.SwapOutputsAsync"/>. Takes effect at once; the draft is not involved.
@@ -241,6 +257,18 @@ namespace VisualPinball.Plugins
 			=> string.IsNullOrWhiteSpace(name) ? Task.FromResult(new PluginActionResult(false, "Type the toy's name."))
 				: (_factory.SettingsProvider as IPluginOutputAssigner)?.AddToyAsync(provider, output, name.Trim(), rgb, Request(Effective), cancellation)
 				?? Task.FromResult(new PluginActionResult(false, "This plugin cannot add toys."));
+		/// <summary>
+		/// Makes the toy an output of an <see cref="SettingKind.Outputs"/> field drives an RGB toy or a toy of one output, through
+		/// <see cref="IPluginOutputAssigner.SetToyRgbAsync"/>. Takes effect at once; the draft is not involved.
+		/// </summary>
+		/// <param name="provider">The field's <see cref="PluginField.Provider"/>.</param>
+		/// <param name="output">The <see cref="PluginOutput.Id"/> of the output.</param>
+		/// <param name="rgb">Whether it is to be an RGB toy.</param>
+		/// <param name="cancellation">Passed to the provider.</param>
+		/// <returns>The provider's result, or a failure when the plugin cannot change its toys.</returns>
+		public Task<PluginActionResult> SetToyRgbAsync(string provider, string output, bool rgb, CancellationToken cancellation)
+			=> (_factory.SettingsProvider as IPluginOutputAssigner)?.SetToyRgbAsync(provider, output, rgb, Request(Effective), cancellation)
+				?? Task.FromResult(new PluginActionResult(false, "This plugin cannot change its toys."));
 		/// <summary>
 		/// Sets what makes an output of an <see cref="SettingKind.Outputs"/> field fire in the session's game, or gives it back to
 		/// the configuration, through <see cref="IPluginOutputTriggerEditor.SetTriggerAsync"/>. Takes effect at once; the draft is
