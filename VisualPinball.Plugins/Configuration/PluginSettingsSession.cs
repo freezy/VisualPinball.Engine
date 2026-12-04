@@ -134,6 +134,16 @@ namespace VisualPinball.Plugins
 			}
 		}
 		/// <summary>
+		/// Marks the draft value of a field as saved, after the Player saved it on its own with <see cref="PluginHost.CommitSettingAsync"/>,
+		/// such as the value a wizard asked for (<see cref="PluginField.Wizard"/>): it is no longer a pending edit.
+		/// </summary>
+		/// <param name="fieldId">The top-level field ID.</param>
+		public void Saved(string fieldId)
+		{
+			_baseline.Set(fieldId, Draft.Value(fieldId));
+			_resetFields.Remove(fieldId);
+		}
+		/// <summary>
 		/// Empties the draft, so every field goes back to its inherited value (the global value in a game session, the default in a
 		/// global session), and marks every field that stores a value and is editable in this scope as pending, so <see cref="ApplyAsync"/> removes their stored
 		/// values. Nothing is saved until then. The Player's Reset button calls it.
@@ -222,20 +232,6 @@ namespace VisualPinball.Plugins
 		public Task<PluginActionResult> TestOutputColorAsync(string provider, string output, byte red, byte green, byte blue, CancellationToken cancellation)
 			=> (_factory.SettingsProvider as IPluginOutputColorTester)?.TestOutputColorAsync(provider, output, red, green, blue, Request(Effective), cancellation)
 				?? Task.FromResult(new PluginActionResult(false, "This plugin cannot test colours."));
-		/// <summary>
-		/// Swaps what is wired to two runs of outputs of an <see cref="SettingKind.Outputs"/> field through
-		/// <see cref="IPluginOutputRearranger.SwapOutputsAsync"/>. Takes effect at once; the draft is not involved.
-		/// </summary>
-		/// <param name="provider">The field's <see cref="PluginField.Provider"/>.</param>
-		/// <param name="first">The <see cref="PluginOutput.Id"/> where the first run starts.</param>
-		/// <param name="second">The <see cref="PluginOutput.Id"/> where the second run starts.</param>
-		/// <param name="count">How many outputs each run has.</param>
-		/// <param name="cancellation">Passed to the provider.</param>
-		/// <returns>The provider's result, or a failure when the plugin cannot rearrange outputs.</returns>
-		public Task<PluginActionResult> SwapOutputsAsync(string provider, string first, string second, int count, CancellationToken cancellation)
-			=> count < 1 ? Task.FromResult(new PluginActionResult(false, "Nothing to swap."))
-				: (_factory.SettingsProvider as IPluginOutputRearranger)?.SwapOutputsAsync(provider, first, second, count, Request(Effective), cancellation)
-				?? Task.FromResult(new PluginActionResult(false, "This plugin cannot rearrange outputs."));
 		/// <summary>
 		/// Gives an output of an <see cref="SettingKind.Outputs"/> field a toy of its board, or nothing, through
 		/// <see cref="IPluginOutputAssigner.AssignOutputAsync"/>. Takes effect at once; the draft is not involved.
@@ -328,10 +324,16 @@ namespace VisualPinball.Plugins
 		public Task<PluginActionResult> RunActionAsync(string action, CancellationToken cancellation)
 			=> RunActionAsync(action, cancellation, null);
 		/// <summary>Runs a settings action with optional progress reporting, without saving draft settings.</summary>
-		public async Task<PluginActionResult> RunActionAsync(string action, CancellationToken cancellation, IProgress<PluginActionProgress>? progress)
+		public Task<PluginActionResult> RunActionAsync(string action, CancellationToken cancellation, IProgress<PluginActionProgress>? progress)
+			=> RunActionAsync(action, cancellation, progress, false);
+		/// <summary>
+		/// Runs a settings action with optional progress reporting, without saving draft settings; <paramref name="confirmed"/> after
+		/// the user agreed to the question the action asked (<see cref="PluginActionResult.Confirmation"/>).
+		/// </summary>
+		public async Task<PluginActionResult> RunActionAsync(string action, CancellationToken cancellation, IProgress<PluginActionProgress>? progress, bool confirmed)
 		{
 			if (_factory.SettingsProvider == null) return new PluginActionResult(false, "This action is unavailable.");
-			var request = Request(Effective); request.Progress = progress;
+			var request = Request(Effective); request.Progress = progress; request.Confirmed = confirmed;
 			var result = await _factory.SettingsProvider.RunActionAsync(action, request, cancellation);
 			cancellation.ThrowIfCancellationRequested();
 			if (result.Success && result.Changes != null) foreach (var field in _factory.Schema.Fields) {

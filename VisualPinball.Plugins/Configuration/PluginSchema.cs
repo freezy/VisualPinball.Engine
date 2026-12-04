@@ -172,13 +172,24 @@ namespace VisualPinball.Plugins
 		/// <see cref="SettingKind.Info"/> field, while <see cref="PluginInfo.UnavailableActions"/> names it.
 		/// </summary>
 		/// <remarks>
-		/// An import button belongs next to the file it imports, and an undo button next to what it undoes:
+		/// An import button belongs next to the file it imports, and a clear button next to what it clears:
 		/// <code>
 		/// new PluginField("ImportZip", "Config Tool zip", SettingKind.File) { Default = "" },
 		/// new PluginField("Import", "Import", SettingKind.Action) { Provider = "import-zip", AttachTo = "ImportZip" },
 		/// </code>
 		/// </remarks>
 		public string AttachTo { get; set; } = "";
+		/// <summary>
+		/// For an <see cref="SettingKind.Action"/> field: a dialog its button opens instead of running <see cref="Provider"/>, for a
+		/// one-time task the page shouldn't show all the time, such as importing a configuration in one of several ways. The user picks
+		/// a way, gives what it needs and runs it there. The fields the ways ask for aren't shown on the page. Null for a plain action.
+		/// </summary>
+		public PluginWizard? Wizard { get; set; }
+		/// <summary>
+		/// For a <see cref="SettingKind.File"/> field: the kinds of files Browse offers, the first one selected, such as zip files
+		/// and then all files. Empty for any file.
+		/// </summary>
+		public IReadOnlyList<PluginFileFilter> FileFilters { get; set; } = Array.Empty<PluginFileFilter>();
 		/// <summary>
 		/// The editor style for <see cref="SettingKind.Integer"/> and <see cref="SettingKind.Number"/> fields. Defaults to a number box.
 		/// </summary>
@@ -392,7 +403,8 @@ namespace VisualPinball.Plugins
 		/// Two top-level fields share an <see cref="PluginField.Id"/>, a composite or collection record has an
 		/// <see cref="SettingKind.Info"/> field or a field with <see cref="PluginField.AttachTo"/>, or a top-level
 		/// <see cref="PluginField.AttachTo"/> is set on a field that is not an action or names no other non-action field of the same
-		/// group.
+		/// group, or a <see cref="PluginField.Wizard"/> is on a field that is not an action or asks for no text, file or folder field,
+		/// or for one not editable everywhere the action is.
 		/// </exception>
 		public PluginSettingsSchema(int version, params PluginSettingsGroup[] groups)
 		{
@@ -407,6 +419,18 @@ namespace VisualPinball.Plugins
 				if (field.Kind != SettingKind.Action) throw new ArgumentException("Only an action can be attached to another field: " + field.Id + ".");
 				if (!group.Fields.Any(target => target.Id == field.AttachTo && target.Kind != SettingKind.Action))
 					throw new ArgumentException("Plugin field " + field.Id + " is attached to " + field.AttachTo + ", which is no other field of its group.");
+			}
+			foreach (var field in Fields) {
+				if (field.Wizard == null) continue;
+				if (field.Kind != SettingKind.Action) throw new ArgumentException("Only an action can open a wizard: " + field.Id + ".");
+				foreach (var choice in field.Wizard.Choices) {
+					var asked = Fields.FirstOrDefault(target => target.Id == choice.FieldId);
+					if (asked == null || (asked.Kind != SettingKind.Text && asked.Kind != SettingKind.File && asked.Kind != SettingKind.Folder))
+						throw new ArgumentException("The wizard of " + field.Id + " asks for " + choice.FieldId + ", which is no text, file or folder field of the schema.");
+					// the value goes into the draft of the page the action is on, so it is editable wherever the action is
+					if (asked.Scope != ConfigurationScope.GlobalAndGame && asked.Scope != field.Scope)
+						throw new ArgumentException("The wizard of " + field.Id + " asks for " + choice.FieldId + ", which is not editable everywhere the action is.");
+				}
 			}
 		}
 		// A record's fields are values of the record, each in a row of its own: information has no value to keep there, and an
@@ -721,6 +745,11 @@ namespace VisualPinball.Plugins
 		/// the host and by the settings session when the host gave it one; null otherwise.
 		/// </summary>
 		public PluginCapabilities? Capabilities { get; set; }
+		/// <summary>
+		/// For an action: the user agreed to the question the action asked before (<see cref="PluginActionResult.Ask"/>), so it goes
+		/// ahead. False the first time.
+		/// </summary>
+		public bool Confirmed { get; set; }
 		/// <summary>Creates a request.</summary>
 		/// <param name="game">The game being configured, or null for global settings.</param>
 		/// <param name="settings">The effective settings to work with.</param>
@@ -794,11 +823,166 @@ namespace VisualPinball.Plugins
 		/// editable in the current scope are taken, and the user still has to apply them. Ignored in other results.
 		/// </summary>
 		public PluginSettingsSnapshot? Changes { get; }
+		/// <summary>
+		/// For an action: the question the Player asks before the action does anything, such as whether an import may replace what is
+		/// there; null when it ran. The action did nothing. When the user confirms, the Player runs it again with
+		/// <see cref="PluginChoiceRequest.Confirmed"/> set; otherwise it shows nothing. Create it with <see cref="Ask"/>.
+		/// </summary>
+		public PluginConfirmation? Confirmation { get; }
+		/// <summary>
+		/// For an action: a longer text the Player shows in a dialog, such as a report, besides <see cref="Message"/> under the row;
+		/// null for none.
+		/// </summary>
+		public PluginDetails? Details { get; }
 		/// <summary>Creates a result.</summary>
 		/// <param name="success">Whether the operation succeeded.</param>
 		/// <param name="message">A short message for the user.</param>
 		/// <param name="changes">For an action, values to put into the draft; otherwise null.</param>
-		public PluginActionResult(bool success, string message, PluginSettingsSnapshot? changes = null) { Success = success; Message = message; Changes = changes; }
+		public PluginActionResult(bool success, string message, PluginSettingsSnapshot? changes = null) : this(success, message, changes, null, null) { }
+		/// <summary>The result of an action that shows a text in a dialog.</summary>
+		/// <param name="success">Whether the action succeeded.</param>
+		/// <param name="message">A short message for the user, under the row; may be empty.</param>
+		/// <param name="details">The text to show in a dialog.</param>
+		public static PluginActionResult WithDetails(bool success, string message, PluginDetails details) => new PluginActionResult(success, message, null, null, details);
+		private PluginActionResult(bool success, string message, PluginSettingsSnapshot? changes, PluginConfirmation? confirmation, PluginDetails? details)
+		{ Success = success; Message = message; Changes = changes; Confirmation = confirmation; Details = details; }
+		/// <summary>
+		/// The result of an action that needs the user's go first, and did nothing: the Player asks, and runs the action again with
+		/// <see cref="PluginChoiceRequest.Confirmed"/> when the user agrees.
+		/// </summary>
+		/// <param name="confirmation">The question.</param>
+		/// <example>
+		/// <code>
+		/// if (store.Active != null &amp;&amp; !request.Confirmed)
+		///     return PluginActionResult.Ask(new PluginConfirmation("Replace your configuration?", "Importing replaces the one imported on 2 December.", "Replace"));
+		/// </code>
+		/// </example>
+		public static PluginActionResult Ask(PluginConfirmation confirmation) => new PluginActionResult(false, "", null, confirmation, null);
+	}
+
+	/// <summary>
+	/// The dialog of an action field with several ways of doing one thing (<see cref="PluginField.Wizard"/>). It starts with the ways;
+	/// Next asks for what the picked one needs, and its button runs it. A question the action asks (<see cref="PluginActionResult.Ask"/>)
+	/// shows in the dialog; it closes once the action succeeded, and the result shows in the action's row.
+	/// </summary>
+	/// <example>
+	/// <code>
+	/// new PluginField("Import", "Import…", SettingKind.Action) { Wizard = new PluginWizard("Import a configuration", null,
+	///     new PluginWizardChoice("By zip file", "The zip you downloaded.", "ImportZip", "import-zip")) },
+	/// new PluginField("ImportZip", "Zip file", SettingKind.File) { Default = "" },
+	/// </code>
+	/// </example>
+	public sealed class PluginWizard
+	{
+		/// <summary>Creates the dialog.</summary>
+		/// <param name="title">The dialog's title.</param>
+		/// <param name="description">What the dialog is for, under the title; null for none.</param>
+		/// <param name="choices">The ways, at least one, in order.</param>
+		public PluginWizard(string title, string? description, params PluginWizardChoice[] choices)
+		{
+			Title = title ?? throw new ArgumentNullException(nameof(title));
+			Description = description;
+			Choices = choices ?? throw new ArgumentNullException(nameof(choices));
+			if (choices.Length == 0) throw new ArgumentException("A wizard needs a choice.", nameof(choices));
+		}
+		/// <summary>The dialog's title.</summary>
+		public string Title { get; }
+		/// <summary>What the dialog is for, under the title; null for none.</summary>
+		public string? Description { get; }
+		/// <summary>The ways, in order.</summary>
+		public IReadOnlyList<PluginWizardChoice> Choices { get; }
+	}
+
+	/// <summary>A kind of file a <see cref="SettingKind.File"/> field's Browse offers (<see cref="PluginField.FileFilters"/>).</summary>
+	public sealed class PluginFileFilter
+	{
+		/// <summary>Creates a kind of file.</summary>
+		/// <param name="name">Its name in the file dialog, such as "Zip files".</param>
+		/// <param name="extensions">Its extensions without the dot, such as <c>zip</c>; <c>*</c> for all files.</param>
+		public PluginFileFilter(string name, params string[] extensions)
+		{
+			Name = name ?? throw new ArgumentNullException(nameof(name));
+			Extensions = (extensions ?? throw new ArgumentNullException(nameof(extensions))).Select(extension => extension.TrimStart('*', '.')).ToArray();
+			if (Extensions.Count == 0) throw new ArgumentException("A file filter needs an extension.", nameof(extensions));
+		}
+		/// <summary>Its name in the file dialog.</summary>
+		public string Name { get; }
+		/// <summary>Its extensions without the dot; an empty one for all files.</summary>
+		public IReadOnlyList<string> Extensions { get; }
+		/// <summary>Whether it takes every file.</summary>
+		public bool AllFiles => Extensions.Any(extension => extension.Length == 0);
+		/// <summary>Whether it takes the given file.</summary>
+		public bool Matches(string path) => AllFiles || Extensions.Any(extension => (path ?? "").EndsWith("." + extension, StringComparison.OrdinalIgnoreCase));
+	}
+
+	/// <summary>One way of a <see cref="PluginWizard"/>: the value it asks for, and the action it runs with it.</summary>
+	public sealed class PluginWizardChoice
+	{
+		/// <summary>Creates a way.</summary>
+		/// <param name="label">Its name in the list, such as "By zip file".</param>
+		/// <param name="description">What it is, under the name, and on its step.</param>
+		/// <param name="fieldId">
+		/// The top-level <see cref="SettingKind.Text"/>, <see cref="SettingKind.File"/> or <see cref="SettingKind.Folder"/> field it asks
+		/// for. The page doesn't show it; the dialog saves it once the action succeeded, so it is there the next time.
+		/// </param>
+		/// <param name="action">The <see cref="PluginField.Provider"/> of the action it runs with the value.</param>
+		/// <param name="runLabel">Its button, such as "Import".</param>
+		public PluginWizardChoice(string label, string description, string fieldId, string action, string runLabel = "Import")
+		{
+			Label = label ?? throw new ArgumentNullException(nameof(label));
+			Description = description ?? "";
+			FieldId = fieldId ?? throw new ArgumentNullException(nameof(fieldId));
+			Action = action ?? throw new ArgumentNullException(nameof(action));
+			RunLabel = runLabel ?? "Import";
+		}
+		/// <summary>Its name in the list.</summary>
+		public string Label { get; }
+		/// <summary>What it is, under the name, and on its step.</summary>
+		public string Description { get; }
+		/// <summary>The field it asks for.</summary>
+		public string FieldId { get; }
+		/// <summary>The provider of the action it runs.</summary>
+		public string Action { get; }
+		/// <summary>Its button.</summary>
+		public string RunLabel { get; }
+	}
+
+	/// <summary>The question a settings action asks before it does something that can't be taken back. See <see cref="PluginActionResult.Ask"/>.</summary>
+	public sealed class PluginConfirmation
+	{
+		/// <summary>The question, such as "Replace your configuration?".</summary>
+		public string Title { get; }
+		/// <summary>What happens, and what is lost, in a sentence or two.</summary>
+		public string Message { get; }
+		/// <summary>The label of the button that goes ahead, such as "Replace"; the other one cancels.</summary>
+		public string ConfirmLabel { get; }
+		/// <summary>Creates a question.</summary>
+		/// <param name="title">The question.</param>
+		/// <param name="message">What happens.</param>
+		/// <param name="confirmLabel">The label of the button that goes ahead.</param>
+		public PluginConfirmation(string title, string message, string confirmLabel)
+		{
+			Title = title ?? "";
+			Message = message ?? "";
+			ConfirmLabel = string.IsNullOrWhiteSpace(confirmLabel) ? "Continue" : confirmLabel;
+		}
+	}
+
+	/// <summary>A text an action shows in a dialog, such as an import report. See <see cref="PluginActionResult.Details"/>.</summary>
+	public sealed class PluginDetails
+	{
+		/// <summary>The dialog's title, such as "Import report".</summary>
+		public string Title { get; }
+		/// <summary>The text, in lines; the Player wraps long ones and scrolls.</summary>
+		public string Text { get; }
+		/// <summary>Creates a text for a dialog.</summary>
+		/// <param name="title">The dialog's title.</param>
+		/// <param name="text">The text.</param>
+		public PluginDetails(string title, string text)
+		{
+			Title = title ?? "";
+			Text = text ?? "";
+		}
 	}
 
 	/// <summary>
@@ -896,15 +1080,20 @@ namespace VisualPinball.Plugins
 		public IReadOnlyList<KeyValuePair<string, string>> Lines { get; }
 		/// <summary>
 		/// The ids of the actions attached to the field (<see cref="PluginField.AttachTo"/>) that have nothing to act on in this
-		/// state, such as undo without a previous configuration. The Player shows their buttons disabled; other ids are ignored.
+		/// state, such as clearing without a configuration. The Player shows their buttons disabled; other ids are ignored.
 		/// </summary>
 		public IReadOnlyCollection<string> UnavailableActions { get; }
 		/// <summary>
 		/// The ids of other top-level fields of the same group that have nothing to offer in this state, such as settings for
-		/// controllers the configuration does not have. The Player hides them, with the actions attached to them; other ids are
-		/// ignored.
+		/// controllers the configuration does not have. The Player hides them, with the actions attached to them. The ids of actions
+		/// attached to this field hide their buttons, for ones that make no sense in this state at all; other ids are ignored.
 		/// </summary>
 		public IReadOnlyCollection<string> HiddenFields { get; set; } = Array.Empty<string>();
+		/// <summary>
+		/// Things the information is about, such as the connected boards, each shown as a card of its own between the headline and the
+		/// <see cref="Lines"/>; may be empty.
+		/// </summary>
+		public IReadOnlyList<PluginInfoCard> Cards { get; set; } = Array.Empty<PluginInfoCard>();
 		/// <summary>Creates the information of an <see cref="SettingKind.Info"/> field.</summary>
 		/// <param name="summary">The headline.</param>
 		/// <param name="tone">How the headline is marked.</param>
@@ -916,6 +1105,42 @@ namespace VisualPinball.Plugins
 			Tone = tone;
 			Lines = lines ?? Array.Empty<KeyValuePair<string, string>>();
 			UnavailableActions = unavailableActions ?? Array.Empty<string>();
+		}
+	}
+
+	/// <summary>One thing a <see cref="PluginInfo"/> is about, such as a connected board, shown as a card.</summary>
+	public sealed class PluginInfoCard
+	{
+		/// <summary>What it is, such as "Pinscape Pico".</summary>
+		public string Title { get; }
+		/// <summary>A second line under the title, such as the name the device gives itself; may be empty.</summary>
+		public string Subtitle { get; }
+		/// <summary>The one fact to see at a glance, shown as a badge, such as "Device 20"; may be empty.</summary>
+		public string Badge { get; }
+		/// <summary>The details as label/value pairs, in order; may be empty.</summary>
+		public IReadOnlyList<KeyValuePair<string, string>> Lines { get; }
+		/// <summary>Something the user may have to do about it, shown as a warning, such as a driver to install; may be empty.</summary>
+		public string Note { get; }
+		/// <summary>
+		/// Its state in one line, under the title with a dot in the colour of <see cref="StatusTone"/>, such as whether the plugin uses
+		/// the board; may be empty.
+		/// </summary>
+		public string Status { get; set; } = "";
+		/// <summary>How the Player marks the <see cref="Status"/>.</summary>
+		public PluginInfoTone StatusTone { get; set; } = PluginInfoTone.Neutral;
+		/// <summary>Creates a card.</summary>
+		/// <param name="title">What it is.</param>
+		/// <param name="subtitle">The line under the title, or null for none.</param>
+		/// <param name="badge">The fact to see at a glance, or null for none.</param>
+		/// <param name="lines">The label/value lines, or null for none.</param>
+		/// <param name="note">What the user may have to do, or null for nothing.</param>
+		public PluginInfoCard(string title, string? subtitle = null, string? badge = null, IReadOnlyList<KeyValuePair<string, string>>? lines = null, string? note = null)
+		{
+			Title = title ?? "";
+			Subtitle = subtitle ?? "";
+			Badge = badge ?? "";
+			Lines = lines ?? Array.Empty<KeyValuePair<string, string>>();
+			Note = note ?? "";
 		}
 	}
 
@@ -1057,11 +1282,6 @@ namespace VisualPinball.Plugins
 		/// <summary>The outputs in board order.</summary>
 		public IReadOnlyList<PluginOutput> Outputs { get; }
 		/// <summary>
-		/// Whether what is wired to its outputs can be moved between them, through <see cref="IPluginOutputRearranger"/>; for
-		/// cabling that differs from what the configuration says.
-		/// </summary>
-		public bool Rearrangeable { get; set; }
-		/// <summary>
 		/// The toys its outputs can be given through <see cref="IPluginOutputAssigner"/>, those no output drives included; empty
 		/// when what its outputs drive can't be chosen. Each output names its own in <see cref="PluginOutput.Toy"/>.
 		/// </summary>
@@ -1160,38 +1380,14 @@ namespace VisualPinball.Plugins
 	}
 
 	/// <summary>
-	/// Implemented, in addition to <see cref="IPluginOutputMapProvider"/>, by a provider whose boards can be rearranged
-	/// (<see cref="PluginOutputBoard.Rearrangeable"/>): what is wired to outputs moves between them, such as a knocker the
-	/// configuration puts on output 16 but that is cabled to output 14.
-	/// </summary>
-	/// <remarks>
-	/// A swap takes effect at once, like a test, without the settings page's Apply: the plugin keeps the arrangement itself, and
-	/// the Player draws the map again afterwards. The same threading rules as for <see cref="IPluginOutputMapProvider"/> apply.
-	/// </remarks>
-	public interface IPluginOutputRearranger
-	{
-		/// <summary>
-		/// Swaps what is wired to two runs of outputs of one board: <paramref name="count"/> outputs from <paramref name="first"/>
-		/// on, in board order, with as many from <paramref name="second"/> on, such as the three of an RGB toy. The runs don't
-		/// overlap.
-		/// </summary>
-		/// <param name="provider">The field's <see cref="PluginField.Provider"/>.</param>
-		/// <param name="first">The <see cref="PluginOutput.Id"/> where the first run starts.</param>
-		/// <param name="second">The <see cref="PluginOutput.Id"/> where the second run starts.</param>
-		/// <param name="count">How many outputs each run has, at least 1.</param>
-		/// <param name="request">The game, table and draft settings; <see cref="PluginChoiceRequest.Resources"/> is empty.</param>
-		/// <param name="cancellation">Cancelled when the page is closed.</param>
-		/// <returns>The result to show; <see cref="PluginActionResult.Changes"/> is ignored.</returns>
-		Task<PluginActionResult> SwapOutputsAsync(string provider, string first, string second, int count, PluginChoiceRequest request, CancellationToken cancellation);
-	}
-
-	/// <summary>
 	/// Implemented, in addition to <see cref="IPluginOutputMapProvider"/>, by a provider whose boards list the toys their outputs
 	/// can be given (<see cref="PluginOutputBoard.Toys"/>): the user picks what an output drives, such as the shaker on output 14,
-	/// or that it drives nothing.
+	/// or that it drives nothing. This is also how the outputs follow cabling that differs from the configuration, such as a
+	/// knocker the configuration puts on output 16 but that is cabled to output 14: giving output 14 the knocker moves what it
+	/// drove to output 16.
 	/// </summary>
 	/// <remarks>
-	/// Like a swap, an assignment takes effect at once, without the settings page's Apply: the plugin keeps it itself, and the
+	/// Like a test, an assignment takes effect at once, without the settings page's Apply: the plugin keeps it itself, and the
 	/// Player draws the map again afterwards. The same threading rules as for <see cref="IPluginOutputMapProvider"/> apply.
 	/// Each call is one change: a call that fails or is cancelled leaves the outputs and the toys as they were, so the user
 	/// can try again. The Player waits for a call to finish before it makes the next.

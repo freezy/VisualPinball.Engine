@@ -69,6 +69,46 @@ namespace VisualPinball.Plugins.Test
 			Assert.Throws<ArgumentException>(() => Schema(new PluginField("name", "Name", SettingKind.Text) { Default = "", AttachTo = "zip" }));
 		}
 		[Test]
+		public void AWizardAsksForTextFileOrFolderFieldsOfTheSchema()
+		{
+			PluginSettingsSchema Schema(PluginField opener) => new PluginSettingsSchema(1,
+				new PluginSettingsGroup("Import", "", opener, new PluginField("zip", "Zip", SettingKind.File) { Default = "" }),
+				new PluginSettingsGroup("Other", "", new PluginField("key", "Key", SettingKind.Text) { Default = "", Secret = true },
+					new PluginField("on", "On", SettingKind.Boolean) { Default = false }));
+			PluginField Opener(PluginWizardChoice choice) => new PluginField("import", "Import", SettingKind.Action) { Wizard = new PluginWizard("Import", null, choice) };
+			Assert.DoesNotThrow(() => Schema(Opener(new PluginWizardChoice("By zip", "", "zip", "import-zip"))));
+			Assert.DoesNotThrow(() => Schema(Opener(new PluginWizardChoice("By key", "", "key", "download"))), "any group");
+			Assert.Throws<ArgumentException>(() => Schema(Opener(new PluginWizardChoice("By nothing", "", "missing", "import"))));
+			Assert.Throws<ArgumentException>(() => Schema(Opener(new PluginWizardChoice("By toggle", "", "on", "import"))));
+			Assert.Throws<ArgumentException>(() => Schema(new PluginField("import", "Import", SettingKind.Text) { Default = "",
+				Wizard = new PluginWizard("Import", null, new PluginWizardChoice("By zip", "", "zip", "import-zip")) }), "only an action opens one");
+			Assert.Throws<ArgumentException>(() => new PluginWizard("Import", null));
+			// the field is set wherever the action runs: a game's page can't take a global-only one
+			Assert.Throws<ArgumentException>(() => Schema(new PluginField("import", "Import", SettingKind.Action) { Scope = ConfigurationScope.GlobalAndGame,
+				Wizard = new PluginWizard("Import", null, new PluginWizardChoice("By zip", "", "zip", "import-zip")) }));
+		}
+		[Test]
+		public void FileFiltersTakeExtensionsWithOrWithoutTheirPattern()
+		{
+			var zip = new PluginFileFilter("Zip files", "*.zip", ".7z");
+			Assert.That(zip.Extensions, Is.EqualTo(new[] { "zip", "7z" }));
+			Assert.That((zip.Matches("a.ZIP"), zip.Matches("a.7z"), zip.Matches("zip"), zip.AllFiles), Is.EqualTo((true, true, false, false)));
+			var all = new PluginFileFilter("All files", "*");
+			Assert.That((all.AllFiles, all.Matches("Cabinet.xml")), Is.EqualTo((true, true)));
+			Assert.Throws<ArgumentException>(() => new PluginFileFilter("None"));
+		}
+		[Test]
+		public void SavedTakesTheDraftValueAsTheStoredOne()
+		{
+			var factory = new TestFactory("setup") { SettingsProvider = new Provider(), Schema = new PluginSettingsSchema(1, new PluginSettingsGroup("Setup", "",
+				new PluginField("zip", "Zip", SettingKind.File) { Default = "" }, new PluginField("name", "Name", SettingKind.Text) { Default = "" })) };
+			var host = Host(factory); using var session = new PluginSettingsSession(factory, host.Configuration, "windows");
+			session.Set("zip", "a.zip"); session.Set("name", "edited");
+			session.Saved("zip");
+			Assert.That(session.HasEdits("zip"), Is.False); Assert.That(session.Draft.String("zip"), Is.EqualTo("a.zip"));
+			Assert.That(session.HasEdits("name"), Is.True, "the other edits stay pending");
+		}
+		[Test]
 		public void InfoFieldsAreTopLevelOnlyAndResetLeavesThemOut()
 		{
 			Assert.Throws<ArgumentException>(() => new PluginSettingsSchema(1, new PluginSettingsGroup("Ports", "",
@@ -129,10 +169,6 @@ namespace VisualPinball.Plugins.Test
 					Assert.That(provider.Later, Is.False, "a snapshot, safe to read on a worker thread");
 				}
 			}
-			var swap = session.SwapOutputsAsync("ports", "1", "2", 1, default); PluginHostTests.Run(host, swap);
-			Assert.That(swap.Result.Success, Is.True); Assert.That(provider.Swapped, Is.EqualTo("ports:1>2x1"));
-			Assert.That(session.SwapOutputsAsync("ports", "1", "2", 0, default).Result.Success, Is.False, "nothing to swap");
-			Assert.That(session.HasEdits("outputs"), Is.False, "a swap takes effect without the draft");
 			var assign = session.AssignOutputAsync("ports", "1", "shaker", default); PluginHostTests.Run(host, assign);
 			Assert.That(assign.Result.Success, Is.True); Assert.That(provider.Assigned, Is.EqualTo("ports:1=shaker"));
 			assign = session.AssignOutputAsync("ports", "2", null, default); PluginHostTests.Run(host, assign);
@@ -171,7 +207,6 @@ namespace VisualPinball.Plugins.Test
 			using var plainSession = new PluginSettingsSession(plain, Host(plain).Configuration, "windows");
 			Assert.That(plainSession.DescribeOutputsAsync("ports", default).Result.Boards, Is.Empty);
 			Assert.That(plainSession.TestOutputAsync("ports", "1", default).Result.Success, Is.False);
-			Assert.That(plainSession.SwapOutputsAsync("ports", "1", "2", 1, default).Result.Success, Is.False);
 			Assert.That(plainSession.AssignOutputAsync("ports", "1", null, default).Result.Success, Is.False);
 			Assert.That(plainSession.AddToyAsync("ports", "1", "Shaker", false, default).Result.Success, Is.False);
 			Assert.That(plainSession.SetToyRgbAsync("ports", "1", true, default).Result.Success, Is.False);
@@ -202,7 +237,7 @@ namespace VisualPinball.Plugins.Test
 		}
 		private sealed class ProgressSink : IProgress<PluginActionProgress>
 		{ internal PluginActionProgress Last; public void Report(PluginActionProgress value) => Last = value; }
-		private sealed class Provider : IPluginSettingsProvider, IPluginSettingsInfoProvider, IPluginOutputMapProvider, IPluginOutputRearranger, IPluginOutputAssigner,
+		private sealed class Provider : IPluginSettingsProvider, IPluginSettingsInfoProvider, IPluginOutputMapProvider, IPluginOutputAssigner,
 			IPluginOutputTriggerEditor, IPluginOutputSnapshots, IPluginOutputColorTester
 		{
 			internal string? Restored;
@@ -214,7 +249,6 @@ namespace VisualPinball.Plugins.Test
 			public Task<PluginActionResult> SetTriggerAsync(string provider, string output, string? trigger, PluginChoiceRequest request, CancellationToken cancellation)
 			{ Triggered = $"{provider}:{output}={trigger ?? "configuration"}@{request.Game?.Key}"; return Task.FromResult(new PluginActionResult(true, "Set")); }
 			internal string? Tested;
-			internal string? Swapped;
 			internal string? Assigned;
 			internal string? Added;
 			public Task<PluginActionResult> AssignOutputAsync(string provider, string output, string? toy, PluginChoiceRequest request, CancellationToken cancellation)
@@ -227,8 +261,6 @@ namespace VisualPinball.Plugins.Test
 			public Task<PluginActionResult> TestOutputColorAsync(string provider, string output, byte red, byte green, byte blue, PluginChoiceRequest request,
 				CancellationToken cancellation)
 			{ Tested = $"{provider}:{output}#{red:X2}{green:X2}{blue:X2}"; return Task.FromResult(new PluginActionResult(true, "Lit")); }
-			public Task<PluginActionResult> SwapOutputsAsync(string provider, string first, string second, int count, PluginChoiceRequest request, CancellationToken cancellation)
-			{ Swapped = $"{provider}:{first}>{second}x{count}"; return Task.FromResult(new PluginActionResult(true, "Swapped")); }
 			internal PluginOutputLeases? Leases;
 			internal bool Later;
 			public Task<PluginOutputMap> DescribeOutputsAsync(string provider, PluginChoiceRequest request, CancellationToken cancellation)
