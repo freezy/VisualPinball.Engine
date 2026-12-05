@@ -1432,6 +1432,27 @@ namespace VisualPinball.Plugins
 	}
 
 	/// <summary>
+	/// Implemented, in addition to <see cref="IPluginOutputAssigner"/>, by a provider that can say what an output drives without
+	/// moving anything: for a configuration that names the toy on an output wrongly while its cabling is right. What drives the
+	/// output and what fires it stay as they are; only the name, and the outputs an RGB toy takes, change.
+	/// </summary>
+	public interface IPluginOutputDescriber
+	{
+		/// <summary>
+		/// Names the toy an output drives: a toy of one output, or an RGB toy on it and the next two; or no toy. The outputs keep
+		/// what drives them.
+		/// </summary>
+		/// <param name="provider">The field's <see cref="PluginField.Provider"/>.</param>
+		/// <param name="output">The <see cref="PluginOutput.Id"/> of the output.</param>
+		/// <param name="name">The toy's name, or empty for no toy.</param>
+		/// <param name="rgb">Whether it is an RGB toy: its red on the output, its green and blue on the next two.</param>
+		/// <param name="request">The game, table and draft settings; <see cref="PluginChoiceRequest.Resources"/> is empty.</param>
+		/// <param name="cancellation">Cancelled when the page is closed.</param>
+		/// <returns>The result to show; <see cref="PluginActionResult.Changes"/> is ignored.</returns>
+		Task<PluginActionResult> DescribeOutputAsync(string provider, string output, string name, bool rgb, PluginChoiceRequest request, CancellationToken cancellation);
+	}
+
+	/// <summary>
 	/// Implemented, in addition to <see cref="IPluginOutputMapProvider"/>, by a provider whose map lets the user change, for one
 	/// game, what makes an output fire (<see cref="PluginOutputMap.TriggersEditable"/>), such as the shaker on a solenoid the
 	/// configuration doesn't use for it.
