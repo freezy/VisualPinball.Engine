@@ -233,7 +233,10 @@ namespace VisualPinball.Plugins
 		public double? Maximum { get; set; }
 		/// <summary>
 		/// The name the Player passes to the plugin's providers for this field: the catalog name for
-		/// <see cref="IPluginSettingsProvider.DiscoverAsync"/> (<see cref="SettingKind.Choice"/> and <see cref="SettingKind.ScreenLayout"/>),
+		/// <see cref="IPluginSettingsProvider.DiscoverAsync"/> (<see cref="SettingKind.Choice"/> and <see cref="SettingKind.ScreenLayout"/>;
+		/// for <see cref="SettingKind.Text"/>, a suggestion: while the field has no value, the box shows the catalog's first item's
+		/// <see cref="PluginChoice.Id"/>, and under it that item's description, or the catalog's empty message without one; an emptied
+		/// box removes the value),
 		/// the action name for <see cref="IPluginSettingsProvider.RunActionAsync"/> (<see cref="SettingKind.Action"/>), the preview name
 		/// (<see cref="SettingKind.Preview"/>), or the information name for <see cref="IPluginSettingsInfoProvider.DescribeAsync"/>
 		/// (<see cref="SettingKind.Info"/>). Empty for other kinds. The names are private to the plugin, such as PinUP's
