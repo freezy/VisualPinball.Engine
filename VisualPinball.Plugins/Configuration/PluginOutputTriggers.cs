@@ -142,10 +142,13 @@ namespace VisualPinball.Plugins
 			return copy;
 		}
 
-		/// <summary>Whether it says the same as another, <see cref="Original"/> aside.</summary>
+		/// <summary>
+		/// Whether it says the same as another, <see cref="Original"/> aside; names as written, so one only written differently, such
+		/// as in other capitals, is not the same.
+		/// </summary>
 		public bool SameAs(PluginTriggerRule other)
-			=> other != null && Sources.SequenceEqual(other.Sources, StringComparer.OrdinalIgnoreCase) && Always == other.Always
-				&& Condition == other.Condition && string.Equals(Color, other.Color, StringComparison.OrdinalIgnoreCase)
+			=> other != null && Sources.SequenceEqual(other.Sources, StringComparer.Ordinal) && Always == other.Always
+				&& Condition == other.Condition && string.Equals(Color, other.Color, StringComparison.Ordinal)
 				&& Duration == other.Duration && Blink == other.Blink && BlinkInterval == other.BlinkInterval && BlinkCount == other.BlinkCount
 				&& BlinkOn == other.BlinkOn && FadeIn == other.FadeIn && FadeOut == other.FadeOut && Delay == other.Delay
 				&& MinDuration == other.MinDuration && MaxDuration == other.MaxDuration && Extend == other.Extend && Strength == other.Strength
