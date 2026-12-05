@@ -83,6 +83,10 @@ namespace VisualPinball.Plugins.Test
 			Assert.Throws<ArgumentException>(() => Schema(new PluginField("import", "Import", SettingKind.Text) { Default = "",
 				Wizard = new PluginWizard("Import", null, new PluginWizardChoice("By zip", "", "zip", "import-zip")) }), "only an action opens one");
 			Assert.Throws<ArgumentException>(() => new PluginWizard("Import", null));
+			// a record's fields are values of the record: none opens a wizard
+			Assert.That(Assert.Throws<ArgumentException>(() => new PluginSettingsSchema(1, new PluginSettingsGroup("Import", "", new PluginField("zip", "Zip", SettingKind.File) { Default = "" },
+				new PluginField("sources", "Sources", SettingKind.Composite) { Children = new[] { Opener(new PluginWizardChoice("By zip", "", "zip", "import-zip")) } }))).Message,
+				Does.Contain("top-level action can open a wizard"));
 			// the field is set wherever the action runs: a game's page can't take a global-only one
 			Assert.Throws<ArgumentException>(() => Schema(new PluginField("import", "Import", SettingKind.Action) { Scope = ConfigurationScope.GlobalAndGame,
 				Wizard = new PluginWizard("Import", null, new PluginWizardChoice("By zip", "", "zip", "import-zip")) }));
@@ -104,9 +108,12 @@ namespace VisualPinball.Plugins.Test
 				new PluginField("zip", "Zip", SettingKind.File) { Default = "" }, new PluginField("name", "Name", SettingKind.Text) { Default = "" })) };
 			var host = Host(factory); using var session = new PluginSettingsSession(factory, host.Configuration, "windows");
 			session.Set("zip", "a.zip"); session.Set("name", "edited");
-			session.Saved("zip");
+			session.Saved("zip", "a.zip");
 			Assert.That(session.HasEdits("zip"), Is.False); Assert.That(session.Draft.String("zip"), Is.EqualTo("a.zip"));
 			Assert.That(session.HasEdits("name"), Is.True, "the other edits stay pending");
+			session.Set("zip", "b.zip");
+			session.Saved("zip", "a.zip");
+			Assert.That(session.HasEdits("zip"), Is.True, "an edit made while the value was saved stays pending");
 		}
 		[Test]
 		public void InfoFieldsAreTopLevelOnlyAndResetLeavesThemOut()

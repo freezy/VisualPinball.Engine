@@ -134,13 +134,15 @@ namespace VisualPinball.Plugins
 			}
 		}
 		/// <summary>
-		/// Marks the draft value of a field as saved, after the Player saved it on its own with <see cref="PluginHost.CommitSettingAsync"/>,
-		/// such as the value a wizard asked for (<see cref="PluginField.Wizard"/>): it is no longer a pending edit.
+		/// Takes a value as the field's saved one, after the Player saved it on its own with <see cref="PluginHost.CommitSettingAsync"/>,
+		/// such as the value a wizard asked for (<see cref="PluginField.Wizard"/>): a draft of that value is no longer a pending edit,
+		/// and one changed since stays one.
 		/// </summary>
 		/// <param name="fieldId">The top-level field ID.</param>
-		public void Saved(string fieldId)
+		/// <param name="value">The value that was saved, or null for none.</param>
+		public void Saved(string fieldId, JToken? value)
 		{
-			_baseline.Set(fieldId, Draft.Value(fieldId));
+			_baseline.Set(fieldId, value?.DeepClone());
 			_resetFields.Remove(fieldId);
 		}
 		/// <summary>

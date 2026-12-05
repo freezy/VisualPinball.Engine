@@ -404,7 +404,7 @@ namespace VisualPinball.Plugins
 		/// <exception cref="ArgumentOutOfRangeException"><paramref name="version"/> is less than 1.</exception>
 		/// <exception cref="ArgumentException">
 		/// Two top-level fields share an <see cref="PluginField.Id"/>, a composite or collection record has an
-		/// <see cref="SettingKind.Info"/> field or a field with <see cref="PluginField.AttachTo"/>, or a top-level
+		/// <see cref="SettingKind.Info"/> field or a field with <see cref="PluginField.AttachTo"/> or a <see cref="PluginField.Wizard"/>, or a top-level
 		/// <see cref="PluginField.AttachTo"/> is set on a field that is not an action or names no other non-action field of the same
 		/// group, or a <see cref="PluginField.Wizard"/> is on a field that is not an action or asks for no text, file or folder field,
 		/// or for one not editable everywhere the action is.
@@ -444,6 +444,7 @@ namespace VisualPinball.Plugins
 				if (child.Kind == SettingKind.Info) throw new ArgumentException("Information can only be a top-level field: " + child.Id + ".");
 				if (child.Kind == SettingKind.Outputs) throw new ArgumentException("Outputs can only be a top-level field: " + child.Id + ".");
 				if (child.AttachTo.Length > 0) throw new ArgumentException("Only a top-level action can be attached to another field: " + child.Id + ".");
+				if (child.Wizard != null) throw new ArgumentException("Only a top-level action can open a wizard: " + child.Id + ".");
 				CheckRecordFields(child.Children);
 			}
 		}
