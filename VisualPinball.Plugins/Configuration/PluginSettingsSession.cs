@@ -259,6 +259,19 @@ namespace VisualPinball.Plugins
 				: (_factory.SettingsProvider as IPluginOutputAssigner)?.AddToyAsync(provider, output, name.Trim(), rgb, Request(Effective), cancellation)
 				?? Task.FromResult(new PluginActionResult(false, "This plugin cannot add toys."));
 		/// <summary>
+		/// Names the toy an output of an <see cref="SettingKind.Outputs"/> field drives, without changing what drives the outputs,
+		/// through <see cref="IPluginOutputDescriber.DescribeOutputAsync"/>. Takes effect at once; the draft is not involved.
+		/// </summary>
+		/// <param name="provider">The field's <see cref="PluginField.Provider"/>.</param>
+		/// <param name="output">The <see cref="PluginOutput.Id"/> of the output.</param>
+		/// <param name="name">The toy's name, or empty for no toy; surrounding spaces are left out.</param>
+		/// <param name="rgb">Whether it is an RGB toy, on the output and the next two.</param>
+		/// <param name="cancellation">Passed to the provider.</param>
+		/// <returns>The provider's result, or a failure when the plugin cannot name what its outputs drive.</returns>
+		public Task<PluginActionResult> DescribeOutputAsync(string provider, string output, string name, bool rgb, CancellationToken cancellation)
+			=> (_factory.SettingsProvider as IPluginOutputDescriber)?.DescribeOutputAsync(provider, output, (name ?? "").Trim(), rgb, Request(Effective), cancellation)
+				?? Task.FromResult(new PluginActionResult(false, "This plugin cannot name what its outputs drive."));
+		/// <summary>
 		/// Makes the toy an output of an <see cref="SettingKind.Outputs"/> field drives an RGB toy or a toy of one output, through
 		/// <see cref="IPluginOutputAssigner.SetToyRgbAsync"/>. Takes effect at once; the draft is not involved.
 		/// </summary>
@@ -288,6 +301,8 @@ namespace VisualPinball.Plugins
 				?? Task.FromResult(new PluginActionResult(false, "This plugin cannot change what makes its outputs fire."));
 		/// <summary>Whether the plugin can put the outputs of a field back as they were, through <see cref="IPluginOutputSnapshots"/>.</summary>
 		public bool CanRestoreOutputs => _factory.SettingsProvider is IPluginOutputSnapshots;
+		/// <summary>Whether the plugin can name what an output drives without moving anything (<see cref="IPluginOutputDescriber"/>).</summary>
+		public bool CanDescribeOutputs => _factory.SettingsProvider is IPluginOutputDescriber;
 		/// <summary>
 		/// Keeps what the outputs of an <see cref="SettingKind.Outputs"/> field are now, through
 		/// <see cref="IPluginOutputSnapshots.SnapshotOutputsAsync"/>, for <see cref="RestoreOutputsAsync"/>.
