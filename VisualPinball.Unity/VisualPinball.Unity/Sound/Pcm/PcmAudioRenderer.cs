@@ -120,12 +120,38 @@ namespace VisualPinball.Unity
 		public bool AsioOutput => _session?.HasAsioOutput == true;
 		/// <summary>The mode actually playing: the requested one or what it fell back to.</summary>
 		public PcmOutputMode ActiveOutputMode { get; private set; }
+		/// <summary>
+		/// The Windows device the main output opened, by its id; empty when it plays on the system's default device (also
+		/// through Unity's output) or on an ASIO driver.
+		/// </summary>
+		public string OpenedDevice { get; private set; } = string.Empty;
 		/// <summary>Audio queued in the device stream after the last write, or 0 on Unity's callback.</summary>
 		public float DeviceOutputQueuedMs => _deviceMetricsAvailable && DeviceOutput ? _outputMetrics[4] : 0;
 		public float DeviceOutputUnderruns => _deviceMetricsAvailable && DeviceOutput ? _outputMetrics[6] : 0;
+		/// <summary>Whether the device stream lost its device and waits to open it again, rendering into nothing meanwhile.</summary>
+		public bool DeviceOutputWaiting => _deviceMetricsAvailable && DeviceOutput && _outputMetrics[0] == 2;
 		public float EqResponseDb(int route, float hz) => _session?.EqResponse(route, hz) ?? 0;
 		public float CompressorReductionDb(int route) => route >= 0 && route < 8 ? _processingMeters[route] : 0;
-		public static PcmAudioRenderer Current { get { foreach (var renderer in Active) if (renderer && renderer.IsReady) return renderer; return null; } }
+		/// <summary>The mixer of the table that plays, never a <see cref="PlayerLevel"/> one.</summary>
+		public static PcmAudioRenderer Current { get { foreach (var renderer in Active) if (renderer && renderer.IsReady && !renderer.PlayerLevel) return renderer; return null; } }
+		/// <summary>
+		/// The player's own mixer for the sounds it plays outside a table, such as the browser's, the room's and its
+		/// interface's. It is never <see cref="Current"/>, so table and plugin sounds don't play on it, and neither the game's
+		/// pause (<see cref="AudioListener.pause"/>) nor <see cref="SetGlobalTransitionGain"/> quiets it. Set it before the
+		/// component is enabled.
+		/// </summary>
+		public bool PlayerLevel { get; set; }
+		/// <summary>
+		/// The listener 3D voices pan and attenuate from, such as the headset's in VR. While it's null or disabled, the mixer
+		/// uses the active listener of the scene.
+		/// </summary>
+		public static AudioListener ListenerOverride { get; set; }
+		/// <summary>
+		/// Whether mechanical sounds (buses 0 and 1) pan by their direction from the listener, so turning the head moves
+		/// them, instead of by their place across the playfield. On in VR; off, the monitor's panning is unchanged.
+		/// </summary>
+		public static bool MechanicalPanFromListener { get; set; }
+		private bool ListenerPaused => !PlayerLevel && AudioListener.pause;
 		/// <summary>Temporary master envelope for Player transitions. Does not edit the user's processing or volume settings.</summary>
 		public static void SetGlobalTransitionGain(float gain, int milliseconds)
 		{
@@ -169,7 +195,8 @@ namespace VisualPinball.Unity
 			// The master has its own stage in the native graph, which also holds for a preview while the game is paused. A
 			// plugin from before that stage takes it on the transition envelope.
 			var master = (device ?? DeviceOutput) ? GlobalMasterGain : 1;
-			var gain = _session.SetMasterGain(master, milliseconds == 0) ? GlobalTransitionGain : GlobalTransitionGain * master;
+			var transition = PlayerLevel ? 1 : GlobalTransitionGain; // the game's transitions, such as its pause, are not the player's
+			var gain = _session.SetMasterGain(master, milliseconds == 0) ? transition : transition * master;
 			if (!_session.SetTransitionGain(gain, milliseconds)) Diagnose("Update the native audio plugin to enable smooth master transitions.");
 		}
 		public static void SetGlobalProcessing(AudioProcessingSettings settings)
@@ -228,7 +255,7 @@ namespace VisualPinball.Unity
 				Array.Copy(GlobalLevels, _busLevels, GlobalLevels.Length); Active.Add(this);
 				_playfield = GetComponentInChildren<PlayfieldComponent>(true);
 				for (int i = 0; i < _busLevels.Length; ++i) NativePcmSession.VpePcmSetBusGain(_session.Context, i, _busLevels[i]);
-				if (!StartDeviceOutput(AudioListener.pause || _applicationPaused)) CreateCarrier();
+				if (!StartDeviceOutput(ListenerPaused || _applicationPaused)) CreateCarrier();
 				ApplyOutputGain(0);
 				AudioSettings.OnAudioConfigurationChanged += ConfigurationChanged;
 				UpdateStatus();
@@ -271,6 +298,7 @@ namespace VisualPinball.Unity
 
 		private AudioListener Listener()
 		{
+			if (ListenerOverride && ListenerOverride.isActiveAndEnabled) return ListenerOverride;
 			if (!_listener && Time.unscaledTime >= _listenerSearch) {
 				_listener = FindAnyObjectByType<AudioListener>();
 				_listenerSearch = Time.unscaledTime + 1;
@@ -287,6 +315,7 @@ namespace VisualPinball.Unity
 			ActiveOutputMode = PcmOutputMode.Shared;
 			_deviceMetricsAvailable = false;
 			_deviceReconnecting = false;
+			OpenedDevice = string.Empty;
 			_session.StopTapOutputs();
 			RoutingStatus = string.Empty; _extraDevices = 0; _plan = null;
 			Array.Clear(_tapDown, 0, _tapDown.Length); Array.Clear(_tapMissing, 0, _tapMissing.Length);
@@ -359,7 +388,7 @@ namespace VisualPinball.Unity
 			plan = OutputPlan.From(routing, devices, OutputPlan.Main.Chosen);
 			Publish(plan);
 			var device = _session.RoutingSupported ? routing.MainDevice : null;
-			if (OpenDeviceOutput(paused, device)) return true;
+			if (OpenDeviceOutput(paused, device)) { OpenedDevice = device ?? string.Empty; return true; }
 			if (string.IsNullOrEmpty(device)) return false;
 			Diagnose(DeviceName(devices, device, routing.MainDeviceName) + " is not available; playing on the default device.");
 			plan = OutputPlan.From(routing, devices, OutputPlan.Main.Default);
@@ -544,7 +573,7 @@ namespace VisualPinball.Unity
 			var outputObject = new GameObject("VPE central PCM output"); outputObject.transform.SetParent(transform, false);
 			_session.OpenCallbackRendering();
 			_callback = outputObject.AddComponent<PcmAudioOutput>(); _callback.Session = _session; _callback.SampleRate = _rate;
-			_callback.Paused = Paused || AudioListener.pause || _applicationPaused ? 1 : 0; // before Play: the carrier ignores the listener's pause
+			_callback.Paused = Paused || ListenerPaused || _applicationPaused ? 1 : 0; // before Play: the carrier ignores the listener's pause
 			_output = outputObject.AddComponent<AudioSource>();
 			_silence = AudioClip.Create("VPE PCM carrier", 32, 2, _rate, false);
 			_output.clip = _silence; _output.loop = true; _output.playOnAwake = false; _output.spatialBlend = 0;
@@ -556,7 +585,7 @@ namespace VisualPinball.Unity
 			if (!IsReady) return;
 			if (_prepareProcessing && _session.PrepareProcessing(_rate)) _prepareProcessing = false;
 			if (!_prepareProcessing && _pendingProcessing != null && _session.SetProcessing(_pendingProcessing)) _pendingProcessing = null;
-			bool paused = AudioListener.pause || _applicationPaused;
+			bool paused = ListenerPaused || _applicationPaused;
 			Volatile.Write(ref _paused, paused ? 1 : 0); _rom?.SetPaused(paused);
 			_session.SetDeviceOutputPaused(paused);
 			if (_callback) Volatile.Write(ref _callback.Paused, paused ? 1 : 0);
@@ -693,17 +722,28 @@ namespace VisualPinball.Unity
 		}
 		internal float Pan(AudioSource source, int bus, bool listener = false)
 		{
+			if ((bus == 0 || bus == 1) && source.spatialBlend > 0 && MechanicalPanFromListener && Listener() is { } head && head) {
+				// in a headset, a mechanical sound pans by where it is from the head, so turning the head moves it
+				return ListenerPan(head.transform.InverseTransformPoint(source.transform.position), source.panStereo, source.spatialBlend);
+			}
 			if ((bus == 0 || bus == 1) && _playfield && source.spatialBlend > 0) {
 				var position = source.transform.position.TranslateToVpx(_playfield.transform);
 				return Mathf.Lerp(source.panStereo, Mathf.Clamp((position.x-_playfield.Left) / Mathf.Max(1, _playfield.Right-_playfield.Left) * 2-1, -1, 1), source.spatialBlend);
 			}
 			if (listener && source.spatialBlend > 0 && Listener() is { } ear && ear) {
 				// 3D plugin voices pan by their direction from the listener, as Unity's own stereo panning does.
-				var local = ear.transform.InverseTransformPoint(source.transform.position);
-				var side = local.sqrMagnitude > 1e-8f ? local.normalized.x : 0;
-				return Mathf.Clamp(Mathf.Lerp(source.panStereo, side, source.spatialBlend), -1, 1);
+				return ListenerPan(ear.transform.InverseTransformPoint(source.transform.position), source.panStereo, source.spatialBlend);
 			}
 			return source.panStereo;
+		}
+		/// <summary>
+		/// The stereo pan, -1 left to 1 right, of a voice at <paramref name="local"/> in the listener's space: the sideways part
+		/// of its direction, as Unity's own stereo panning does, blended with the source's pan by its spatial blend.
+		/// </summary>
+		public static float ListenerPan(Vector3 local, float panStereo, float spatialBlend)
+		{
+			var side = local.sqrMagnitude > 1e-8f ? local.normalized.x : 0;
+			return Mathf.Clamp(Mathf.Lerp(panStereo, side, spatialBlend), -1, 1);
 		}
 		internal void Diagnose(string message) { if (_diagnostics.Add(message)) Logger.Warn("Audio routing: {Message:l}", message); }
 		internal void DiagnoseUnknownBus(string busId) { if (_unknownBuses.Add(busId)) Diagnose("Unknown bus '" + busId + "' retained; using the asset's compatible default."); }
@@ -730,7 +770,7 @@ namespace VisualPinball.Unity
 		{
 			if (paused) _session?.Preview(0, false);
 			_applicationPaused = paused;
-			bool outputPaused = paused || AudioListener.pause;
+			bool outputPaused = paused || ListenerPaused;
 			Volatile.Write(ref _paused, outputPaused ? 1 : 0);
 			_session?.SetDeviceOutputPaused(outputPaused);
 			if (_callback) Volatile.Write(ref _callback.Paused, outputPaused ? 1 : 0);

@@ -22,6 +22,7 @@ namespace VisualPinball.Unity
 		private readonly int _id;
 		private long _sequence;
 		private int _closed, _calls;
+		private readonly float[] _metrics = new float[6];
 
 		internal PcmAudioStream(NativePcmSession session, int id) { _session = session; _id = id; }
 
@@ -55,6 +56,15 @@ namespace VisualPinball.Unity
 			if (!Enter()) return false;
 			try { return _session.PushStream(_id, samples, frames, channels, sampleRate, encoding, ++_sequence); }
 			finally { Exit(); }
+		}
+
+		/// <summary>The frames queued and not played yet, or -1 when the mixer can't tell. Main thread.</summary>
+		public int QueuedFrames {
+			get {
+				if (!Enter()) return -1;
+				try { return _session.StreamMetrics(_id, _metrics) ? (int)_metrics[0] : -1; }
+				finally { Exit(); }
+			}
 		}
 
 		/// <summary>The stream's own gain, 0..1, on top of its bus level.</summary>
