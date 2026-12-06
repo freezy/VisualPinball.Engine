@@ -24,6 +24,11 @@ namespace VisualPinball.Unity.Simulation
 	/// Like the native input, presses are dropped while the game is paused or not running, and releases always
 	/// go through, so nothing stays held from before the pause.
 	/// </para>
+	/// <para>
+	/// The merge with the physical input needs the native input polling (<see cref="NativeInputManager.IsPolling"/>),
+	/// which the simulation thread reads. Without it the keyboard goes through the Input System on the main thread
+	/// and dispatches its switches on its own, so a source and the keyboard holding the same action don't merge.
+	/// </para>
 	/// <para><b>Thread:</b> Any thread submits, the simulation thread drains.</para>
 	/// </remarks>
 	public sealed class ExternalInputQueue

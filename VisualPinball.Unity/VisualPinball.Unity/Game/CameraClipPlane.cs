@@ -30,6 +30,7 @@ namespace VisualPinball.Unity
 		//Stores the table bounds.
 		private Bounds _tableBounds;
 		private Vector3 _previousCameraPosition = Vector3.zero;
+		private bool _stale;
 
 		/// <summary>
 		/// Stops every clip plane writer from touching any camera, e.g. while a VR host owns the camera's near and
@@ -59,10 +60,18 @@ namespace VisualPinball.Unity
 
 			if(_camera != null)
 			{
-				if(_previousCameraPosition != _camera.transform.position)
+				// nothing is written while suspended or in stereo: the planes are brought up to date once that ends,
+				// even if the camera doesn't move then
+				if(Suspended || _camera.stereoEnabled)
+				{
+					_stale = true;
+					return;
+				}
+				if(_stale || _previousCameraPosition != _camera.transform.position)
 				{
 					UpdateClipPlanes();
 					_previousCameraPosition = _camera.transform.position;
+					_stale = false;
 				}
 			}
 		}

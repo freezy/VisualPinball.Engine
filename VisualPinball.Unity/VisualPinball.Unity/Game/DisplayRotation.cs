@@ -87,6 +87,7 @@ namespace VisualPinball.Unity
 		/// </summary>
 		public static void Exclude(Camera camera)
 		{
+			Excluded.RemoveWhere(c => c == null);
 			if (camera == null || !Excluded.Add(camera)) {
 				return;
 			}
@@ -100,9 +101,11 @@ namespace VisualPinball.Unity
 
 		public static void Include(Camera camera)
 		{
-			if (camera != null) {
+			// a destroyed camera is still found by its reference; the destroyed ones go anyway
+			if (!ReferenceEquals(camera, null)) {
 				Excluded.Remove(camera);
 			}
+			Excluded.RemoveWhere(c => c == null);
 		}
 
 		/// <summary>The size of the logical (turned) image for a screen of the given size.</summary>
@@ -184,8 +187,14 @@ namespace VisualPinball.Unity
 		private static void OnBeginContextRendering(ScriptableRenderContext context, List<Camera> cameras)
 		{
 			foreach (var camera in cameras) {
-				if (camera != null && IsScreenCamera(camera)) {
+				if (camera == null) {
+					continue;
+				}
+				if (IsScreenCamera(camera)) {
 					Turn(camera);
+				} else if (Touched.Remove(camera)) {
+					// turned before, not anymore (it went stereo or to a texture): its own aspect and rays again
+					camera.ResetAspect();
 				}
 			}
 		}

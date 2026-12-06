@@ -271,8 +271,26 @@ namespace VisualPinball.Unity
 			var engineDmd = CreateChild(dmd, "Engine DMD", new Vector3(0f, 0f, -GenericCabinetSize.SurfaceOffset));
 			parts.EngineDmd = engineDmd.AddComponent<DotMatrixDisplayComponent>();
 			parts.EngineDmd.Id = dmdId;
-			var dmdScale = dmdSize.y / parts.EngineDmd.MeshHeight;
-			engineDmd.transform.localScale = new Vector3(dmdScale, dmdScale, dmdScale);
+			// fitted into the slot, again whenever the engine gives the display another size (a 128x16 DMD is
+			// twice as wide for its height as the 4:1 slot)
+			var display = parts.EngineDmd;
+			var slot = new Vector2(dmdSize.x, dmdSize.y);
+			FitDisplay(display, slot);
+			display.MeshRegenerated += () => FitDisplay(display, slot);
+		}
+
+		/// <summary>Scales a display uniformly so that it fills a slot as far as its aspect lets it.</summary>
+		internal static void FitDisplay(DisplayComponent display, Vector2 slot)
+		{
+			if (!display) {
+				return;
+			}
+			var mesh = display.MeshSize;
+			if (mesh.x <= 0f || mesh.y <= 0f) {
+				return;
+			}
+			var scale = Mathf.Min(slot.x / mesh.x, slot.y / mesh.y);
+			display.transform.localScale = new Vector3(scale, scale, scale);
 		}
 
 		// Only a display the display player will find counts: on a branch that's active up to the table (the table

@@ -139,7 +139,8 @@ namespace VisualPinball.Unity
 		public static UnityEngine.Camera TargetCamera {
 			get => _targetCamera ? _targetCamera : UnityEngine.Camera.main;
 			set {
-				if (_targetCamera == value) {
+				// by reference: a destroyed camera equals null to Unity, and clearing it must still be announced
+				if (ReferenceEquals(_targetCamera, value)) {
 					return;
 				}
 				_targetCamera = value;

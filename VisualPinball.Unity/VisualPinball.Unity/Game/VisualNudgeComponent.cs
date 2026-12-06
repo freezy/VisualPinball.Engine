@@ -108,17 +108,20 @@ namespace VisualPinball.Unity
 		/// </summary>
 		public static void Exclude(Camera camera)
 		{
+			ExcludedCameras.RemoveWhere(c => c == null);
 			if (camera != null) {
 				ExcludedCameras.Add(camera);
 			}
 		}
 
-		/// <summary>Lets the visual nudge move a camera <see cref="Exclude">excluded</see> before again.</summary>
+		/// <summary>Lets the visual nudge move a camera <see cref="Exclude">excluded</see> before again, destroyed or not.</summary>
 		public static void Include(Camera camera)
 		{
-			if (camera != null) {
+			// a destroyed camera is still found by its reference; the destroyed ones go anyway
+			if (!ReferenceEquals(camera, null)) {
 				ExcludedCameras.Remove(camera);
 			}
+			ExcludedCameras.RemoveWhere(c => c == null);
 		}
 
 		private static readonly HashSet<Camera> ExcludedCameras = new();

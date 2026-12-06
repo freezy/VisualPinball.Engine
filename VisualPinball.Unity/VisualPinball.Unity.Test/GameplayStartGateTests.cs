@@ -5,6 +5,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
 using NUnit.Framework;
 
 namespace VisualPinball.Unity.Test
@@ -163,6 +165,49 @@ namespace VisualPinball.Unity.Test
 
 			Assert.That(opened, Is.True);
 			Assert.That(gate.IsOpen, Is.True);
+		}
+
+		[Test]
+		public void FailingAsyncPlayerStartStillReleasesTheSimulation()
+		{
+			// the player's start is async void, like Player.StartGameplay: what it throws goes to the
+			// synchronization context, never through the gate, which opens all the same
+			var previous = SynchronizationContext.Current;
+			var context = new PostedContext();
+			SynchronizationContext.SetSynchronizationContext(context);
+			try {
+				var gate = new GameplayStartGate();
+				var opened = false;
+				var started = false;
+				gate.Hold();
+				gate.Opened += () => opened = true;
+				gate.Pass(async () => {
+					started = true;
+					await Task.CompletedTask;
+					throw new System.InvalidOperationException("boom");
+				});
+
+				gate.Permit();
+
+				Assert.That(started, Is.True);
+				Assert.That(opened, Is.True);
+				Assert.That(gate.IsOpen, Is.True);
+				Assert.That(gate.IsReleased, Is.True);
+				Assert.That(context.Posted, Has.Count.EqualTo(1));
+				var (callback, state) = context.Posted[0];
+				Assert.Throws<System.InvalidOperationException>(() => callback(state));
+
+			} finally {
+				SynchronizationContext.SetSynchronizationContext(previous);
+			}
+		}
+
+		/// <summary>Keeps what's posted to it, to run it in the test instead of on Unity's loop.</summary>
+		private sealed class PostedContext : SynchronizationContext
+		{
+			public readonly List<(SendOrPostCallback, object)> Posted = new();
+
+			public override void Post(SendOrPostCallback callback, object state) => Posted.Add((callback, state));
 		}
 	}
 }
