@@ -25,6 +25,18 @@ namespace VisualPinball.Plugins.Test
 		}
 
 		[Test]
+		public void SnapshotForTheHeadsetHasNoTargetsAndKeepsItsAssignments()
+		{
+			var off = new[] { new CabinetOutputAssignment("b2s", CabinetOutputRole.Backglass, CabinetOutputMode.Off) };
+			var snapshot = new CabinetDisplaySnapshot(1, 1, 1, Array.Empty<CabinetDisplayTarget>(), off, sceneOnly: true);
+			Assert.That(snapshot.SceneOnly, Is.True);
+			Assert.That(snapshot.ModeFor("b2s", CabinetOutputRole.Backglass), Is.EqualTo(CabinetOutputMode.Off));
+			Assert.That(new CabinetDisplaySnapshot(1, 1, 1, Array.Empty<CabinetDisplayTarget>(), off).SceneOnly, Is.False);
+			var target = new CabinetDisplayTarget("screen", CabinetOutputRole.Backglass, CabinetEndpointState.Available, width: 64, height: 32);
+			Assert.Throws<ArgumentException>(() => new CabinetDisplaySnapshot(1, 1, 1, new[] { target }, off, sceneOnly: true));
+		}
+
+		[Test]
 		public void DuplicateAssignmentsAndInvalidAvailableDestinationsAreRejected()
 		{
 			var adoption = new CabinetOutputAssignment("pup", CabinetOutputRole.Topper, CabinetOutputMode.Player);
