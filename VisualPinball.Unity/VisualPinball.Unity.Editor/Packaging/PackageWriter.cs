@@ -27,6 +27,7 @@ using GLTFast;
 using GLTFast.Export;
 using GLTFast.Logging;
 using NLog;
+using Unity.Mathematics;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -136,6 +137,7 @@ namespace VisualPinball.Unity.Editor
 			_metadataSnapshot = TableProvenance.CopyMetadata(tableComponent.Metadata ?? new TableMetadata());
 			// the package's, not the table's: only the snapshot that is written gets it
 			_metadataSnapshot.ExportDate = DateTime.UtcNow.ToString(TableMetadata.ExportDateFormat, CultureInfo.InvariantCulture);
+			_metadataSnapshot.Physical = MeasurePhysical(tableComponent);
 			_provenanceSnapshot = tableComponent.Provenance.Snapshot(_metadataSnapshot);
 			if (_provenanceSnapshot.Kind == "diagnostic") throw new InvalidOperationException("Materials-only imports cannot be exported as complete tables.");
 			TableProvenanceEditor.CheckRelease(_provenanceSnapshot, _metadataSnapshot.Version);
@@ -1064,6 +1066,30 @@ namespace VisualPinball.Unity.Editor
 			_globalFolder.AddFile(PackageApi.CoilsFile, PackageApi.Packer.FileExtension).SetData(PackageApi.Packer.Pack(tableComponent.MappingConfig.Coils));
 			_globalFolder.AddFile(PackageApi.WiresFile, PackageApi.Packer.FileExtension).SetData(PackageApi.Packer.Pack(tableComponent.MappingConfig.Wires));
 			_globalFolder.AddFile(PackageApi.LampsFile, PackageApi.Packer.FileExtension).SetData(PackageApi.Packer.Pack(tableComponent.MappingConfig.Lamps));
+		}
+
+		/// <summary>
+		/// The table's physical size and lockbar for <c>table.json</c>, as the runtime sees them once the table is
+		/// loaded with its root at the origin and activated. Null if the table has no playfield.
+		/// </summary>
+		private static TablePhysicalMetadata MeasurePhysical(TableComponent tableComponent)
+		{
+			var playfield = tableComponent.GetComponentInChildren<PlayfieldComponent>(true);
+			if (!playfield) {
+				Logger.Warn("The table has no playfield, so its physical size isn't written.");
+				return null;
+			}
+			var root = tableComponent.transform;
+			var cabinet = tableComponent.GetComponentInChildren<CabinetComponent>(true);
+			var authored = cabinet ? cabinet.GetLockbar(root) : null;
+
+			// the pose the package is written with (a running table's playfield already tilted), with the table's
+			// root at the origin, as the package puts it; activation then tilts the playfield there
+			var playfieldToRoot = math.mul((float4x4)root.worldToLocalMatrix, (float4x4)playfield.transform.localToWorldMatrix);
+			var activated = TableReferenceFrame.ActivatedPlayfieldToWorld(playfieldToRoot, playfield.RenderSlope);
+			var frame = TableReferenceFrame.Compute(float4x4.identity, activated,
+				playfield.Left, playfield.Right, playfield.Top, playfield.Bottom, authored);
+			return TablePhysicalMetadata.From(frame);
 		}
 
 		private void WriteTableMetadata()

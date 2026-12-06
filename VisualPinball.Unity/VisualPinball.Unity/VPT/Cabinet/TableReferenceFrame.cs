@@ -209,7 +209,7 @@ namespace VisualPinball.Unity
 		/// Builds the frame of a table in the scene.
 		/// </summary>
 		/// <param name="table">The table.</param>
-		/// <param name="authored">The table's lockbar reference, or null to estimate it.</param>
+		/// <param name="authored">The table's lockbar reference, or null to take its cabinet's (<see cref="CabinetComponent"/>), or estimate it if it has none.</param>
 		/// <param name="simulateActivation">
 		/// Whether the table isn't activated yet, so the playfield's render slope has to be applied here. Leave it
 		/// off for a running table, whose playfield is already tilted.
@@ -223,6 +223,12 @@ namespace VisualPinball.Unity
 			var playfield = table.GetComponentInChildren<PlayfieldComponent>(true);
 			if (!playfield) {
 				throw new ArgumentException($"Table {table.name} has no playfield.", nameof(table));
+			}
+			if (authored == null) {
+				var cabinet = table.GetComponentInChildren<CabinetComponent>(true);
+				if (cabinet) {
+					authored = cabinet.GetLockbar(table.transform);
+				}
 			}
 			float4x4 playfieldToWorld = playfield.transform.localToWorldMatrix;
 			if (simulateActivation) {

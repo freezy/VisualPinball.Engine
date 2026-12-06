@@ -71,7 +71,7 @@ namespace VisualPinball.Unity
 		/// The version of the items schema this build writes. It goes up by one with every change to the schema that
 		/// a reader has to know about, with a line added to <see cref="ItemsChanges"/>.
 		/// </summary>
-		public const int ItemsVersion = 12;
+		public const int ItemsVersion = 13;
 
 		/// <summary>
 		/// The oldest items schema version a reader must implement to load what this build writes, stored in the manifest
@@ -79,7 +79,7 @@ namespace VisualPinball.Unity
 		/// older reader can ignore, so older players keep loading new tables; a change they would load wrongly raises it
 		/// to <see cref="ItemsVersion"/>.
 		/// </summary>
-		public const int ItemsReaderVersion = 12;
+		public const int ItemsReaderVersion = 13;
 
 		/// <summary>
 		/// The oldest items schema version this build still loads. The runtime reader takes every version from here
@@ -106,6 +106,7 @@ namespace VisualPinball.Unity
 			"the table can opt into unified physics and air-core magnet profiles, which older players would silently ignore",
 			"unified physics stores flipper linkage, lower stop and rubber settings that older exports and players lack",
 			"guided slingshots store kick angle settings that older exports lack and older players ignore",
+			"the cabinet says where its lockbar is, which places the table in VR",
 		};
 
 		/// <summary>

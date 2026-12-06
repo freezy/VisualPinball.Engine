@@ -306,6 +306,8 @@ Opening a package checks the directory only: paths, lengths and that nothing is 
 
 The `primaryAuthors` and `secondaryAuthors` arrays contain author objects with `name`, `roles`, and `vpuHandle`. Each entry in the ordered `roles` array contains a nonblank `title` and an optional `description`. An author without roles has an empty list. The same author objects appear in ancestry credits.
 
+The optional `physical` object says how big the table is and where its lockbar is, so a browser or the VR setup knows it without loading the table: `{ "playfieldWidth", "playfieldLength", "lockbar": { "x", "y", "z", "width", "heightAboveFloor", "estimated" } }`, in metres. The lockbar position is the centre of its top in the table root's space, as it is once the table is loaded with its root at the origin and activated (the playfield tilted). `estimated` is true when the cabinet doesn't say where its lockbar is and the exporter guessed it from the playfield. Packages written before it existed have no `physical`; readers fall back to their own estimate.
+
 ## table/provenance.json
 
 `{ "schemaVersion": 1, "tableId", "kind", "sourceFingerprint", "metadataHash", "creditIndexHash", "rootHash", "sources": [ … ], "credits": [ … ] }` identifies the table across its versions (`tableId`, a GUID kept from export to export) and carries the credits of the tables it was derived from. `sources` are the root hashes of those tables; each entry of `credits` names one of them with its `tableId`, `version`, authors and `kind`. The hashes commit to the table's metadata and credits, so that a derived table can't drop or rewrite where it came from without changing its own identity. A package without valid provenance is refused.
