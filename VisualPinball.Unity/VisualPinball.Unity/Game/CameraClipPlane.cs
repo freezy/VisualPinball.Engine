@@ -31,6 +31,15 @@ namespace VisualPinball.Unity
 		private Bounds _tableBounds;
 		private Vector3 _previousCameraPosition = Vector3.zero;
 
+		/// <summary>
+		/// Stops every clip plane writer from touching any camera, e.g. while a VR host owns the camera's near and
+		/// far planes. The cameras keep the planes they have.
+		/// </summary>
+		public static bool Suspended { get; set; }
+
+		[RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+		private static void ResetSuspended() => Suspended = false;
+
 		private void OnEnable()
 		{
 			SetClipPlanes(0.001f, 9f);
@@ -129,7 +138,8 @@ namespace VisualPinball.Unity
 		/// <returns>False when no camera could be found.</returns>
 		private void SetClipPlanes(float near, float far)
 		{
-			if(_camera == null)
+			// a headset's camera has its own planes
+			if(_camera == null || Suspended || _camera.stereoEnabled)
 			{
 				return;
 			}

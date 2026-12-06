@@ -173,11 +173,11 @@ namespace VisualPinball.Unity
 			_suspended = 0;
 		}
 
-		// Only the game cameras drawing on the main screen are turned; the scene view, reflection probes and
-		// cameras rendering into textures keep their image.
+		// Only the game cameras drawing on the main screen are turned; the scene view, reflection probes,
+		// cameras rendering into textures and a headset's eyes keep their image.
 		private static bool IsScreenCamera(Camera camera)
 			=> camera.cameraType == CameraType.Game && camera.targetTexture == null && camera.targetDisplay == 0
-				&& !Excluded.Contains(camera);
+				&& !camera.stereoEnabled && !Excluded.Contains(camera);
 
 		// Per frame rather than per camera: HDRP derives a camera's view, projection and culling before it
 		// raises beginCameraRendering, so the camera must be turned before the pipeline starts on it.
