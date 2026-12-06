@@ -355,6 +355,129 @@ namespace VisualPinball.Unity.Test
 			Assert.That(loaded.LightmapBindings[0].ScaleOffset, Is.EqualTo(new Vector4(0.5f, 0.5f, 0.25f, 0f)));
 		}
 
+		[UnityTest]
+		public IEnumerator APipelinesLightmapCopyReplacesTheFilesAndIsTheRooms()
+		{
+			var previous = VpeRoomEnvironment.Applier;
+			var adapter = new LightmapAdapter();
+			VpeRoomEnvironment.Register(adapter);
+			try {
+				var (room, _, probeNode) = Room("Copy");
+				var wall = GameObject.CreatePrimitive(PrimitiveType.Quad);
+				wall.name = "Wall";
+				Object.DestroyImmediate(wall.GetComponent<UnityEngine.Collider>());
+				wall.transform.SetParent(room.transform, false);
+				var options = Options(probeNode);
+				options.Environment.Lightmaps = new VpeRoomEnvironmentPayload.LightmapsData {
+					Maps = {
+						new VpeRoomEnvironmentPayload.LightmapData { Color = "lighting/lightmap-0.dds" },
+						new VpeRoomEnvironmentPayload.LightmapData { Color = "lighting/lightmap-0.dds" },
+					},
+					Renderers = { new VpeRoomEnvironmentPayload.RendererData { Slot = 0, Index = 0, ScaleOffset = new[] { 1f, 1f, 0f, 0f } } },
+				};
+				options.Lighting["lighting/lightmap-0.dds"] = new VpeDdsImage(VpeDdsFormat.Bc6h, 4, 4, 1, 1, new byte[16]);
+				options.LightmapRendererNodes.Add(wall.transform);
+				var path = Temp(".vpr");
+				PackageWriter.ForRoom(room, options).WritePackageSync(path);
+
+				var load = Load(path);
+				while (!load.IsCompleted) {
+					yield return null;
+				}
+				var loaded = Take(load);
+
+				Assert.That(adapter.Copies, Has.Count.EqualTo(1), "a file two lightmaps name is converted once");
+				Assert.That(adapter.Sources[0] == null, "the file's texture is destroyed once it is converted");
+				Assert.That(loaded.Lightmaps[0].lightmapColor, Is.SameAs(adapter.Copies[0]));
+				Assert.That(loaded.Lightmaps[1].lightmapColor, Is.SameAs(adapter.Copies[0]));
+				Assert.That(loaded.OwnedAssets, Does.Contain(adapter.Copies[0]), "the room destroys the copy");
+				Assert.That(adapter.MaxBytes[0], Is.GreaterThan(0));
+			} finally {
+				VpeRoomEnvironment.Register(previous);
+			}
+		}
+
+		[Test]
+		public void AFailingEnvironmentChangeKeepsTheRoomsAndAFailingTakeOverGivesTheScenesBack()
+		{
+			var previous = VpeRoomEnvironment.Applier;
+			VpeRoomEnvironment.Restore();
+			var applier = new FailingApplier();
+			VpeRoomEnvironment.Register(applier);
+			try {
+				var frame = new VpeRoomEnvironmentFrame();
+				applier.Fail = true;
+				Assert.Throws<InvalidOperationException>(() => VpeRoomEnvironment.Apply(frame));
+				Assert.That(VpeRoomEnvironment.IsApplied, Is.False);
+				Assert.That(applier.Restores, Is.EqualTo(1), "a failed take-over gives the scene's environment back");
+
+				applier.Fail = false;
+				VpeRoomEnvironment.Apply(frame);
+				applier.Fail = true;
+				Assert.Throws<InvalidOperationException>(() => VpeRoomEnvironment.Apply(frame));
+				Assert.That(VpeRoomEnvironment.IsApplied, Is.True, "the room's environment stays");
+				Assert.That(applier.Restores, Is.EqualTo(1));
+			} finally {
+				VpeRoomEnvironment.Restore();
+				VpeRoomEnvironment.Register(previous);
+			}
+		}
+
+		[Test]
+		public void TheGpuBytesOfATextureCountItsLayersMipsAndSamples()
+		{
+			var plain = new Texture2D(8, 8, TextureFormat.RGBA32, false);
+			var mipped = new Texture2D(8, 8, TextureFormat.RGBA32, true);
+			var cube = new Cubemap(4, TextureFormat.RGBA32, false);
+			var volume = new Texture3D(4, 4, 4, TextureFormat.RGBA32, true);
+			var msaa = new RenderTexture(new RenderTextureDescriptor(4, 4, RenderTextureFormat.ARGB32, 0) { msaaSamples = 4 });
+			_objects.AddRange(new Object[] { plain, mipped, cube, volume, msaa });
+			Assert.That(RuntimeRoomReader.GpuBytes(plain), Is.EqualTo(8 * 8 * 4));
+			Assert.That(RuntimeRoomReader.GpuBytes(mipped), Is.EqualTo((64 + 16 + 4 + 1) * 4));
+			Assert.That(RuntimeRoomReader.GpuBytes(cube), Is.EqualTo(6 * 4 * 4 * 4));
+			Assert.That(RuntimeRoomReader.GpuBytes(volume), Is.EqualTo((4 * 4 * 4 + 2 * 2 * 2 + 1) * 4));
+			Assert.That(RuntimeRoomReader.GpuBytes(msaa), Is.EqualTo(4 * 4 * 4 * 4));
+		}
+
+		private sealed class LightmapAdapter : IVpeRoomEnvironmentApplier, IVpeRoomLightmapAdapter
+		{
+			public readonly List<Texture2D> Sources = new();
+			public readonly List<Texture2D> Copies = new();
+			public readonly List<long> MaxBytes = new();
+
+			public Texture2D AdaptLightmap(Texture2D lightmap, long maxBytes)
+			{
+				Sources.Add(lightmap);
+				MaxBytes.Add(maxBytes);
+				var copy = new Texture2D(lightmap.width, lightmap.height, TextureFormat.RGBAHalf, false, true) { name = lightmap.name + " (copy)" };
+				Copies.Add(copy);
+				return copy;
+			}
+
+			public void Apply(VpeRoomEnvironmentFrame frame) { }
+
+			public void Restore() { }
+
+			public ReflectionProbe AddReflectionProbe(Transform node, in VpeRoomReflectionProbe spec) => VpeRoomEnvironment.AddBuiltInProbe(node, spec);
+		}
+
+		private sealed class FailingApplier : IVpeRoomEnvironmentApplier
+		{
+			public bool Fail;
+			public int Restores;
+
+			public void Apply(VpeRoomEnvironmentFrame frame)
+			{
+				if (Fail) {
+					throw new InvalidOperationException("no");
+				}
+			}
+
+			public void Restore() => Restores++;
+
+			public ReflectionProbe AddReflectionProbe(Transform node, in VpeRoomReflectionProbe spec) => null;
+		}
+
 		[Test]
 		public void TheGlbPreflightReadsImageSizesAndRefusesOutsideData()
 		{

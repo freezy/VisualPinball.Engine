@@ -88,7 +88,7 @@ namespace VisualPinball.Unity
 			byte[] textureBlob,
 			Transform tableRoot,
 			Func<string, Transform> resolveNodeById,
-			string sourceLabel, Dictionary<string, Texture2D> preloadedTextures = null)
+			string sourceLabel, Dictionary<string, Texture2D> preloadedTextures = null, List<UnityEngine.Object> derivedTextures = null)
 		{
 			if (payload == null || !tableRoot || payload.Profiles == null || payload.Profiles.Length == 0) {
 				return false;
@@ -112,7 +112,8 @@ namespace VisualPinball.Unity
 			// The semantic part of the cache key serializes the whole profile; doing that once per
 			// profile instead of once per material slot keeps the traversal cheap on big tables.
 			var semanticKeysByProfile = new Dictionary<VpeMaterialProfile, string>();
-			using var textures = new TextureProvider(textureEntries, textureBlob, preloadedTextures);
+			// with a list, the textures the resolver derives are this import's and go into it
+			using var textures = new TextureProvider(textureEntries, textureBlob, preloadedTextures, derivedTextures);
 
 			var stats = new Stats();
 			var materialTraversalStopwatch = Stopwatch.StartNew();
@@ -451,8 +452,9 @@ namespace VisualPinball.Unity
 			public readonly HashSet<string> UnsupportedTypes = new(StringComparer.Ordinal);
 		}
 
-		internal sealed class TextureProvider : IVpeTextureProvider, IDisposable
+		internal sealed class TextureProvider : IVpeTextureProvider, IVpeDerivedTextureOwner, IDisposable
 		{
+			private readonly List<UnityEngine.Object> _derived;
 			private readonly Dictionary<string, VpeTexturePayload> _assetsById;
 			private readonly byte[] _packedTextureData;
 			private readonly Dictionary<string, Texture2D> _loaded = new(StringComparer.Ordinal);
@@ -465,8 +467,9 @@ namespace VisualPinball.Unity
 			private int _packedLoadCount;
 			public TextureProvider(
 				VpeTexturePayload[] assets,
-				byte[] packedTextureData, Dictionary<string, Texture2D> preloaded = null)
+				byte[] packedTextureData, Dictionary<string, Texture2D> preloaded = null, List<UnityEngine.Object> derived = null)
 			{
+				_derived = derived;
 				if (preloaded != null) foreach (var pair in preloaded) _loaded.Add(pair.Key, pair.Value);
 				_packedTextureData = packedTextureData;
 				_assetsById = new Dictionary<string, VpeTexturePayload>(StringComparer.Ordinal);
@@ -478,6 +481,15 @@ namespace VisualPinball.Unity
 						continue;
 					}
 					_assetsById[asset.Id] = asset;
+				}
+			}
+
+			public bool AdoptsDerived => _derived != null;
+
+			public void Adopt(Texture texture)
+			{
+				if (_derived != null && texture) {
+					_derived.Add(texture);
 				}
 			}
 

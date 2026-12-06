@@ -49,6 +49,19 @@ namespace VisualPinball.Unity
 		Texture2D Get(string textureId);
 	}
 
+	/// <summary>
+	/// A texture provider whose import owns the textures a resolver derives from its textures (normal maps
+	/// repacked, mask maps remapped). When <see cref="AdoptsDerived"/>, a resolver makes them for this import
+	/// alone, outside any cache other imports share, and hands each one over: it is destroyed with the import.
+	/// Other providers leave the resolver's own caching as it is.
+	/// </summary>
+	public interface IVpeDerivedTextureOwner
+	{
+		bool AdoptsDerived { get; }
+
+		void Adopt(Texture texture);
+	}
+
 	public interface IVpeMaterialResolverDiagnostics
 	{
 		void ResetDiagnostics();

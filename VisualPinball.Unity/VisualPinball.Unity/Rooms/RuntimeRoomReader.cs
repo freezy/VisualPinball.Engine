@@ -166,6 +166,8 @@ namespace VisualPinball.Unity
 					InstantiationMask = ComponentType.Mesh | ComponentType.Light,
 					Preflight = glb => VpeGlbPreflight.CheckImages(glb, MaxTextureBytes, "room"),
 					StageInactive = true,
+					// what the resolver derives for the room's materials is the room's: counted and destroyed with it
+					DerivedTextures = room.OwnedAssets,
 				};
 				prefetch = Task.Run(() => PackageSceneImporter.PrefetchMaterialData(folder), cancellationToken);
 				List<PackagedItems.Node> nodes;
@@ -341,10 +343,12 @@ namespace VisualPinball.Unity
 			}
 		}
 
-		// the textures the room holds on the GPU: the glTF's and the ones its material profiles brought
+		// the textures the room holds on the GPU: the glTF's, the ones its material profiles brought, and every one
+		// its renderers' materials sample, which includes what the material resolver derived from them (normal
+		// maps repacked, mask maps remapped)
 		private static void CheckTextureBytes(VpeLoadedRoom room, GltfImport gltf)
 		{
-			var textures = new HashSet<Texture2D>(room.OwnedAssets.OfType<Texture2D>());
+			var textures = new HashSet<Texture>(room.OwnedAssets.OfType<Texture>());
 			if (gltf != null) {
 				for (var i = 0; i < gltf.TextureCount; i++) {
 					var texture = gltf.GetTexture(i);
@@ -353,11 +357,24 @@ namespace VisualPinball.Unity
 					}
 				}
 			}
+			if (room.Root) {
+				var materials = new HashSet<Material>();
+				foreach (var renderer in room.Root.GetComponentsInChildren<Renderer>(true)) {
+					foreach (var material in renderer.sharedMaterials) {
+						if (material && materials.Add(material)) {
+							foreach (var id in material.GetTexturePropertyNameIDs()) {
+								var texture = material.GetTexture(id);
+								if (texture) {
+									textures.Add(texture);
+								}
+							}
+						}
+					}
+				}
+			}
 			long bytes = 0;
 			foreach (var texture in textures) {
-				for (var mip = 0; mip < texture.mipmapCount; mip++) {
-					bytes += (long)GraphicsFormatUtility.ComputeMipmapSize(System.Math.Max(1, texture.width >> mip), System.Math.Max(1, texture.height >> mip), texture.graphicsFormat);
-				}
+				bytes += GpuBytes(texture);
 			}
 			if (bytes > MaxTextureBytes) {
 				throw new InvalidPackageException($"The room's textures take {MiB(bytes)} MiB, more than the {MiB(MaxTextureBytes)} MiB a room may.");
@@ -454,6 +471,7 @@ namespace VisualPinball.Unity
 
 			// a file several entries name is read, made and charged once
 			var left = budget;
+			var limit = budget;
 			var made = new Dictionary<string, (bool Cube, VpeDdsFormat Format, Texture Texture)>(StringComparer.OrdinalIgnoreCase);
 			Texture Load(string path, bool cube, VpeDdsFormat format, string name)
 			{
@@ -509,9 +527,33 @@ namespace VisualPinball.Unity
 				var directional = lightmaps.Mode == VpeRoomEnvironmentPayload.LightmapModes.Directional;
 				room.LightmapsMode = directional ? LightmapsMode.CombinedDirectional : LightmapsMode.NonDirectional;
 				room.Lightmaps = new LightmapData[lightmaps.Maps.Count];
+				// the pipeline's copy of a lightmap (URP reads them through its reference exposure), once per file
+				var adapted = new Dictionary<Texture2D, Texture2D>();
+				Texture2D Adapt(Texture2D color)
+				{
+					if (adapted.TryGetValue(color, out var known)) {
+						return known;
+					}
+					// the copy is what the GPU holds: charged instead of the file's texture, which goes; checked before
+					// it is made
+					var original = GpuBytes(color);
+					var copy = VpeRoomEnvironment.AdaptLightmap(color, left + original);
+					if (copy != color) {
+						Own(room, copy);
+						var extra = GpuBytes(copy) - original;
+						if (extra > left) {
+							throw new InvalidPackageException($"The room's lighting data takes more than the {MiB(limit)} MiB a room may.");
+						}
+						left -= System.Math.Max(0, extra);
+						room.OwnedAssets.Remove(color);
+						VpeLoadedRoom.DestroyObject(color);
+					}
+					adapted[color] = copy;
+					return copy;
+				}
 				for (var i = 0; i < lightmaps.Maps.Count; i++) {
 					var map = lightmaps.Maps[i];
-					var data = new LightmapData { lightmapColor = (Texture2D)Load(map.Color, false, VpeDdsFormat.Bc6h, "Room Lightmap " + i) };
+					var data = new LightmapData { lightmapColor = Adapt((Texture2D)Load(map.Color, false, VpeDdsFormat.Bc6h, "Room Lightmap " + i)) };
 					if (directional && map.Direction != null) {
 						data.lightmapDir = (Texture2D)Load(map.Direction, false, VpeDdsFormat.Bc7, "Room Lightmap Dir " + i);
 					}
@@ -538,6 +580,33 @@ namespace VisualPinball.Unity
 				throw new InvalidPackageException($"A {what} of the room names no object of the room ('{nodeId}').");
 			}
 			return node;
+		}
+
+		// what a texture takes on the GPU, from its size, format, layers and mips
+		internal static long GpuBytes(Texture texture)
+		{
+			if (!texture || texture.graphicsFormat == GraphicsFormat.None) {
+				return 0;
+			}
+			// layers stay through the mips, a volume's depth halves with them
+			var (layers, depth) = texture switch {
+				Cubemap => (6, 1),
+				CubemapArray array => (6 * array.cubemapCount, 1),
+				Texture2DArray array => (array.depth, 1),
+				Texture3D volume => (1, volume.depth),
+				RenderTexture { dimension: UnityEngine.Rendering.TextureDimension.Cube } => (6, 1),
+				RenderTexture { dimension: UnityEngine.Rendering.TextureDimension.Tex3D } target => (1, target.volumeDepth),
+				RenderTexture target => (System.Math.Max(1, target.volumeDepth), 1),
+				_ => (1, 1),
+			};
+			var samples = texture is RenderTexture { antiAliasing: > 1 } msaa ? msaa.antiAliasing : 1;
+			var mips = System.Math.Max(1, texture.mipmapCount);
+			long bytes = 0;
+			for (var mip = 0; mip < mips; mip++) {
+				bytes += (long)GraphicsFormatUtility.ComputeMipmapSize(System.Math.Max(1, texture.width >> mip), System.Math.Max(1, texture.height >> mip), texture.graphicsFormat)
+					* System.Math.Max(1, depth >> mip);
+			}
+			return bytes * layers * samples;
 		}
 
 		private static T Own<T>(VpeLoadedRoom room, T asset) where T : Object

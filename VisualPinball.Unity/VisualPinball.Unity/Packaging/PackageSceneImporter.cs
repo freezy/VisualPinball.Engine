@@ -92,6 +92,12 @@ namespace VisualPinball.Unity
 
 		/// <summary>Builds the scene inactive and returns its root inactive, so nothing of it renders before the caller checked it.</summary>
 		internal bool StageInactive { get; set; }
+
+		/// <summary>
+		/// When set, the textures the material resolver derives for this import (repacked normal maps, remapped
+		/// masks) go into it, made for this import alone: its owner destroys them. Null keeps the resolver's caches.
+		/// </summary>
+		internal List<UnityEngine.Object> DerivedTextures { get; set; }
 		/// <summary>
 		/// The glTF import that owns the scene's meshes, textures and materials, after <see cref="ImportModelsAsync"/>.
 		/// Whoever unloads the scene disposes it.
@@ -503,7 +509,7 @@ namespace VisualPinball.Unity
 		{
 			if (prepared == null) return;
 			var applied = false;
-			try { applied = await VpeMaterialReader.TryApplyAsync(prepared.Payload, null, null, _root.transform, id => _nodes.GetValueOrDefault(id), "materials", prepared.Textures); }
+			try { applied = await VpeMaterialReader.TryApplyAsync(prepared.Payload, null, null, _root.transform, id => _nodes.GetValueOrDefault(id), "materials", prepared.Textures, DerivedTextures); }
 			finally { if (!applied) DestroyPreparedTextures(prepared); }
 		}
 

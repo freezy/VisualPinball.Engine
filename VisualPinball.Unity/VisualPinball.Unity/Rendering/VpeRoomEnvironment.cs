@@ -84,7 +84,8 @@ namespace VisualPinball.Unity
 	{
 		/// <summary>
 		/// Takes over the environment (on the first call, keeping what it replaces) and sets it up as the frame
-		/// says. Main thread.
+		/// says. What can fail is made before anything shown changes: a failing call leaves the environment as it
+		/// was. Main thread.
 		/// </summary>
 		void Apply(VpeRoomEnvironmentFrame frame);
 
@@ -99,6 +100,20 @@ namespace VisualPinball.Unity
 	}
 
 	/// <summary>
+	/// Implemented by an environment applier whose pipeline reads a room's lightmaps on another scale than the one
+	/// they are baked in: HDRP's, radiance before its exposure.
+	/// </summary>
+	public interface IVpeRoomLightmapAdapter
+	{
+		/// <summary>
+		/// The lightmap as this pipeline reads it: a new texture, the caller's to destroy, or the lightmap itself
+		/// when it reads it as it is. Throws <see cref="InvalidPackageException"/> before allocating anything when
+		/// the copy would take more than <paramref name="maxBytes"/> on the GPU. Main thread.
+		/// </summary>
+		Texture2D AdaptLightmap(Texture2D lightmap, long maxBytes);
+	}
+
+	/// <summary>
 	/// Bridges a room's environment to the render pipeline, the same pattern as <see cref="VpeEnvironment"/>:
 	/// the SRP assembly registers its applier before any scene loads.
 	/// </summary>
@@ -107,6 +122,8 @@ namespace VisualPinball.Unity
 		private static IVpeRoomEnvironmentApplier _applier;
 
 		public static bool HasApplier => _applier != null;
+
+		internal static IVpeRoomEnvironmentApplier Applier => _applier;
 
 		/// <summary>Whether a room's environment is in place.</summary>
 		public static bool IsApplied { get; private set; }
@@ -121,19 +138,22 @@ namespace VisualPinball.Unity
 		}
 
 		/// <summary>
-		/// Sets the room's environment up. When the pipeline fails half-way, what it changed is given back before
-		/// the exception goes on.
+		/// Sets the room's environment up. When the pipeline fails taking it over, the scene's own is given back
+		/// before the exception goes on; when it fails changing a room's, the room's stays as it was.
 		/// </summary>
 		public static void Apply(VpeRoomEnvironmentFrame frame)
 		{
 			if (_applier == null || frame == null) {
 				return;
 			}
+			var taking = !IsApplied;
 			IsApplied = true;
 			try {
 				_applier.Apply(frame);
 			} catch {
-				Restore();
+				if (taking) {
+					Restore();
+				}
 				throw;
 			}
 		}
@@ -146,6 +166,13 @@ namespace VisualPinball.Unity
 			IsApplied = false;
 			_applier?.Restore();
 		}
+
+		/// <summary>
+		/// A room's lightmap as the pipeline reads it (see <see cref="IVpeRoomLightmapAdapter"/>): a new texture,
+		/// the caller's, or the same one.
+		/// </summary>
+		public static Texture2D AdaptLightmap(Texture2D lightmap, long maxBytes)
+			=> lightmap && _applier is IVpeRoomLightmapAdapter adapter ? adapter.AdaptLightmap(lightmap, maxBytes) ?? lightmap : lightmap;
 
 		/// <summary>Without a pipeline applier the probe is a built-in custom probe.</summary>
 		public static ReflectionProbe AddReflectionProbe(Transform node, in VpeRoomReflectionProbe spec)
