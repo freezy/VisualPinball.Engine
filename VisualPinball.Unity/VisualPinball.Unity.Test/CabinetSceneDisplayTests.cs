@@ -61,6 +61,31 @@ namespace VisualPinball.Unity.Test
 
 			Assert.That(Shown(_parts.BackglassScreen), Is.SameAs(_backglass));
 			Assert.That(Shown(_parts.DmdScreen), Is.SameAs(_dmd), "without a gamelogic engine, no engine DMD claims the screen");
+			Assert.That(_parts.DmdScreen.HideRoot.activeSelf, Is.True, "the DMD a plug-in provides shows");
+		}
+
+		[Test]
+		public void ADmdScreenNothingProvidesIsHidden()
+		{
+			using var backglass = Publish("b2s", SurfaceRoles.Backglass, new Surface(_backglass, CabinetSurfaceConsumers.Scene));
+			using var binder = new CabinetScreenBinder(_tableGo, null, _registry, Controller, Session, new[] { "b2s", "dmd" });
+
+			Assert.That(Shown(_parts.BackglassScreen), Is.SameAs(_backglass));
+			Assert.That(Shown(_parts.DmdScreen), Is.Null);
+			Assert.That(_parts.DmdScreen.HideRoot.activeSelf, Is.False, "without a gamelogic engine or a plug-in DMD, the DMD is hidden");
+		}
+
+		[Test]
+		public void ASurfacePublishedAgainForTheSceneShows()
+		{
+			var desktop = Publish("b2s", SurfaceRoles.Backglass, new Surface(_backglass, CabinetSurfaceConsumers.ManagedDesktop));
+			using var binder = new CabinetScreenBinder(_tableGo, null, _registry, Controller, Session, new[] { "b2s" });
+			Assert.That(Shown(_parts.BackglassScreen), Is.Null);
+
+			// the plug-in takes its desktop surface back and publishes a new one for the scene
+			desktop.Dispose();
+			using var scene = Publish("b2s", SurfaceRoles.Backglass, new Surface(_backglass, CabinetSurfaceConsumers.Scene), 2);
+			Assert.That(Shown(_parts.BackglassScreen), Is.SameAs(_backglass));
 		}
 
 		[Test]
@@ -77,8 +102,8 @@ namespace VisualPinball.Unity.Test
 			Assert.That(Shown(_parts.BackglassScreen), Is.SameAs(_backglass));
 		}
 
-		private IDisposable Publish(string plugin, string role, Surface surface)
-			=> _registry.Publish(new PluginResourceDescriptor(Controller + "/surface/" + plugin + "/" + role, plugin, Controller, role, role, ResourceKind.Surface, Session, 1), surface);
+		private IDisposable Publish(string plugin, string role, Surface surface, long instance = 1)
+			=> _registry.Publish(new PluginResourceDescriptor(Controller + "/surface/" + plugin + "/" + role, plugin, Controller, role, role, ResourceKind.Surface, Session, instance), surface);
 
 		// the texture the binder put on the screen's material slot, or null
 		private static Texture Shown(CabinetScreenComponent screen)

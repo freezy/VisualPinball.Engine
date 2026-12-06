@@ -127,5 +127,14 @@ namespace VisualPinball.Unity.Test
 			Assert.That(data.RoutingVersion, Is.Zero);
 			Assert.That(string.IsNullOrEmpty(data.BusId), Is.True);
 		}
+		[Test]
+		public void ADeviceThatIsntThereDoesNotOpen()
+		{
+			var none = PcmAudioRenderer.CanOpenOutputAsync(null);
+			var missing = PcmAudioRenderer.CanOpenOutputAsync("{0.0.0.00000000}.{vpe-test-missing-device}");
+			Assert.That(none.Wait(10000) && missing.Wait(10000), Is.True, "tried in time");
+			Assert.That(none.Result, Is.False);
+			Assert.That(missing.Result, Is.False);
+		}
 	}
 }

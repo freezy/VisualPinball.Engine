@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
+using System.Threading.Tasks;
 using UnityEngine;
 
 namespace VisualPinball.Unity
@@ -89,6 +90,17 @@ namespace VisualPinball.Unity
 		public static PcmOutputRouting Routing { get; set; } = new();
 		/// <summary>The system's playback devices, empty where the mixer plays through Unity only.</summary>
 		public static IReadOnlyList<PcmOutputDevice> OutputDevices() => NativePcmSession.Devices();
+		/// <summary>
+		/// Whether the Windows device <paramref name="deviceId"/> (a <see cref="PcmOutputDevice.Id"/>) opens now, tried
+		/// apart from the mixers' outputs, which keep playing. Before moving the mixers back to a device that failed, try
+		/// it here rather than closing outputs that play. Opening a device can take seconds, so it's tried on a worker
+		/// thread; call it from the main thread.
+		/// </summary>
+		public static Task<bool> CanOpenOutputAsync(string deviceId)
+		{
+			var rate = AudioSettings.outputSampleRate;
+			return Task.Run(() => NativePcmSession.CanOpenDevice(deviceId, rate));
+		}
 		/// <summary>What became of <see cref="Routing"/> when the outputs opened; empty when every bus plays where it was sent.</summary>
 		public string RoutingStatus { get; private set; } = string.Empty;
 		public static string[] AsioDrivers() => NativePcmSession.AsioDrivers();
