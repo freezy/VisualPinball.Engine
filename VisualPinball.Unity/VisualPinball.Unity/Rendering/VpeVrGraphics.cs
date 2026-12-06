@@ -114,6 +114,46 @@ namespace VisualPinball.Unity
 		/// </summary>
 		public static bool PipelineScalesResolution;
 
+		/// <summary>
+		/// Whether the pipeline keeps a headset's MSAA and resolution scale for the whole VR session, set next to its
+		/// applier: URP makes the eye render targets again when they change, which D3D12 doesn't survive in a running XR
+		/// session. A change waits for the next VR session then (<see cref="EyeTargetChangePending"/>).
+		/// </summary>
+		public static bool PipelineFixesEyeTargets;
+
+		/// <summary>The profile the VR session began with.</summary>
+		public static VpeVrGraphicsSettings SessionStart { get; private set; } = VpeVrGraphicsSettings.Default;
+
+		/// <summary>
+		/// Raised by <see cref="BeginSession"/>: a pipeline that fixes the eye targets puts the session's MSAA and
+		/// resolution scale where it renders a headset from, before the XR display's first frame.
+		/// </summary>
+		public static event Action SessionStarting;
+
+		// BeginSession latched the session's profile: the first Apply keeps it
+		private static bool _sessionBegun;
+
+		/// <summary>
+		/// An XR display is about to start (a VR start or a reconnect's new loader): its eye targets are made with these
+		/// settings, which the session keeps where the pipeline fixes them.
+		/// </summary>
+		public static void BeginSession(VpeVrGraphicsSettings settings)
+		{
+			SessionStart = Sanitize(settings);
+			_sessionBegun = true;
+			SessionStarting?.Invoke();
+		}
+
+		/// <summary>The MSAA samples the session's eye targets have.</summary>
+		public static int SessionMsaaSamples => PipelineFixesEyeTargets ? MsaaSamplesOf(SessionStart) : MsaaSamples;
+
+		/// <summary>The resolution scale the session's eye targets have.</summary>
+		public static float SessionResolutionScale => PipelineFixesEyeTargets ? SessionStart.ResolutionScale : Current.ResolutionScale;
+
+		/// <summary>Whether the profile's MSAA or resolution scale changed in this session and waits for the next one.</summary>
+		public static bool EyeTargetChangePending => Active && PipelineFixesEyeTargets
+			&& (MsaaSamplesOf(Current) != MsaaSamplesOf(SessionStart) || Current.ResolutionScale != SessionStart.ResolutionScale);
+
 		/// <summary>How many samples MSAA takes, 1 when the profile anti-aliases temporally.</summary>
 		public static int MsaaSamples => MsaaSamplesOf(Current);
 
@@ -130,12 +170,19 @@ namespace VisualPinball.Unity
 		{
 			Active = false;
 			Current = VpeVrGraphicsSettings.Default;
+			SessionStart = VpeVrGraphicsSettings.Default;
+			_sessionBegun = false;
 		}
 
 		/// <summary>Applies a VR profile to <see cref="VpeGraphics.TargetCamera"/>.</summary>
 		public static void Apply(VpeVrGraphicsSettings settings)
 		{
 			Current = Sanitize(settings);
+			if (!Active && !_sessionBegun) {
+				// a session begins without BeginSession: its eye targets are made with this
+				SessionStart = Current;
+			}
+			_sessionBegun = false;
 			Active = true;
 			VpeGraphics.Apply(ToGraphicsSettings(Current));
 			Changed?.Invoke();
@@ -146,6 +193,7 @@ namespace VisualPinball.Unity
 		/// </summary>
 		public static void Leave()
 		{
+			_sessionBegun = false;
 			if (!Active) {
 				return;
 			}
