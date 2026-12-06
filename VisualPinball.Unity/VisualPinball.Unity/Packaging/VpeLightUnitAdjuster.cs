@@ -25,12 +25,13 @@ namespace VisualPinball.Unity
 	/// registers an adjuster here from its bootstrap — the same seam as
 	/// <see cref="VpeMaterialResolver.Register"/> — and <see cref="LightSourcePackable.Apply"/>
 	/// invokes it after a restored light profile has been applied. When nothing is registered
-	/// (HDRP, authoring editor), restored lights keep their authored values.
+	/// (HDRP, authoring editor), restored lights keep their authored values. The flag says whether the light
+	/// is a room's rather than a table's.
 	/// </summary>
 	public static class VpeLightUnitAdjuster
 	{
-		public static Action<Light> Active { get; private set; }
+		public static Action<Light, bool> Active { get; private set; }
 
-		public static void Register(Action<Light> adjuster) => Active = adjuster;
+		public static void Register(Action<Light, bool> adjuster) => Active = adjuster;
 	}
 }

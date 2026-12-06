@@ -177,6 +177,8 @@ namespace VisualPinball.Unity.Test
 			Assert.That(read.Faces, Is.EqualTo(6));
 			Assert.That(read.MipCount, Is.EqualTo(6));
 			Assert.That(read.Data, Is.EqualTo(cube.Data));
+			Assert.That(VpeSharedTextureCache.TryReadLighting(key, cube.Data.Length - 1), Is.Null, "over the reader's budget");
+			Assert.That(VpeSharedTextureCache.TryReadLighting(key, cube.Data.Length), Is.Not.Null);
 
 			var flat = Image(VpeDdsFormat.Bc7, 64, 16, 7, 1);
 			var flatKey = VpeSharedTextureCache.LightingKey(VpeIntegrity.Hash(flat.Data));

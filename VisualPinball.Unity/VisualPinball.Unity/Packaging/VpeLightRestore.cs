@@ -121,7 +121,7 @@ namespace VisualPinball.Unity
 					RemoveLight(target);
 					continue;
 				}
-				profile.Apply(target);
+				profile.Apply(target, room);
 			}
 		}
 

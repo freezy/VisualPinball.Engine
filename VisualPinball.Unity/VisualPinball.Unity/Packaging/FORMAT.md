@@ -480,8 +480,8 @@ Pipeline-neutral. There is no exposure field: rooms are authored against the tab
 | Field | Meaning |
 | --- | --- |
 | `sky` | `kind` `cubemap` (a BC6H cube, for enclosed rooms the exporter's capture from the primary spot), `color` (`color`) or `gradient` (`top`, `horizon`, `bottom`, `sharpness`). `intensityEv`: a texel of 1 shines with 2^`intensityEv` nits. `rotation`: degrees about +Y, turning like a transform (clockwise seen from above). The sky drives the ambient light and the default reflections. |
-| `reflectionProbes` | The node the probe was captured at, the influence box (`size` in the node's axes, `offset` of its centre from the capture point), box projection, blend distance, importance, intensity and a BC6H cubemap with its prefiltered mips. URP samples the stored mips; HDRP convolves the probe into its own atlas from the top mip. |
-| `fog` | Colour, linear `start`/`end`, or exponential squared `density` per metre (0 for linear). |
+| `reflectionProbes` | The node the probe was captured at, the influence box (`size` in the node's axes and units, so the node's scale applies, `offset` of its centre from the capture point, likewise), box projection, blend distance, importance, intensity and a BC6H cubemap with its prefiltered mips. URP samples the stored mips; HDRP convolves the probe into its own atlas from the top mip. |
+| `fog` | Colour, linear `start`/`end`, or exponential squared `density` per metre (0 for linear). HDRP only has exponential fog, which starts at the camera, so it approximates: a mean free path (the distance that takes 63% of the light) of `end` − `start` for linear fog and 1/`density` for exponential squared fog, at least 1 m, with `end`, when set, as its maximum fog distance. |
 | `lightmaps` | `mode` `nonDirectional` or `directional`; `maps` with a BC6H `color` map and, in directional mode, a BC7 (linear) `direction` map; `renderers` say which renderer reads which part of which map: `slot` is the renderer's index among its node's renderers, `scaleOffset` is xy scale, zw offset. |
 
 The sky and the probes are captured in the room's exported axes; a player that turns the room turns them

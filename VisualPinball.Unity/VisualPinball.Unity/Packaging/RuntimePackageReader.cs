@@ -47,6 +47,7 @@ namespace VisualPinball.Unity
 		private IPackageFolder _tableFolder;
 		private PackagedRefs _refs;
 		private PackagedFiles _files;
+		private readonly List<UnityEngine.Object> _derivedTextures = new();
 		private VpePackageManifest _manifest;
 		private TableProvenance _provenance;
 
@@ -60,6 +61,12 @@ namespace VisualPinball.Unity
 
 		/// <summary>Resolves inert content bundles for runtime consumers without exposing zip internals.</summary>
 		public IPackagedContentResolver ContentResolver { get; }
+
+		/// <summary>
+		/// The glTF import that owns the loaded table's meshes and the glTF's textures and materials, once the scene
+		/// was imported. Whoever removes the table for good, before the process ends, disposes it.
+		/// </summary>
+		public IDisposable SceneImport => _scene?.Gltf;
 
 		public async Task<GameObject> ImportIntoScene(Transform parent = null, CancellationToken cancellationToken = default)
 		{
@@ -133,6 +140,9 @@ namespace VisualPinball.Unity
 			_scene = new PackageSceneImporter(_vpePath, _tableFolder, PackageApi.SceneFile, _manifest.RootNodeId, "table") {
 				ResolutionDivisor = VpeTextureCookSettings.ResolutionDivisor,
 				CompressTextures = VpeTextureCookSettings.CompressTextures,
+				// what the material resolvers derive for this table (repacked normal maps, remapped masks) is the
+				// table's: destroyed with it, not kept in the resolvers' process-wide caches
+				DerivedTextures = _derivedTextures,
 			};
 			_scene.RestartYieldClock();
 			LoadAttempt.Current?.SetPackage(_manifest.FormatVersion, _manifest.WrittenBy, _manifest.ComponentTypes?.Count ?? 0);
@@ -272,9 +282,12 @@ namespace VisualPinball.Unity
 					foreach (var consumer in _table.GetComponentsInChildren<MonoBehaviour>(true).OfType<IPackagedContentConsumer>()) {
 						consumer.SetPackagedContentResolver(ContentResolver);
 					}
-					_files.Rolling.AttachOwner(_table);
 					if (beforeActivation != null) await beforeActivation(_table, cancellationToken);
 					cancellationToken.ThrowIfCancellationRequested();
+					// the table owns the rolling sound assets only once nothing can fail anymore: a component on a
+					// table that never activated doesn't release them, the reader does (see the catch below)
+					_files.Rolling.AttachOwner(_table);
+					DerivedTextureOwner.Attach(_table, _derivedTextures);
 					loadSucceeded = true;
 
 				} finally {
@@ -332,6 +345,7 @@ namespace VisualPinball.Unity
 				}
 				importStopwatch.Stop();
 				_files?.Rolling.Dispose();
+				DerivedTextureOwner.DestroyAll(_derivedTextures);
 				DestroyLoadedTable();
 				throw;
 			}
@@ -433,5 +447,42 @@ namespace VisualPinball.Unity
 			_table = null;
 		}
 
+	}
+
+	/// <summary>
+	/// Destroys with a table what the material resolvers derived for it (repacked normal maps, remapped masks),
+	/// which only its materials use. Also in the editor, for a table imported there (a room's table preview).
+	/// </summary>
+	[ExecuteAlways]
+	internal sealed class DerivedTextureOwner : MonoBehaviour
+	{
+		private readonly List<UnityEngine.Object> _textures = new();
+
+		/// <summary>Hands the textures to the table, emptying the list.</summary>
+		internal static void Attach(GameObject table, List<UnityEngine.Object> textures)
+		{
+			if (textures.Count == 0) {
+				return;
+			}
+			table.AddComponent<DerivedTextureOwner>()._textures.AddRange(textures);
+			textures.Clear();
+		}
+
+		internal static void DestroyAll(List<UnityEngine.Object> textures)
+		{
+			foreach (var texture in textures) {
+				if (texture == null) {
+					continue;
+				}
+				if (Application.isPlaying) {
+					Destroy(texture);
+				} else {
+					DestroyImmediate(texture);
+				}
+			}
+			textures.Clear();
+		}
+
+		private void OnDestroy() => DestroyAll(_textures);
 	}
 }

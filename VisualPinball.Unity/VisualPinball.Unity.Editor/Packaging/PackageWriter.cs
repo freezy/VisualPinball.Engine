@@ -510,6 +510,7 @@ namespace VisualPinball.Unity.Editor
 
 			var environment = _roomOptions.Environment ?? new VpeRoomEnvironmentPayload();
 			BindRoomNodes(environment);
+			WarnOffAxisProbes(environment);
 			error = environment.Validate();
 			if (error != null) {
 				throw new InvalidOperationException("The room's environment can't be exported: " + error + ".");
@@ -585,6 +586,29 @@ namespace VisualPinball.Unity.Editor
 			for (var i = 0; i < renderers.Count; i++) {
 				if (renderers[i] != null) {
 					renderers[i].NodeId = RoomNodeId(_roomOptions.LightmapRendererNodes[i], "lightmapped renderer");
+				}
+			}
+		}
+
+		// URP (and the built-in pipeline) keep a reflection probe's box aligned with the world's axes. The player turns
+		// the room so that the spot it puts the table on runs along the table: a box-projected probe turned against
+		// a spot by other than a multiple of 90° then gets the box around its box, and reflects off the wrong walls.
+		private void WarnOffAxisProbes(VpeRoomEnvironmentPayload environment)
+		{
+			var probes = environment.ReflectionProbes ?? new List<VpeRoomEnvironmentPayload.ProbeData>();
+			var spots = _table.GetComponentsInChildren<RoomTableSpotComponent>(true);
+			for (var i = 0; i < probes.Count && i < _roomOptions.ProbeNodes.Count; i++) {
+				var node = _roomOptions.ProbeNodes[i];
+				if (probes[i] is not { BoxProjection: true } || !node) {
+					continue;
+				}
+				foreach (var spot in spots) {
+					var turn = Mathf.Repeat(node.eulerAngles.y - spot.transform.eulerAngles.y, 90f);
+					if (Mathf.Min(turn, 90f - turn) > 1f) {
+						Debug.LogWarning($"The reflection probe on '{node.name}' is turned by {turn:0.#}° against the table spot '{spot.SpotId}': " +
+							"URP keeps probe boxes aligned with the world's axes, so its box projection is only approximate there. " +
+							"Turn the probe or the spot by a multiple of 90° for URP.", node);
+					}
 				}
 			}
 		}

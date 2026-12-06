@@ -179,7 +179,9 @@ namespace VisualPinball.Unity
 #endif
 		}
 
-		public void Apply(Light light)
+		/// <param name="light">The light to apply the profile to.</param>
+		/// <param name="room">Whether the light is a room's, which a pipeline may convert differently than a table's.</param>
+		public void Apply(Light light, bool room = false)
 		{
 			var lightType = (LightType)Type;
 			if (lightType == LightType.Spot) {
@@ -214,7 +216,7 @@ namespace VisualPinball.Unity
 			light.enabled = Enabled;
 			Hdrp.Apply(light);
 			// Values applied above are HDRP-physical; a non-HDRP pipeline converts them here.
-			VpeLightUnitAdjuster.Active?.Invoke(light);
+			VpeLightUnitAdjuster.Active?.Invoke(light, room);
 		}
 	}
 

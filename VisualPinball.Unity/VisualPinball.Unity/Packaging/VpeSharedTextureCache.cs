@@ -48,7 +48,11 @@ namespace VisualPinball.Unity
 			return Path.Combine(Root, key.Substring(0, 2), key + ".vpto");
 		}
 
-		public static ObjectData TryRead(string key, bool force = false)
+		/// <summary>A cached object, or null if it isn't there, is damaged or is larger than <paramref name="maxBytes"/>.</summary>
+		/// <param name="key">The object's key.</param>
+		/// <param name="force">Whether to hash the payload even if its receipt says it was checked.</param>
+		/// <param name="maxBytes">The most the decoded payload may take: a larger object isn't read, nor allocated for.</param>
+		public static ObjectData TryRead(string key, bool force = false, long maxBytes = MaxObjectBytes)
 		{
 			var path = ObjectPath(key);
 			try {
@@ -62,6 +66,8 @@ namespace VisualPinball.Unity
 				if (bytes.Length != length) throw new EndOfStreamException();
 				var header = VpeIntegrity.Parse<Header>(bytes, 16384);
 				Validate(header, key);
+				// over the caller's budget isn't damage: the object stays, its receipt too
+				if (header.Length > maxBytes) return null;
 				var identity = VpeIntegrity.Hash(bytes);
 				if (System.Text.Encoding.ASCII.GetString(reader.ReadBytes(64)) != identity) throw new InvalidDataException("Texture header checksum mismatch.");
 				var storedLength = reader.ReadInt32();
@@ -122,9 +128,11 @@ namespace VisualPinball.Unity
 		}
 
 		/// <summary>A generated lighting texture from the cache, or null. sRGB BC7 isn't cached.</summary>
-		public static VpeDdsImage TryReadLighting(string key)
+		/// <param name="key">The texture's <see cref="LightingKey"/>.</param>
+		/// <param name="maxBytes">What the reader's budget has left: a larger object isn't read, nor decoded.</param>
+		public static VpeDdsImage TryReadLighting(string key, long maxBytes = MaxObjectBytes)
 		{
-			var cached = TryRead(key);
+			var cached = TryRead(key, maxBytes: maxBytes);
 			if (cached == null) return null;
 			var format = cached.Header.Format == VpePixelFormats.Bc6h ? VpeDdsFormat.Bc6h : cached.Header.Format == VpePixelFormats.Bc7 ? VpeDdsFormat.Bc7 : (VpeDdsFormat?)null;
 			if (format == null) return null;
