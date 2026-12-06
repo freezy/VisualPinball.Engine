@@ -1,0 +1,221 @@
+// Visual Pinball Engine
+// Copyright (C) 2026 freezy and VPE Team
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+using System;
+
+namespace VisualPinball.Unity
+{
+	/// <summary>How a headset trades picture for frame rate.</summary>
+	public enum VpeVrProfile
+	{
+		/// <summary>MSAA 2×, small hard shadows, no ambient occlusion.</summary>
+		Performance = 0,
+		/// <summary>MSAA 4× and the lights' own shadows, no ambient occlusion.</summary>
+		Balanced = 1,
+		/// <summary>As balanced, with ambient occlusion.</summary>
+		Quality = 2,
+	}
+
+	/// <summary>How a headset's picture is anti-aliased.</summary>
+	public enum VpeVrAntiAliasing
+	{
+		/// <summary>Multisampling, which needs forward rendering. Sharp, and steady under head motion.</summary>
+		Msaa = 0,
+		/// <summary>Temporal anti-aliasing, where the pipeline renders deferred.</summary>
+		Taa = 1,
+	}
+
+	/// <summary>What a VR session renders with, apart from the desktop's graphics settings.</summary>
+	public struct VpeVrGraphicsSettings
+	{
+		public int Profile; // VpeVrProfile
+		public int AntiAliasing; // VpeVrAntiAliasing
+		/// <summary>
+		/// The share of the eye resolution the runtime recommends, from <see cref="VpeVrGraphics.MinResolutionScale"/> to
+		/// <see cref="VpeVrGraphics.MaxResolutionScale"/>.
+		/// </summary>
+		public float ResolutionScale;
+
+		public static VpeVrGraphicsSettings Default => new() {
+			Profile = (int)VpeVrProfile.Balanced,
+			AntiAliasing = (int)VpeVrAntiAliasing.Msaa,
+			ResolutionScale = 1f,
+		};
+	}
+
+	/// <summary>
+	/// The graphics of a VR session: a profile applied on top of the <c>VR</c> quality level, separate from the
+	/// desktop's settings, so a session never changes the monitor's.
+	/// </summary>
+	/// <remarks>
+	/// <para>
+	/// The host selects the <c>VR</c> quality level, sets <see cref="VpeGraphics.TargetCamera"/> and
+	/// <see cref="VpeGraphics.XrActive"/>, and calls <see cref="Apply"/>, again whenever the user changes a VR setting or
+	/// a table loads. When the session ends, it calls <see cref="Leave"/> and applies its desktop settings again.
+	/// </para>
+	/// <para>
+	/// The eye resolution is the host's to set, at a point where the runtime allows it, since the engine's packages
+	/// don't reference the XR module: <c>XRSettings.eyeTextureResolutionScale = VpeVrGraphics.EyeTextureResolutionScale</c>.
+	/// Where the pipeline scales a headset's resolution itself (URP's render scale), that's 1 and the applier sets it.
+	/// </para>
+	/// <para>
+	/// Left out in VR, whatever the settings say: screen-space reflections and global illumination, ray tracing,
+	/// upscalers, motion blur, depth of field, the balls' reflections and automatic exposure, which renders at
+	/// <see cref="ReferenceExposureEv100"/> instead. While a profile applies, it's what the appliers render with, even
+	/// when the host applies desktop settings in between.
+	/// </para>
+	/// <para>
+	/// The render pipeline asset of the <c>VR</c> quality level has to allow what the profiles switch between: in
+	/// HDRP, lit shader mode "Both", MSAA, and neither ray tracing nor water, which rule MSAA out.
+	/// </para>
+	/// </remarks>
+	public static class VpeVrGraphics
+	{
+		public const float MinResolutionScale = 0.7f;
+		public const float MaxResolutionScale = 1.5f;
+
+		/// <summary>
+		/// The exposure the tables' look is calibrated for (a physical camera at EV100 7.155 with a perfect lens). A
+		/// headset renders at it, whatever its camera's physical properties or a volume's automatic exposure.
+		/// </summary>
+		public const float ReferenceExposureEv100 = 7.155f;
+
+		/// <summary>Whether a VR profile applies: between <see cref="Apply"/> and <see cref="Leave"/>.</summary>
+		public static bool Active { get; private set; }
+
+		/// <summary>The settings <see cref="Apply"/> took last, made valid.</summary>
+		public static VpeVrGraphicsSettings Current { get; private set; } = VpeVrGraphicsSettings.Default;
+
+		/// <summary>Raised after <see cref="Apply"/> and <see cref="Leave"/>: the eye resolution may have changed.</summary>
+		public static event Action Changed;
+
+		/// <summary>
+		/// What the host sets the eye textures' resolution scale to: the scale the user chose, 1 outside a VR session
+		/// or where the pipeline scales the resolution itself.
+		/// </summary>
+		public static float EyeTextureResolutionScale => Active && !PipelineScalesResolution ? Current.ResolutionScale : 1f;
+
+		/// <summary>
+		/// Whether the pipeline's applier renders a headset at <see cref="VpeVrGraphicsSettings.ResolutionScale"/>
+		/// itself, set next to it. URP takes a headset's resolution from its asset's render scale.
+		/// </summary>
+		public static bool PipelineScalesResolution;
+
+		/// <summary>How many samples MSAA takes, 1 when the profile anti-aliases temporally.</summary>
+		public static int MsaaSamples => MsaaSamplesOf(Current);
+
+		public static int MsaaSamplesOf(in VpeVrGraphicsSettings settings)
+		{
+			if ((VpeVrAntiAliasing)settings.AntiAliasing == VpeVrAntiAliasing.Taa) {
+				return 1;
+			}
+			return (VpeVrProfile)settings.Profile == VpeVrProfile.Performance ? 2 : 4;
+		}
+
+		[UnityEngine.RuntimeInitializeOnLoadMethod(UnityEngine.RuntimeInitializeLoadType.SubsystemRegistration)]
+		private static void Reset()
+		{
+			Active = false;
+			Current = VpeVrGraphicsSettings.Default;
+		}
+
+		/// <summary>Applies a VR profile to <see cref="VpeGraphics.TargetCamera"/>.</summary>
+		public static void Apply(VpeVrGraphicsSettings settings)
+		{
+			Current = Sanitize(settings);
+			Active = true;
+			VpeGraphics.Apply(ToGraphicsSettings(Current));
+			Changed?.Invoke();
+		}
+
+		/// <summary>
+		/// Ends the VR profile. The host applies its desktop settings (and depth of field) again afterwards.
+		/// </summary>
+		public static void Leave()
+		{
+			if (!Active) {
+				return;
+			}
+			Active = false;
+			Changed?.Invoke();
+		}
+
+		/// <summary>The settings with each value in its range.</summary>
+		public static VpeVrGraphicsSettings Sanitize(VpeVrGraphicsSettings settings)
+		{
+			if (settings.Profile < (int)VpeVrProfile.Performance || settings.Profile > (int)VpeVrProfile.Quality) {
+				settings.Profile = (int)VpeVrProfile.Balanced;
+			}
+			if (settings.AntiAliasing != (int)VpeVrAntiAliasing.Taa) {
+				settings.AntiAliasing = (int)VpeVrAntiAliasing.Msaa;
+			}
+			var scale = settings.ResolutionScale;
+			settings.ResolutionScale = float.IsNaN(scale) || scale <= 0f ? 1f : global::System.Math.Min(global::System.Math.Max(scale, MinResolutionScale), MaxResolutionScale);
+			return settings;
+		}
+
+		/// <summary>The graphics settings a VR profile comes to, for the pipeline's applier.</summary>
+		public static VpeGraphicsSettings ToGraphicsSettings(in VpeVrGraphicsSettings vr)
+		{
+			var profile = (VpeVrProfile)vr.Profile;
+			return Restrict(new VpeGraphicsSettings {
+				// MSAA is the pipeline's, set apart from the post anti-aliasing
+				AntiAliasing = (int)((VpeVrAntiAliasing)vr.AntiAliasing == VpeVrAntiAliasing.Taa ? VpeAntiAliasing.Taa : VpeAntiAliasing.None),
+				AmbientOcclusion = profile == VpeVrProfile.Quality,
+				Bloom = true,
+				Shadows = (int)(profile == VpeVrProfile.Performance ? VpeShadows.Low : VpeShadows.High),
+				ReflectionQuality = (int)VpeReflectionQuality.Low,
+			});
+		}
+
+		/// <summary>
+		/// Leaves out of graphics settings what a headset doesn't render: what works on one eye only, smears under
+		/// head motion or costs too much at its frame rate.
+		/// </summary>
+		public static VpeGraphicsSettings Restrict(VpeGraphicsSettings settings)
+		{
+			settings.ScreenSpaceReflections = false;
+			settings.ScreenSpaceGlobalIllumination = false;
+			settings.RayTracedGlobalIllumination = false;
+			settings.RayTracedReflections = false;
+			settings.RayTracedRecursiveRendering = false;
+			settings.RayTracedShadows = false;
+			settings.Upscaler = (int)VpeUpscaler.Off;
+			settings.MotionBlur = (int)VpeMotionBlur.Off;
+			// they read one eye only
+			settings.BallReflections = false;
+			return settings;
+		}
+
+		/// <summary>Whether the appliers render a camera as a headset's: in a VR session, or the camera renders in stereo.</summary>
+		public static bool AppliesTo(UnityEngine.Camera camera) => Active || VpeGraphics.IsXrCamera(camera);
+
+		/// <summary>
+		/// What an applier renders a camera with, given the settings it was asked for: the profile while one applies,
+		/// the settings without what a headset doesn't render for any other stereo camera, else the settings.
+		/// </summary>
+		public static VpeGraphicsSettings ForCamera(VpeGraphicsSettings requested, UnityEngine.Camera camera)
+			=> Effective(requested, Active, VpeGraphics.IsXrCamera(camera), Current);
+
+		public static VpeGraphicsSettings Effective(VpeGraphicsSettings requested, bool active, bool stereo, in VpeVrGraphicsSettings profile)
+		{
+			if (active) {
+				return ToGraphicsSettings(profile);
+			}
+			return stereo ? Restrict(requested) : requested;
+		}
+	}
+}
