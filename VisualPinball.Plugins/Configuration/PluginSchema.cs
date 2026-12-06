@@ -1498,8 +1498,9 @@ namespace VisualPinball.Plugins
 	public interface IPluginOutputSnapshots
 	{
 		/// <summary>
-		/// Keeps what a field's outputs are now: what they drive and, for a game, what fires them; whatever
-		/// <see cref="IPluginOutputAssigner"/> and <see cref="IPluginOutputTriggerEditor"/> change for that field.
+		/// Keeps what a field's outputs are now: what they drive, what they and their toys are called and grouped as, and, for a
+		/// game, what fires them; whatever <see cref="IPluginOutputAssigner"/>, <see cref="IPluginOutputDescriber"/> and
+		/// <see cref="IPluginOutputTriggerEditor"/> change for that field, so Cancel undoes a rename too.
 		/// </summary>
 		/// <param name="provider">The field's <see cref="PluginField.Provider"/>.</param>
 		/// <param name="request">The game, table and draft settings; <see cref="PluginChoiceRequest.Resources"/> is empty.</param>
