@@ -375,6 +375,9 @@ namespace VisualPinball.Unity.Test
 			exported.transform.SetParent(spillGo.transform);
 			var instantiated = new GameObject("Spill_Orientation_Orientation");
 			instantiated.transform.SetParent(exported.transform);
+			// both turned half a turn about Y, as glTFast makes them
+			exported.transform.localRotation = Quaternion.Euler(0f, 180f, 0f);
+			instantiated.transform.localRotation = Quaternion.Euler(0f, 180f, 0f);
 			// An authored light whose name looks like a helper is not one: helpers are named after their parent.
 			var other = new GameObject("Fill_Orientation");
 			other.transform.SetParent(spillGo.transform);

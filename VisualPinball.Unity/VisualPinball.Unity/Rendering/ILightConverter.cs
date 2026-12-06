@@ -50,6 +50,24 @@ namespace VisualPinball.Unity
 		void CaptureShadowSettings(Light light, ref HdrpLightSourcePackable data) { }
 		void RestoreShadowSettings(Light light, HdrpLightSourcePackable data) { }
 
+		/// <summary>
+		/// Adds a light to a game object, with whatever the pipeline keeps next to it (HDRP's
+		/// additional light data), so its settings can be restored right away.
+		/// </summary>
+		Light AddLight(GameObject go) => go.AddComponent<Light>();
+
+		/// <summary>
+		/// Removes a light and what the pipeline keeps next to it.
+		/// </summary>
+		void RemoveLight(Light light)
+		{
+			if (Application.isPlaying) {
+				Object.Destroy(light);
+			} else {
+				Object.DestroyImmediate(light);
+			}
+		}
+
 		void SetRange(Light light, float range);
 
 		/// <summary>

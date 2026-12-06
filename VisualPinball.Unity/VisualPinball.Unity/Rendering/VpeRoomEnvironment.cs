@@ -1,0 +1,188 @@
+// Visual Pinball Engine
+// Copyright (C) 2026 freezy and VPE Team
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+using UnityEngine;
+
+namespace VisualPinball.Unity
+{
+	/// <summary>
+	/// The sky of a room: a cubemap of linear radiance, which the pipeline shows behind the room and derives the
+	/// ambient light and the default reflections from.
+	/// </summary>
+	public struct VpeRoomSky
+	{
+		/// <summary>A cubemap (a <see cref="Cubemap"/> or a cube <see cref="RenderTexture"/>) with mips.</summary>
+		public Texture Cubemap;
+
+		/// <summary>
+		/// How bright the cubemap's texels are, in stops, as HDRP's HDRI sky takes it in exposure mode: a texel of 1
+		/// is <c>2^ExposureEv</c>. The scene's warehouse sky is 6.04.
+		/// </summary>
+		public float ExposureEv;
+
+		/// <summary>
+		/// Turns the sky around the vertical axis like a transform's yaw, in degrees, clockwise seen from above: what
+		/// the cubemap holds towards +Z is seen towards <c>Quaternion.Euler(0, Rotation, 0) * Vector3.forward</c>.
+		/// Unity's sky shaders turn the other way round; the appliers convert.
+		/// </summary>
+		public float Rotation;
+	}
+
+	/// <summary>Fog in the room. Linear between <see cref="Start"/> and <see cref="End"/> when there's no density.</summary>
+	public struct VpeRoomFog
+	{
+		public bool Enabled;
+		public Color Color;
+		public float Start;
+		public float End;
+		/// <summary>Exponential squared density, per meter. 0 for linear fog.</summary>
+		public float Density;
+	}
+
+	/// <summary>What a room sets up around the table, apart from its own objects.</summary>
+	public sealed class VpeRoomEnvironmentFrame
+	{
+		public VpeRoomSky Sky;
+		public VpeRoomFog Fog;
+	}
+
+	/// <summary>
+	/// A reflection probe of a room with a cubemap made when the room was exported: captured at its node, in the
+	/// world's orientation at the time, and turned with the room since (see <see cref="VpeCubemapRotation"/>).
+	/// </summary>
+	public struct VpeRoomReflectionProbe
+	{
+		public Texture Cubemap;
+		/// <summary>Size of its box, in meters, in the node's axes.</summary>
+		public Vector3 Size;
+		/// <summary>Where the box's centre is from the node (the capture point), in the node's axes.</summary>
+		public Vector3 Offset;
+		public bool BoxProjection;
+		public float BlendDistance;
+		public int Importance;
+		public float Intensity;
+	}
+
+	/// <summary>
+	/// Implemented by the active render pipeline to set up a room's environment. A room takes over the sky, the
+	/// ambient light derived from it, the default reflections and the fog, and gives them back as they were.
+	/// </summary>
+	public interface IVpeRoomEnvironmentApplier
+	{
+		/// <summary>
+		/// Takes over the environment (on the first call, keeping what it replaces) and sets it up as the frame
+		/// says. Main thread.
+		/// </summary>
+		void Apply(VpeRoomEnvironmentFrame frame);
+
+		/// <summary>Gives the environment back as it was before the first <see cref="Apply"/>. Does nothing when not applied.</summary>
+		void Restore();
+
+		/// <summary>
+		/// Adds a reflection probe for a node, on a new child of it that goes with the node, with a cubemap made for
+		/// it. Main thread.
+		/// </summary>
+		ReflectionProbe AddReflectionProbe(Transform node, in VpeRoomReflectionProbe spec);
+	}
+
+	/// <summary>
+	/// Bridges a room's environment to the render pipeline, the same pattern as <see cref="VpeEnvironment"/>:
+	/// the SRP assembly registers its applier before any scene loads.
+	/// </summary>
+	public static class VpeRoomEnvironment
+	{
+		private static IVpeRoomEnvironmentApplier _applier;
+
+		public static bool HasApplier => _applier != null;
+
+		/// <summary>Whether a room's environment is in place.</summary>
+		public static bool IsApplied { get; private set; }
+
+		public static void Register(IVpeRoomEnvironmentApplier applier)
+		{
+			if (IsApplied && _applier != null && _applier != applier) {
+				_applier.Restore();
+				IsApplied = false;
+			}
+			_applier = applier;
+		}
+
+		/// <summary>
+		/// Sets the room's environment up. When the pipeline fails half-way, what it changed is given back before
+		/// the exception goes on.
+		/// </summary>
+		public static void Apply(VpeRoomEnvironmentFrame frame)
+		{
+			if (_applier == null || frame == null) {
+				return;
+			}
+			IsApplied = true;
+			try {
+				_applier.Apply(frame);
+			} catch {
+				Restore();
+				throw;
+			}
+		}
+
+		public static void Restore()
+		{
+			if (!IsApplied) {
+				return;
+			}
+			IsApplied = false;
+			_applier?.Restore();
+		}
+
+		/// <summary>Without a pipeline applier the probe is a built-in custom probe.</summary>
+		public static ReflectionProbe AddReflectionProbe(Transform node, in VpeRoomReflectionProbe spec)
+		{
+			if (node == null) {
+				return null;
+			}
+			return _applier != null ? _applier.AddReflectionProbe(node, spec) : AddBuiltInProbe(node, spec);
+		}
+
+		/// <summary>
+		/// The probe as Unity's own renderers read it, which URP does too: its box is aligned to the world's axes,
+		/// so a turned node's box becomes the box around it. Its child stays on the node, at the capture point.
+		/// </summary>
+		public static ReflectionProbe AddBuiltInProbe(Transform node, in VpeRoomReflectionProbe spec)
+		{
+			var go = new GameObject("Reflection Probe");
+			go.transform.SetParent(node, false);
+			go.transform.rotation = Quaternion.identity;
+			var probe = go.AddComponent<ReflectionProbe>();
+			var rotation = node.rotation;
+			var scale = node.lossyScale;
+			var size = Vector3.Scale(spec.Size, scale);
+			var right = rotation * new Vector3(size.x, 0f, 0f);
+			var up = rotation * new Vector3(0f, size.y, 0f);
+			var forward = rotation * new Vector3(0f, 0f, size.z);
+			probe.mode = UnityEngine.Rendering.ReflectionProbeMode.Custom;
+			probe.customBakedTexture = spec.Cubemap;
+			probe.size = Abs(right) + Abs(up) + Abs(forward);
+			probe.center = rotation * Vector3.Scale(spec.Offset, scale);
+			probe.boxProjection = spec.BoxProjection;
+			probe.blendDistance = spec.BlendDistance;
+			probe.importance = spec.Importance;
+			probe.intensity = spec.Intensity;
+			return probe;
+		}
+
+		private static Vector3 Abs(Vector3 v) => new(Mathf.Abs(v.x), Mathf.Abs(v.y), Mathf.Abs(v.z));
+	}
+}

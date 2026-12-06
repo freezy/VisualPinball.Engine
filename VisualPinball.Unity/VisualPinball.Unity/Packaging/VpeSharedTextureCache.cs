@@ -30,6 +30,8 @@ namespace VisualPinball.Unity
 			public int Version = VpeSharedTextureCache.Version;
 			public string Key;
 			public int Width, Height, Mips, Length;
+			/// <summary>6 for a cubemap (face by face, each with its mips), 0 or 1 for a 2D texture.</summary>
+			public int Faces;
 			public string Format, Mime, Digest;
 			public bool NormalPacked, Compressed;
 		}
@@ -93,16 +95,60 @@ namespace VisualPinball.Unity
 			if (header.Version != Version || header.Key != key || !VpeIntegrity.IsHash(header.Digest) || header.Length <= 0 || header.Length > MaxObjectBytes) throw new InvalidDataException("Invalid texture object header.");
 			if (string.IsNullOrEmpty(header.Format)) return; // Encoded passthrough is intentionally distinct from raw GPU output.
 			if (header.Width < 1 || header.Height < 1 || header.Width > 32768 || header.Height > 32768 || header.Mips < 1 || header.Mips > 16) throw new InvalidDataException("Invalid GPU texture dimensions.");
-			if (header.Format != VpePixelFormats.Bc7 && header.Format != VpePixelFormats.Rgba32) throw new InvalidDataException("Unsupported cached pixel format.");
-			long expected = 0; var w = header.Width; var h = header.Height;
-			for (var i = 0; i < header.Mips; i++) { expected += header.Format == VpePixelFormats.Bc7 ? (long)((w + 3) / 4) * ((h + 3) / 4) * 16 : (long)w * h * 4; w = System.Math.Max(1, w / 2); h = System.Math.Max(1, h / 2); }
-			if (expected != header.Length) throw new InvalidDataException("GPU texture layout mismatch.");
+			if (header.Format != VpePixelFormats.Bc7 && header.Format != VpePixelFormats.Bc6h && header.Format != VpePixelFormats.Rgba32) throw new InvalidDataException("Unsupported cached pixel format.");
+			if (ExpectedLength(header.Format, header.Width, header.Height, header.Mips, header.Faces) != header.Length) throw new InvalidDataException("GPU texture layout mismatch.");
 		}
 
-		public static void Write(string key, VpeTexturePayload output, byte[] data, bool normalPacked)
+		/// <summary>
+		/// The bytes of a cached GPU texture: per face its mips from the largest down, BC6H and BC7 in 16-byte 4x4 blocks.
+		/// Cubemaps (six square faces) only in the block formats. -1 for a layout the cache doesn't hold.
+		/// </summary>
+		public static long ExpectedLength(string format, int width, int height, int mips, int faces)
+		{
+			faces = faces <= 0 ? 1 : faces;
+			if (faces != 1 && (faces != 6 || width != height || format == VpePixelFormats.Rgba32)) return -1;
+			var block = format == VpePixelFormats.Bc7 || format == VpePixelFormats.Bc6h;
+			if (!block && format != VpePixelFormats.Rgba32) return -1;
+			long expected = 0; var w = width; var h = height;
+			for (var i = 0; i < mips; i++) { expected += block ? (long)((w + 3) / 4) * ((h + 3) / 4) * 16 : (long)w * h * 4; w = System.Math.Max(1, w / 2); h = System.Math.Max(1, h / 2); }
+			return expected * faces;
+		}
+
+		/// <summary>The key of a package's generated lighting texture (a DDS entry), by the entry's SHA-256.</summary>
+		public static string LightingKey(string sha256)
+		{
+			if (!VpeIntegrity.IsHash(sha256)) throw new InvalidDataException("Missing source SHA-256.");
+			return VpeIntegrity.KeyHash(new { Domain = "VPE-LIGHTING-DDS", Version, Source = sha256 });
+		}
+
+		/// <summary>A generated lighting texture from the cache, or null. sRGB BC7 isn't cached.</summary>
+		public static VpeDdsImage TryReadLighting(string key)
+		{
+			var cached = TryRead(key);
+			if (cached == null) return null;
+			var format = cached.Header.Format == VpePixelFormats.Bc6h ? VpeDdsFormat.Bc6h : cached.Header.Format == VpePixelFormats.Bc7 ? VpeDdsFormat.Bc7 : (VpeDdsFormat?)null;
+			if (format == null) return null;
+			try { return new VpeDdsImage(format.Value, cached.Header.Width, cached.Header.Height, cached.Header.Mips, cached.Header.Faces <= 0 ? 1 : cached.Header.Faces, cached.Bytes); }
+			catch (InvalidDataException) { return null; }
+		}
+
+		/// <summary>Keeps a generated lighting texture, so a later load reads it without hashing the package's entry again.</summary>
+		public static void WriteLighting(string key, VpeDdsImage image)
+		{
+			if (image.Format == VpeDdsFormat.Bc7Srgb) return;
+			var output = new VpeTexturePayload {
+				Width = image.Width, Height = image.Height, MipCount = image.MipCount, MimeType = "image/vnd-ms.dds",
+				PixelFormat = image.Format == VpeDdsFormat.Bc6h ? VpePixelFormats.Bc6h : VpePixelFormats.Bc7,
+			};
+			Write(key, output, image.Data, false, image.Faces);
+		}
+
+		public static void Write(string key, VpeTexturePayload output, byte[] data, bool normalPacked) => Write(key, output, data, normalPacked, 1);
+
+		private static void Write(string key, VpeTexturePayload output, byte[] data, bool normalPacked, int faces)
 		{
 			if (data.Length > MaxObjectBytes) return;
-			var header = new Header { Key = key, Width = output.Width, Height = output.Height, Mips = output.MipCount, Length = data.Length, Format = output.PixelFormat, Mime = output.MimeType, NormalPacked = normalPacked, Digest = VpeIntegrity.Hash(data), Compressed = VpeTextureCache.CompressPayloadOnWrite };
+			var header = new Header { Key = key, Width = output.Width, Height = output.Height, Mips = output.MipCount, Faces = faces == 1 ? 0 : faces, Length = data.Length, Format = output.PixelFormat, Mime = output.MimeType, NormalPacked = normalPacked, Digest = VpeIntegrity.Hash(data), Compressed = VpeTextureCache.CompressPayloadOnWrite };
 			Validate(header, key);
 			var payload = data;
 			if (header.Compressed) { using var compressor = new Compressor(3); payload = compressor.Wrap(data).ToArray(); }
@@ -176,7 +222,9 @@ namespace VisualPinball.Unity
 			var normalPacked = new List<string>();
 			var wrote = false;
 			var writtenKeys = new HashSet<string>(StringComparer.Ordinal);
-			VpeIntegrity.Entry DigestOf(VpeTexture texture) => digests.TryGetValue(PackageApi.TableFolder + "/" + PackageApi.TexturesFolder + "/" + texture.FileName, out var digest)
+			// the folder the textures are in: table/, or room/ for a room; warm loads may pass no folder at all
+			var folderName = table?.Name ?? PackageApi.TableFolder;
+			VpeIntegrity.Entry DigestOf(VpeTexture texture) => digests.TryGetValue(folderName + "/" + PackageApi.TexturesFolder + "/" + texture.FileName, out var digest)
 				? digest : throw new InvalidDataException("Texture missing from integrity manifest.");
 			Task<byte[]> ReadSourceAsync(VpeTexture texture) {
 				var digest = DigestOf(texture);
