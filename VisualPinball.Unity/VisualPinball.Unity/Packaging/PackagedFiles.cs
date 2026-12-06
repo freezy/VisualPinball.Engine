@@ -169,7 +169,7 @@ namespace VisualPinball.Unity
 			importRoot.hideFlags = HideFlags.HideAndDontSave;
 			try {
 				// Colliders need placeholder materials too; use the pipeline generator included in players.
-				var gltf = new GltfImport(deferAgent: new GLTFast.UninterruptedDeferAgent(), materialGenerator: RuntimeGltfMaterialGenerator.Create(), logger: new ConsoleLogger());
+				var gltf = new GltfImport(downloadProvider: new PackageSceneImporter.NoDownloads(), deferAgent: new GLTFast.UninterruptedDeferAgent(), materialGenerator: RuntimeGltfMaterialGenerator.Create(), logger: new ConsoleLogger());
 				var loaded = await gltf.Load(colliderMeshData, cancellationToken: cancellationToken);
 				cancellationToken.ThrowIfCancellationRequested();
 				if (!loaded) {
@@ -318,7 +318,8 @@ namespace VisualPinball.Unity
 		}
 #endif
 
-		public async Task UnpackAssetsRuntime(CancellationToken cancellationToken = default, Action<int, int> progress = null)
+		/// <param name="allowType">The asset types the package may carry; another refuses it. Null for any.</param>
+		public async Task UnpackAssetsRuntime(CancellationToken cancellationToken = default, Action<int, int> progress = null, Func<Type, bool> allowType = null)
 		{
 			if (!_tableFolder.TryGetFolder(PackageApi.AssetFolder, out var assetFolder)) {
 				return;
@@ -329,6 +330,9 @@ namespace VisualPinball.Unity
 				var type = _typeLookup.GetType(assetTypeFolder.Name);
 				if (type == null) {
 					throw new Exception($"Unknown asset type {assetTypeFolder.Name}");
+				}
+				if (allowType != null && !allowType(type)) {
+					throw new InvalidPackageException($"This package may not carry {assetTypeFolder.Name} assets.");
 				}
 
 				assetTypeFolder.VisitFiles(assetFile => {
@@ -354,11 +358,21 @@ namespace VisualPinball.Unity
 					throw new Exception($"Failed to unpack asset {pendingAsset.AssetFile.Name}");
 				}
 
-				var packer = PackerFactory.GetPacker(pendingAsset.Type);
-				var meta = packer == null
-					? MetaPackable.UnpackMeta(pendingAsset.MetaFile.GetData())
-					: packer.Unpack(pendingAsset.MetaFile.GetData(), asset, this);
+				MetaPackable meta;
+				try {
+					var packer = PackerFactory.GetPacker(pendingAsset.Type);
+					meta = packer == null
+						? MetaPackable.UnpackMeta(pendingAsset.MetaFile.GetData())
+						: packer.Unpack(pendingAsset.MetaFile.GetData(), asset, this);
+				} catch {
+					DestroyUnpacked(asset);
+					throw;
+				}
 
+				// an asset made earlier under the same id is replaced before anything refers to it
+				if (_deserializedAssets.TryGetValue(meta.InstanceId, out var replaced) && replaced != asset) {
+					DestroyUnpacked(replaced);
+				}
 				_deserializedAssets[meta.InstanceId] = asset;
 				progress?.Invoke(index + 1, pendingAssets.Count);
 
@@ -374,6 +388,12 @@ namespace VisualPinball.Unity
 
 		private readonly Dictionary<string, SoundMetaPackable> _soundMeta = new();
 		private readonly Dictionary<string, AudioClip> _audioClips = new();
+
+		/// <summary>The clips unpacked so far, for whoever owns the package's scene to destroy with it.</summary>
+		internal IEnumerable<AudioClip> AudioClips => _audioClips.Values;
+
+		/// <summary>The assets unpacked at runtime so far, for whoever owns the package's scene to destroy with it.</summary>
+		internal IEnumerable<ScriptableObject> Assets => _deserializedAssets.Values;
 
 #if UNITY_EDITOR
 		public string Add(AudioClip clip)
@@ -465,7 +485,7 @@ namespace VisualPinball.Unity
 
 						// check if we don't already have this file
 						var sourceBytes = soundFile.GetData();
-						if (!entries.TryGetValue(PackageApi.TableFolder + "/" + PackageApi.SoundFolder + "/" + soundFile.Name, out var entry) || entry.Length != sourceBytes.LongLength) throw new InvalidDataException("Sound missing from integrity manifest.");
+						if (!entries.TryGetValue(_tableFolder.Name + "/" + PackageApi.SoundFolder + "/" + soundFile.Name, out var entry) || entry.Length != sourceBytes.LongLength) throw new InvalidDataException("Sound missing from integrity manifest.");
 						var matched = VpeAudioAssetIndex.Resolve(sourceBytes, meta, expectedHash: entry.Sha256);
 						if (matched) {
 							_audioClips.Add(meta.Guid, matched);
@@ -561,10 +581,20 @@ namespace VisualPinball.Unity
 				}
 				for (var i = 0; i < count; i++) {
 					var clip = loads[i].Result;
-					if (clip) _audioClips[pendingSounds[start + i].Guid] = clip;
+					if (!clip) continue;
+					// a clip loaded earlier under the same GUID is replaced before anything refers to it
+					if (_audioClips.TryGetValue(pendingSounds[start + i].Guid, out var replaced) && replaced != clip) DestroyUnpacked(replaced);
+					_audioClips[pendingSounds[start + i].Guid] = clip;
 					progress?.Invoke(start + i + 1, pendingSounds.Count);
 				}
 			}
+		}
+
+		private static void DestroyUnpacked(UnityEngine.Object obj)
+		{
+			if (!obj) return;
+			if (Application.isPlaying) UnityEngine.Object.Destroy(obj);
+			else UnityEngine.Object.DestroyImmediate(obj);
 		}
 
 		private static AudioType GetAudioType(string fileName)

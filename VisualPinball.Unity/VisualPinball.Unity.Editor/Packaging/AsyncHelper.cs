@@ -36,9 +36,13 @@ namespace VisualPinball.Unity.Editor
 					sync.EndMessageLoop();
 				}
 			}, null);
-			sync.BeginMessageLoop();
-
-			SynchronizationContext.SetSynchronizationContext(oldContext);
+			// a failed task throws out of the loop: the caller's context comes back either way, or its later awaits
+			// would be posted to this loop, which nothing runs anymore
+			try {
+				sync.BeginMessageLoop();
+			} finally {
+				SynchronizationContext.SetSynchronizationContext(oldContext);
+			}
 		}
 
 		/// <summary>
@@ -71,8 +75,11 @@ namespace VisualPinball.Unity.Editor
 					sync.EndMessageLoop();
 				}
 			}, null);
-			sync.BeginMessageLoop();
-			SynchronizationContext.SetSynchronizationContext(oldContext);
+			try {
+				sync.BeginMessageLoop();
+			} finally {
+				SynchronizationContext.SetSynchronizationContext(oldContext);
+			}
 			return ret;
 		}
 

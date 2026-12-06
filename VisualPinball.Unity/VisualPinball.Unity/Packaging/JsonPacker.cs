@@ -50,7 +50,14 @@ namespace VisualPinball.Unity.Editor
 		{
 			if (typeof(ScriptableObject).IsAssignableFrom(t)) {
 				var instance = ScriptableObject.CreateInstance(t);
-				JsonConvert.PopulateObject(Encoding.UTF8.GetString(data), instance, Settings);
+				try {
+					JsonConvert.PopulateObject(Encoding.UTF8.GetString(data), instance, Settings);
+				} catch {
+					// the instance is nobody's yet: it goes with the failure
+					if (Application.isPlaying) UnityEngine.Object.Destroy(instance);
+					else UnityEngine.Object.DestroyImmediate(instance);
+					throw;
+				}
 				return instance;
 			}
 			return JsonConvert.DeserializeObject(Encoding.UTF8.GetString(data), t, Settings);
