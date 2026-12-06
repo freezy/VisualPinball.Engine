@@ -668,6 +668,35 @@ namespace VisualPinball.Unity
 		}
 
 		/// <summary>
+		/// Sets up or clears one slot and the slot count, leaving the other slots and their pending samples alone:
+		/// the virtual axis coming and going doesn't disturb the physical plunger. What the slot had pending is
+		/// dropped, so it starts from fresh input.
+		/// </summary>
+		internal void ApplyPlungerSensorSlot(int count, int index, bool positionMapped)
+		{
+			if (_ctx == null) {
+				return;
+			}
+			lock (_ctx.PhysicsLock) {
+				lock (_ctx.PendingPlungerSensorSamplesLock) {
+					var pending = _ctx.PendingPlungerSensorSamples;
+					for (var n = pending.Count; n > 0; n--) {
+						var command = pending.Dequeue();
+						if (command.Type != PlungerSensorCommandType.Sample || command.SensorIndex != index) {
+							pending.Enqueue(command);
+						}
+					}
+				}
+				var plunger = _ctx.PhysicsEnv.Plunger;
+				plunger.ConfigureSensors(count);
+				if (index < count) {
+					plunger.ConfigureSensor(index, positionMapped, false, positionMapped);
+				}
+				_ctx.PhysicsEnv.Plunger = plunger;
+			}
+		}
+
+		/// <summary>
 		/// Queues one mapped plunger reading for the physics owner.
 		/// </summary>
 		/// <param name="timestampUsec">Native input timestamp of the reading, in µs.</param>

@@ -110,6 +110,16 @@ namespace VisualPinball.Unity.Simulation
 		// Launch Ball). _physicalActionStates is what the native poller reported.
 		private readonly bool[] _actionStates;
 		private readonly bool[] _physicalActionStates;
+		// What the external sources (e.g. VR controllers) hold, merged into _actionStates with the physical state.
+		private readonly ExternalInputHolds _externalHolds;
+		private volatile ExternalInputQueue _externalInput;
+		// counts the queues assigned; the simulation thread lets go of the holds when it sees another one
+		private volatile int _externalInputGeneration;
+		private int _drainedExternalInputGeneration;
+		// set on a new start, before the thread runs: the next drain lets go of the holds
+		private volatile bool _releaseExternalHolds;
+		// external events of this tick applied after the native input, in order (allocation-free after warm-up)
+		private readonly List<(int source, int action, bool pressed)> _deferredExternalEvents = new(64);
 		private AutoPlungerLaunchTracker _autoPlungerLaunchTracker;
 		private bool _autoPlungerLaunchHeld;
 		// Switches driven by each input action. An action can drive several switches (e.g. a lower
@@ -187,6 +197,7 @@ namespace VisualPinball.Unity.Simulation
 			var actionCount = Enum.GetValues(typeof(NativeInputApi.InputAction)).Length;
 			_actionStates = new bool[actionCount];
 			_physicalActionStates = new bool[actionCount];
+			_externalHolds = new ExternalInputHolds(actionCount);
 			_actionBindings = new InputSwitchBinding[actionCount][];
 			_needsInitialSwitchSync = true;
 
@@ -226,6 +237,10 @@ namespace VisualPinball.Unity.Simulation
 			_paused = paused;
 			_fault = null;
 			NativeInputManager.GamePaused = paused;
+			// nothing from before this start: no queued press, no hold
+			_externalInput?.Clear();
+			_releaseExternalHolds = true;
+			UpdateExternalInputGate();
 			_gamelogicStarted = _gamelogicEngine != null;
 			_lastTickTicks = Stopwatch.GetTimestamp();
 			_simulationTimeUsec = _hasMainThreadClockSync ? Interlocked.Read(ref _latestMainThreadClockUsec) : 0;
@@ -283,6 +298,7 @@ namespace VisualPinball.Unity.Simulation
 			}
 
 			_running = false;
+			UpdateExternalInputGate();
 			var exited = AwaitExit(timeoutMs, true);
 
 			while (_inputNotifications.TryDequeue(out _)) { }
@@ -327,6 +343,7 @@ namespace VisualPinball.Unity.Simulation
 		{
 			NativeInputManager.GamePaused = true; // input stops at the source while paused
 			_paused = true;
+			UpdateExternalInputGate();
 		}
 
 		/// <summary>
@@ -337,6 +354,39 @@ namespace VisualPinball.Unity.Simulation
 		{
 			_paused = false;
 			NativeInputManager.GamePaused = false;
+			UpdateExternalInputGate();
+		}
+
+		/// <summary>
+		/// The queue of gameplay input from sources other than the native poller, e.g. VR controllers. Their held
+		/// state merges with the physical one: an action is down while any of them holds it.
+		/// </summary>
+		/// <remarks><b>Thread:</b> Main thread only.</remarks>
+		public ExternalInputQueue ExternalInput {
+			get => _externalInput;
+			set {
+				if (_externalInput == value) {
+					return;
+				}
+				if (_externalInput != null) {
+					_externalInput.AcceptsPresses = false;
+				}
+				// nothing from before it was attached, and what the old queue's sources held is let go of when the
+				// simulation thread first drains this one
+				value?.Clear();
+				_externalInput = value;
+				_externalInputGeneration++;
+				UpdateExternalInputGate();
+			}
+		}
+
+		// Like the native input, external presses are only taken while the game runs.
+		private void UpdateExternalInputGate()
+		{
+			var queue = _externalInput;
+			if (queue != null) {
+				queue.AcceptsPresses = _running && !_paused;
+			}
 		}
 
 		/// <summary>
@@ -839,6 +889,10 @@ namespace VisualPinball.Unity.Simulation
 		{
 			BuildInputMappingsIfNeeded();
 
+			// The external presses go first and their releases last: the two queues have no common order within a
+			// tick, and a hold handed over from one source to another must not open the switch in between.
+			ProcessExternalInput();
+
 			while (_inputBuffer.TryDequeue(out var evt))
 			{
 				if (evt.EventType != (int)NativeInputApi.InputEventType.Action) {
@@ -855,22 +909,107 @@ namespace VisualPinball.Unity.Simulation
 					continue;
 				}
 				_physicalActionStates[actionIndex] = isPressed;
-
-				var effective = isPressed || IsSyntheticallyHeld(actionIndex);
-				if (_actionStates[actionIndex] == effective) {
-					continue;
-				}
-				_actionStates[actionIndex] = effective;
-				DispatchInputActionEdge(actionIndex, effective, evt.TimestampUsec);
+				UpdateActionState(actionIndex, evt.TimestampUsec);
 			}
 
+			// after Launch Ball's synthetic hold, which overlaps an external release as the native input does
 			ProcessAutoPlungerLaunch();
+			ApplyDeferredExternalEvents();
 
 			// If the GLE just started, ensure it sees the current input state.
 			if (_gamelogicEngine != null && _gamelogicStarted && _needsInitialSwitchSync) {
 				SyncAllMappedSwitches();
 				_needsInitialSwitchSync = false;
 			}
+		}
+
+		/// <summary>
+		/// Drains the external sources' presses into their held state, and keeps their releases for
+		/// <see cref="ApplyDeferredExternalEvents"/>, after the native input, so another source pressing within the
+		/// tick takes the hold over. Once a source and action has an event kept for later, the ones after it wait
+		/// too, in order: a second tap of the same source still counts, after whatever else holds the action.
+		/// </summary>
+		/// <remarks><b>Thread:</b> Simulation thread only.</remarks>
+		private void ProcessExternalInput()
+		{
+			// The queue is set before its generation is counted: read in the other order, a generation that
+			// stays the same is the queue's own. A swap in between waits for the next tick.
+			var generation = _externalInputGeneration;
+			var queue = _externalInput;
+			if (generation != _externalInputGeneration) {
+				return;
+			}
+			if (_releaseExternalHolds || generation != _drainedExternalInputGeneration) {
+				_releaseExternalHolds = false;
+				_drainedExternalInputGeneration = generation;
+				_deferredExternalEvents.Clear();
+				for (var i = 0; i < _actionStates.Length; i++) {
+					for (var source = 0; source < ExternalInputQueue.MaxSources; source++) {
+						if (_externalHolds.Holds(source, i)) {
+							_deferredExternalEvents.Add((source, i, false));
+						}
+					}
+				}
+			}
+			if (queue == null) {
+				return;
+			}
+			while (queue.TryDequeue(out var evt)) {
+				if (evt.ReleasesAll) {
+					for (var i = 0; i < _actionStates.Length; i++) {
+						if (_externalHolds.Holds(evt.Source, i) || HasDeferredExternalEvent(evt.Source, i)) {
+							_deferredExternalEvents.Add((evt.Source, i, false));
+						}
+					}
+					continue;
+				}
+				if ((uint)evt.Action >= (uint)_actionStates.Length) {
+					continue;
+				}
+				if (!evt.Pressed || HasDeferredExternalEvent(evt.Source, evt.Action)) {
+					_deferredExternalEvents.Add((evt.Source, evt.Action, evt.Pressed));
+					continue;
+				}
+				if (_externalHolds.Set(evt.Source, evt.Action, true)) {
+					// no native timestamp: external edges stay out of the input latency stats
+					UpdateActionState(evt.Action, null);
+				}
+			}
+		}
+
+		private bool HasDeferredExternalEvent(int source, int action)
+		{
+			for (var i = 0; i < _deferredExternalEvents.Count; i++) {
+				if (_deferredExternalEvents[i].source == source && _deferredExternalEvents[i].action == action) {
+					return true;
+				}
+			}
+			return false;
+		}
+
+		private void ApplyDeferredExternalEvents()
+		{
+			for (var i = 0; i < _deferredExternalEvents.Count; i++) {
+				var (source, action, pressed) = _deferredExternalEvents[i];
+				if (_externalHolds.Set(source, action, pressed)) {
+					UpdateActionState(action, null);
+				}
+			}
+			_deferredExternalEvents.Clear();
+		}
+
+		/// <summary>
+		/// Merges the physical, external and synthetic state of an action into the one the game sees, and
+		/// dispatches the edge if it changed.
+		/// </summary>
+		private void UpdateActionState(int actionIndex, long? timestampUsec)
+		{
+			var effective = _physicalActionStates[actionIndex] || _externalHolds.IsHeld(actionIndex) || IsSyntheticallyHeld(actionIndex);
+			if (_actionStates[actionIndex] == effective) {
+				return;
+			}
+			_actionStates[actionIndex] = effective;
+			DispatchInputActionEdge(actionIndex, effective, timestampUsec);
 		}
 
 		private bool IsSyntheticallyHeld(int actionIndex)
@@ -918,12 +1057,7 @@ namespace VisualPinball.Unity.Simulation
 			if ((uint)actionIndex >= (uint)_actionStates.Length) {
 				return;
 			}
-			var effective = _physicalActionStates[actionIndex] || held;
-			if (_actionStates[actionIndex] == effective) {
-				return;
-			}
-			_actionStates[actionIndex] = effective;
-			DispatchInputActionEdge(actionIndex, effective, null);
+			UpdateActionState(actionIndex, null);
 		}
 
 		/// <summary>

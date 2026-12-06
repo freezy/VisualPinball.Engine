@@ -302,6 +302,14 @@ namespace VisualPinball.Unity.Simulation
 			StartSimulation();
 		}
 
+		/// <summary>
+		/// Gameplay input from sources other than the native poller, e.g. VR controllers: each source holds
+		/// actions on its own, and an action is down while the keyboard, the cabinet or any source holds it. Presses
+		/// are taken while the simulation runs and isn't paused.
+		/// </summary>
+		/// <remarks>Needs the simulation thread: without it, presses are dropped.</remarks>
+		public ExternalInputQueue ExternalInput { get; } = new();
+
 		private GameplayStartGate _heldGate;
 		private bool _pausedWhileHeld;
 
@@ -471,6 +479,7 @@ namespace VisualPinball.Unity.Simulation
 					player != null
 						? new Action<string, float>((coilId, value) => player.DispatchCoilSimulationThread(coilId, value))
 						: null);
+				_simulationThread.ExternalInput = ExternalInput;
 				if (player != null) {
 					_simulationThread.MainThreadInputObserver = player.NotifyCabinetInputAction;
 					var mappings = player.SwitchMapping;

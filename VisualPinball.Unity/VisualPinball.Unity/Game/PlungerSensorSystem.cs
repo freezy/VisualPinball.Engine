@@ -65,6 +65,11 @@ namespace VisualPinball.Unity
 	/// System's analog plunger action, which is the fallback when native input
 	/// is not polling. Like any sensor it only becomes active once it moves.
 	/// </para>
+	/// <para>
+	/// A host can turn on a virtual axis, e.g. a VR controller's stick: it gets
+	/// the next slot and is fed with <see cref="SubmitVirtualAxis"/>, alongside
+	/// the native and Unity input. Off, nothing changes.
+	/// </para>
 	/// </remarks>
 	public sealed class PlungerSensorSystem : IDisposable
 	{
@@ -78,6 +83,8 @@ namespace VisualPinball.Unity
 		private long _lastUnityTimestampUsec = long.MinValue;
 		private float _lastUnityValue = float.NaN;
 		private bool _gateSubscribed;
+		private bool _virtualAxisEnabled;
+		private int _virtualAxisIndex = -1;
 
 		internal PlungerSensorSystem(PhysicsEngine physicsEngine)
 		{
@@ -110,27 +117,113 @@ namespace VisualPinball.Unity
 						_sensors.Add(sensor);
 					}
 				}
-				_unityFallbackIndex = _sensors.Count < PlungerInputState.MaxSensors ? _sensors.Count : -1;
-
-				var count = _unityFallbackIndex >= 0 ? _sensors.Count + 1 : _sensors.Count;
-				var positionMapped = new bool[count];
-				var velocityMapped = new bool[count];
-				var enabled = new bool[count];
-				var available = new bool[count];
-				for (var i = 0; i < _sensors.Count; i++) {
-					positionMapped[i] = _sensors[i].IsPositionMapped;
-					velocityMapped[i] = _sensors[i].IsVelocityMapped;
-					enabled[i] = _sensors[i].Enabled;
-					_sensorAvailable[i] = IsSensorAvailable(_sensors[i]);
-					available[i] = _sensorAvailable[i];
-				}
-				if (_unityFallbackIndex >= 0) {
-					positionMapped[_unityFallbackIndex] = true;
-					enabled[_unityFallbackIndex] = true;
-					available[_unityFallbackIndex] = true;
-				}
-				_physicsEngine.ApplyPlungerSensorConfigurations(positionMapped, velocityMapped, enabled, available);
+				ApplyConfiguration();
 			}
+		}
+
+		/// <summary>Whether the virtual axis is on and has a slot.</summary>
+		public bool HasVirtualAxis
+		{
+			get {
+				lock (_configLock) {
+					return _virtualAxisIndex >= 0;
+				}
+			}
+		}
+
+		/// <summary>
+		/// Turns the virtual plunger axis on or off. On, it takes the slot after
+		/// the configured sensors and the Unity fallback, and becomes the active
+		/// sensor once it moves. Turning it off releases the slot, and the
+		/// plunger goes back to the other sensors or the button.
+		/// </summary>
+		/// <returns>
+		/// Whether the axis is in the requested state: false if it was turned on
+		/// but all slots are taken by configured sensors.
+		/// </returns>
+		/// <remarks><b>Thread:</b> Main thread.</remarks>
+		public bool SetVirtualAxisEnabled(bool enabled)
+		{
+			lock (_configLock) {
+				if (_virtualAxisEnabled == enabled) {
+					return !enabled || _virtualAxisIndex >= 0;
+				}
+				var next = _unityFallbackIndex >= 0 ? _sensors.Count + 1 : _sensors.Count;
+				if (enabled && next >= PlungerInputState.MaxSensors) {
+					// all slots are taken, and nothing changes
+					return false;
+				}
+				_virtualAxisEnabled = enabled;
+				// only the virtual slot changes: the other sensors keep their state and their pending samples
+				if (enabled) {
+					_virtualAxisIndex = next;
+					_physicsEngine.ApplyPlungerSensorSlot(next + 1, next, true);
+				} else if (_virtualAxisIndex >= 0) {
+					var index = _virtualAxisIndex;
+					_virtualAxisIndex = -1;
+					_physicsEngine.ApplyPlungerSensorSlot(index, index, false);
+				}
+				return true;
+			}
+		}
+
+		/// <summary>
+		/// Feeds the virtual axis: 0 at rest, 1 fully retracted. Values outside
+		/// are clamped.
+		/// </summary>
+		/// <param name="value">The plunger position, 0 at rest and 1 fully retracted.</param>
+		/// <param name="timeSeconds">When the value was read, on any clock that only goes forward.</param>
+		/// <returns>False if the virtual axis is off.</returns>
+		/// <remarks><b>Thread:</b> Any thread.</remarks>
+		public bool SubmitVirtualAxis(float value, double timeSeconds)
+		{
+			if (float.IsNaN(value) || double.IsNaN(timeSeconds) || double.IsInfinity(timeSeconds)) {
+				return false;
+			}
+			value = value < 0f ? 0f : value > 1f ? 1f : value;
+			// under the lock, so a reconfiguration can't hand the slot to another sensor in between
+			lock (_configLock) {
+				if (_virtualAxisIndex < 0) {
+					return false;
+				}
+				_physicsEngine.EnqueuePlungerSensorSample(_virtualAxisIndex, PlungerSensorChannel.Position, value, (long)(timeSeconds * 1000000.0));
+				return true;
+			}
+		}
+
+		/// <summary>
+		/// Pushes the slots (configured sensors, the Unity fallback, the virtual
+		/// axis) to the physics engine. Staged samples are dropped.
+		/// </summary>
+		private void ApplyConfiguration()
+		{
+			_unityFallbackIndex = _sensors.Count < PlungerInputState.MaxSensors ? _sensors.Count : -1;
+			var next = _unityFallbackIndex >= 0 ? _sensors.Count + 1 : _sensors.Count;
+			_virtualAxisIndex = _virtualAxisEnabled && next < PlungerInputState.MaxSensors ? next : -1;
+
+			var count = _virtualAxisIndex >= 0 ? next + 1 : next;
+			var positionMapped = new bool[count];
+			var velocityMapped = new bool[count];
+			var enabled = new bool[count];
+			var available = new bool[count];
+			for (var i = 0; i < _sensors.Count; i++) {
+				positionMapped[i] = _sensors[i].IsPositionMapped;
+				velocityMapped[i] = _sensors[i].IsVelocityMapped;
+				enabled[i] = _sensors[i].Enabled;
+				_sensorAvailable[i] = IsSensorAvailable(_sensors[i]);
+				available[i] = _sensorAvailable[i];
+			}
+			if (_unityFallbackIndex >= 0) {
+				positionMapped[_unityFallbackIndex] = true;
+				enabled[_unityFallbackIndex] = true;
+				available[_unityFallbackIndex] = true;
+			}
+			if (_virtualAxisIndex >= 0) {
+				positionMapped[_virtualAxisIndex] = true;
+				enabled[_virtualAxisIndex] = true;
+				available[_virtualAxisIndex] = true;
+			}
+			_physicsEngine.ApplyPlungerSensorConfigurations(positionMapped, velocityMapped, enabled, available);
 		}
 
 		/// <summary>
