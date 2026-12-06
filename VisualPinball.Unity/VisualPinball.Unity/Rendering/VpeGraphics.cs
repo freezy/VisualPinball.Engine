@@ -127,8 +127,48 @@ namespace VisualPinball.Unity
 	public static class VpeGraphics
 	{
 		private static IVpeGraphicsApplier _applier;
+		private static UnityEngine.Camera _targetCamera;
 
 		public static bool HasApplier => _applier != null;
+
+		/// <summary>
+		/// The camera the graphics settings apply to: the one the host set, or <c>Camera.main</c> while it set
+		/// none (or the one it set is gone). A VR host sets its XR camera here, so the appliers configure that one
+		/// instead of the desktop camera.
+		/// </summary>
+		public static UnityEngine.Camera TargetCamera {
+			get => _targetCamera ? _targetCamera : UnityEngine.Camera.main;
+			set {
+				if (_targetCamera == value) {
+					return;
+				}
+				_targetCamera = value;
+				TargetCameraChanged?.Invoke();
+			}
+		}
+
+		/// <summary>The camera the host set as <see cref="TargetCamera"/>, or null when it falls back to <c>Camera.main</c>.</summary>
+		public static UnityEngine.Camera ExplicitTargetCamera => _targetCamera ? _targetCamera : null;
+
+		/// <summary>Raised when the host sets another <see cref="TargetCamera"/>, or clears it.</summary>
+		public static event System.Action TargetCameraChanged;
+
+		/// <summary>
+		/// Whether the game renders to a headset. The VR host sets it when its session starts rendering and
+		/// clears it when it ends, then applies the settings again: the appliers leave out what doesn't work in
+		/// stereo.
+		/// </summary>
+		public static bool XrActive { get; set; }
+
+		/// <summary>Whether a camera renders to a headset: <see cref="XrActive"/>, or the camera renders in stereo.</summary>
+		public static bool IsXrCamera(UnityEngine.Camera camera) => XrActive || camera != null && camera.stereoEnabled;
+
+		[UnityEngine.RuntimeInitializeOnLoadMethod(UnityEngine.RuntimeInitializeLoadType.SubsystemRegistration)]
+		private static void ResetTargetCamera()
+		{
+			_targetCamera = null;
+			XrActive = false;
+		}
 
 		public static void Register(IVpeGraphicsApplier applier) => _applier = applier;
 

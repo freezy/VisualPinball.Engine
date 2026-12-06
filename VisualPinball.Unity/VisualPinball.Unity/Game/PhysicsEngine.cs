@@ -1621,6 +1621,28 @@ namespace VisualPinball.Unity
 
 		internal PhysicsState CreateState() => _ctx.CreateState();
 
+		private bool _clockRestartedAfterHold;
+
+		/// <summary>
+		/// Starts the physics clock over at now, once, if the host held the table's gameplay
+		/// (<see cref="GameplayStartGate"/>): the clock starts at activation, and the time held must neither be
+		/// simulated nor count as elapsed game time. Does nothing for a table that was never held.
+		/// </summary>
+		/// <remarks><b>Thread:</b> Main thread only, before the player initializes the game (so timers it schedules
+		/// count from the new start) and before the physics first steps, on this thread or the simulation thread.</remarks>
+		internal void RestartClockAfterHold()
+		{
+			if (_clockRestartedAfterHold || _ctx == null || _player == null || !_player.GameplayStartGate.WasHeld) {
+				return;
+			}
+			_clockRestartedAfterHold = true;
+			var now = NowUsec;
+			lock (_ctx.PhysicsLock) {
+				_ctx.PhysicsEnv.RestartClock(now);
+			}
+			Interlocked.Exchange(ref _ctx.PublishedPhysicsFrameTimeUsec, (long)now);
+		}
+
 		/// <summary>
 		/// Enable external timing control (for simulation thread).
 		/// When enabled, <see cref="Update"/> delegates to
@@ -1690,6 +1712,10 @@ namespace VisualPinball.Unity
 			if (_threading == null) { // Start() hasn't completed yet
 				return;
 			}
+			if (_player != null && !_player.GameplayStartGate.IsReleased) { // the host holds gameplay
+				return;
+			}
+			RestartClockAfterHold();
 			var currentTimeUsec = NowUsec;
 			if (_ctx.UseExternalTiming) {
 				var tracing = SimulationTrace.IsRecording;

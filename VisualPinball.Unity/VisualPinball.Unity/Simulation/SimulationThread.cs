@@ -205,7 +205,13 @@ namespace VisualPinball.Unity.Simulation
 		/// <remarks><b>Thread:</b> Main thread only.</remarks>
 		/// <exception cref="InvalidOperationException">The thread of an earlier run is still going, because
 		/// <see cref="Stop"/> did not see it end, or the simulation was disposed.</exception>
-		public void Start()
+		public void Start() => Start(false);
+
+		/// <summary>
+		/// Starts the simulation thread, paused if asked to, e.g. when the host paused before gameplay started.
+		/// </summary>
+		/// <remarks><b>Thread:</b> Main thread only.</remarks>
+		public void Start(bool paused)
 		{
 			if (_running) return;
 			if (_disposed || _disposePending) {
@@ -217,9 +223,9 @@ namespace VisualPinball.Unity.Simulation
 			}
 
 			_running = true;
-			_paused = false;
+			_paused = paused;
 			_fault = null;
-			NativeInputManager.GamePaused = false;
+			NativeInputManager.GamePaused = paused;
 			_gamelogicStarted = _gamelogicEngine != null;
 			_lastTickTicks = Stopwatch.GetTimestamp();
 			_simulationTimeUsec = _hasMainThreadClockSync ? Interlocked.Read(ref _latestMainThreadClockUsec) : 0;
