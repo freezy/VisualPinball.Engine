@@ -249,6 +249,68 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void FeetAheadOfTheBodyDoNotMoveTheLockbar()
+		{
+			// the body and rail as above, legs whose feet stick out 30 cm ahead of the front
+			var vertices = new List<float3>();
+			AddBox(vertices, new float3(-0.35f, 0.6f, -1.3f), new float3(0.35f, 0.9f, 0.2f));
+			AddBox(vertices, new float3(-0.36f, 0.9f, -1.32f), new float3(0.36f, 0.95f, -1.24f));
+			AddBox(vertices, new float3(-0.35f, 0f, -1.3f), new float3(-0.3f, 0.6f, -1.25f));
+			AddBox(vertices, new float3(0.3f, 0f, -1.3f), new float3(0.35f, 0.6f, -1.25f));
+			AddBox(vertices, new float3(-0.4f, 0f, -1.62f), new float3(-0.25f, 0.05f, -1.25f));
+			AddBox(vertices, new float3(0.25f, 0f, -1.62f), new float3(0.4f, 0.05f, -1.25f));
+
+			var lockbar = CabinetLockbarFit.FromVertices(vertices, new float3(0f, 0f, 1f));
+
+			Assert.That(lockbar.HasValue, Is.True);
+			Assert.That(lockbar.Value.Center.y, Is.EqualTo(0.95f).Within(1e-4f));
+			Assert.That(lockbar.Value.Center.z, Is.EqualTo(-1.28f).Within(1e-4f));
+			Assert.That(lockbar.Value.Width, Is.EqualTo(0.72f).Within(1e-4f));
+			Assert.That(lockbar.Value.HeightAboveFloor, Is.EqualTo(0.95f).Within(1e-4f));
+		}
+
+		[Test]
+		public void ALeglessBodyRisingToTheBackKeepsTheLockbarAtTheFront()
+		{
+			// no legs, the body 40 cm high at the front and 55 cm at the back
+			var vertices = new List<float3>();
+			foreach (var x in new[] { -0.35f, 0.35f }) {
+				vertices.Add(new float3(x, 0f, -1.3f));
+				vertices.Add(new float3(x, 0.4f, -1.3f));
+				vertices.Add(new float3(x, 0f, 0.2f));
+				vertices.Add(new float3(x, 0.55f, 0.2f));
+			}
+
+			var lockbar = CabinetLockbarFit.FromVertices(vertices, new float3(0f, 0f, 1f));
+
+			Assert.That(lockbar.HasValue, Is.True);
+			Assert.That(lockbar.Value.Center.z, Is.EqualTo(-1.3f).Within(1e-4f));
+			Assert.That(lockbar.Value.Center.y, Is.EqualTo(0.4f).Within(1e-4f));
+		}
+
+		[TestCase(0.35f, 0.55f)]
+		[TestCase(0.19f, 0.25f)]
+		public void APitchedLeglessBodyKeepsTheLockbarAtTheFront(float frontHeight, float rearHeight)
+		{
+			// no legs, pitched 8° down to the front
+			var pitch = quaternion.AxisAngle(new float3(1f, 0f, 0f), math.radians(-8f));
+			var vertices = new List<float3>();
+			foreach (var x in new[] { -0.35f, 0.35f }) {
+				vertices.Add(math.mul(pitch, new float3(x, 0f, -0.65f)));
+				vertices.Add(math.mul(pitch, new float3(x, frontHeight, -0.65f)));
+				vertices.Add(math.mul(pitch, new float3(x, 0f, 0.65f)));
+				vertices.Add(math.mul(pitch, new float3(x, rearHeight, 0.65f)));
+			}
+			var frontTop = math.mul(pitch, new float3(0f, frontHeight, -0.65f));
+
+			var lockbar = CabinetLockbarFit.FromVertices(vertices, new float3(0f, 0f, 1f));
+
+			Assert.That(lockbar.HasValue, Is.True);
+			Assert.That(lockbar.Value.Center.z, Is.LessThan(-0.4f), "at the front, not the back");
+			Assert.That(lockbar.Value.Center.y, Is.EqualTo(frontTop.y).Within(1e-4f));
+		}
+
+		[Test]
 		public void FitWithoutLegsUsesTheDefaultHeight()
 		{
 			var vertices = new List<float3>();

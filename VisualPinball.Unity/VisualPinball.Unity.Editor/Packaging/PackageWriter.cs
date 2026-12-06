@@ -1297,16 +1297,10 @@ namespace VisualPinball.Unity.Editor
 				Logger.Warn("The table has no playfield, so its physical size isn't written.");
 				return null;
 			}
-			var root = tableComponent.transform;
-			var cabinet = tableComponent.GetComponentInChildren<CabinetComponent>(true);
-			var authored = cabinet ? cabinet.GetLockbar(root) : null;
-
 			// the pose the package is written with (a running table's playfield already tilted), with the table's
-			// root at the origin, as the package puts it; activation then tilts the playfield there
-			var playfieldToRoot = math.mul((float4x4)root.worldToLocalMatrix, (float4x4)playfield.transform.localToWorldMatrix);
-			var activated = TableReferenceFrame.ActivatedPlayfieldToWorld(playfieldToRoot, playfield.RenderSlope);
-			var frame = TableReferenceFrame.Compute(float4x4.identity, activated,
-				playfield.Left, playfield.Right, playfield.Top, playfield.Bottom, authored);
+			// root at the origin, as the package puts it; activation then tilts the playfield there, and a cabinet
+			// under it with it
+			var frame = TableReferenceFrame.FromTable(tableComponent, simulateActivation: true, rootAtOrigin: true);
 			return TablePhysicalMetadata.From(frame);
 		}
 

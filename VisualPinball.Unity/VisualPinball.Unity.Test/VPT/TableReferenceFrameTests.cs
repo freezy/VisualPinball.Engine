@@ -69,7 +69,7 @@ namespace VisualPinball.Unity.Test
 		[Test]
 		public void RenderSlopeNeverTiltsTheFrame()
 		{
-			var activated = TableReferenceFrame.ActivatedPlayfieldToWorld(float4x4.identity, 3.6f);
+			var activated = Activated(float4x4.identity, quaternion.identity);
 
 			var frame = TableReferenceFrame.Compute(float4x4.identity, activated, Left, Right, Top, Bottom);
 
@@ -92,7 +92,7 @@ namespace VisualPinball.Unity.Test
 			var authored = new LockbarReference(new float3(0.26f, 0.02f, -1.2f), 0.7f, 0.92f, LockbarSource.Authored);
 
 			var flat = TableReferenceFrame.Compute(float4x4.identity, float4x4.identity, Left, Right, Top, Bottom, authored);
-			var activated = TableReferenceFrame.Compute(float4x4.identity, TableReferenceFrame.ActivatedPlayfieldToWorld(float4x4.identity, 3.6f),
+			var activated = TableReferenceFrame.Compute(float4x4.identity, Activated(float4x4.identity, quaternion.identity),
 				Left, Right, Top, Bottom, authored);
 
 			AssertNear(flat.Origin, activated.Origin);
@@ -118,8 +118,9 @@ namespace VisualPinball.Unity.Test
 		[Test]
 		public void EstimateIsInTableRootSpace()
 		{
-			var tableToWorld = float4x4.TRS(new float3(-1f, 0.2f, 4f), quaternion.RotateY(math.radians(-30f)), new float3(1f));
-			var playfieldToWorld = TableReferenceFrame.ActivatedPlayfieldToWorld(tableToWorld, 3.6f);
+			var turn = quaternion.RotateY(math.radians(-30f));
+			var tableToWorld = float4x4.TRS(new float3(-1f, 0.2f, 4f), turn, new float3(1f));
+			var playfieldToWorld = Activated(tableToWorld, turn);
 
 			var frame = TableReferenceFrame.Compute(tableToWorld, playfieldToWorld, Left, Right, Top, Bottom);
 
@@ -145,8 +146,9 @@ namespace VisualPinball.Unity.Test
 		[Test]
 		public void PointsRoundTripThroughTheFrame()
 		{
-			var tableToWorld = float4x4.TRS(new float3(1f, 0f, -2f), quaternion.RotateY(math.radians(135f)), new float3(1f));
-			var frame = TableReferenceFrame.Compute(tableToWorld, TableReferenceFrame.ActivatedPlayfieldToWorld(tableToWorld, 3.6f),
+			var turn = quaternion.RotateY(math.radians(135f));
+			var tableToWorld = float4x4.TRS(new float3(1f, 0f, -2f), turn, new float3(1f));
+			var frame = TableReferenceFrame.Compute(tableToWorld, Activated(tableToWorld, turn),
 				Left, Right, Top, Bottom);
 			var point = new float3(0.3f, 1.1f, 0.4f);
 
@@ -173,7 +175,7 @@ namespace VisualPinball.Unity.Test
 				playfield.RenderSlope = 3.6f;
 
 				var simulated = TableReferenceFrame.FromTable(table, simulateActivation: true);
-				var expected = TableReferenceFrame.Compute(float4x4.identity, TableReferenceFrame.ActivatedPlayfieldToWorld(float4x4.identity, 3.6f),
+				var expected = TableReferenceFrame.Compute(float4x4.identity, Activated(float4x4.identity, quaternion.identity),
 					Left, Right, Top, Bottom);
 
 				AssertNear(expected.Origin, simulated.Origin);
@@ -182,6 +184,198 @@ namespace VisualPinball.Unity.Test
 			} finally {
 				Object.DestroyImmediate(tableGo);
 			}
+		}
+
+		[Test]
+		public void ActivationIsWhatRotateAroundDoesUnderAnUnevenlyScaledParent()
+		{
+			var scene = UnevenScene(out _, out var playfield, out _);
+			try {
+				var predicted = TableReferenceFrame.ActivatedPlayfieldToWorld(playfield.transform, playfield.RenderSlope);
+				var tiltedFirst = math.mul(float4x4.RotateX(math.radians(-playfield.RenderSlope)), (float4x4)playfield.transform.localToWorldMatrix);
+
+				// what PlayfieldComponent.Awake does
+				playfield.transform.RotateAround(Vector3.zero, Vector3.right, -playfield.RenderSlope);
+
+				AssertNear((float4x4)playfield.transform.localToWorldMatrix, predicted);
+				// the parent's uneven scale applies after the turn: a turn put in front of the matrix is something else
+				Assert.That(MaxDifference(tiltedFirst, predicted), Is.GreaterThan(1e-3f));
+
+			} finally {
+				Object.DestroyImmediate(scene);
+			}
+		}
+
+		[Test]
+		public void FromTableSimulatesActivationUnderAnUnevenlyScaledParent()
+		{
+			var scene = UnevenScene(out var table, out var playfield, out var cabinet);
+			try {
+				// a cabinet under the playfield tilts with it
+				var predicted = TableReferenceFrame.FromTable(table, simulateActivation: true);
+				playfield.transform.RotateAround(Vector3.zero, Vector3.right, -playfield.RenderSlope);
+				AssertSameFrame(TableReferenceFrame.FromTable(table), predicted);
+				Assert.That(predicted.IsEstimated, Is.False);
+
+				// one beside it doesn't
+				cabinet.transform.SetParent(table.transform, true);
+				playfield.transform.RotateAround(Vector3.zero, Vector3.right, playfield.RenderSlope);
+				predicted = TableReferenceFrame.FromTable(table, simulateActivation: true);
+				playfield.transform.RotateAround(Vector3.zero, Vector3.right, -playfield.RenderSlope);
+				AssertSameFrame(TableReferenceFrame.FromTable(table), predicted);
+
+				// no authored lockbar: the estimate, from the playfield's front edge
+				cabinet.HasLockbar = false;
+				playfield.transform.RotateAround(Vector3.zero, Vector3.right, playfield.RenderSlope);
+				predicted = TableReferenceFrame.FromTable(table, simulateActivation: true);
+				playfield.transform.RotateAround(Vector3.zero, Vector3.right, -playfield.RenderSlope);
+				AssertSameFrame(TableReferenceFrame.FromTable(table), predicted);
+				Assert.That(predicted.IsEstimated, Is.True);
+
+			} finally {
+				Object.DestroyImmediate(scene);
+			}
+		}
+
+		[Test]
+		public void RootAtOriginMeasuresTheTableAsAPackageLoadsIt()
+		{
+			var scene = UnevenScene(out var table, out var playfield, out _);
+			try {
+				var written = TableReferenceFrame.FromTable(table, simulateActivation: true, rootAtOrigin: true);
+
+				// the package's root stands at the origin, unturned and unscaled, then the playfield activates
+				table.transform.SetParent(null, true);
+				table.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
+				table.transform.localScale = Vector3.one;
+				playfield.transform.RotateAround(Vector3.zero, Vector3.right, -playfield.RenderSlope);
+				var loaded = TableReferenceFrame.FromTable(table);
+
+				AssertSameFrame(loaded, written);
+
+			} finally {
+				Object.DestroyImmediate(table.gameObject);
+				Object.DestroyImmediate(scene);
+			}
+		}
+
+		[Test]
+		public void AScaledPlayfieldMeasuresWhatItShows()
+		{
+			var tableGo = new GameObject("table");
+			try {
+				var table = tableGo.AddComponent<TableComponent>();
+				var playfield = AddPlayfield(tableGo.transform);
+				playfield.transform.localScale = new Vector3(1.5f, 2f, 1f);
+
+				var frame = TableReferenceFrame.FromTable(table);
+
+				// VPX x is the playfield's x, VPX y its -z
+				Assert.That(frame.PlayfieldWidth, Is.EqualTo(Width() * 1.5f).Within(Tolerance));
+				Assert.That(frame.PlayfieldLength, Is.EqualTo(Length).Within(Tolerance));
+				Assert.That(frame.LockbarWidth, Is.EqualTo(Width() * 1.5f + 2f * TableReferenceFrame.EstimatedLockbarSideMargin).Within(Tolerance));
+
+			} finally {
+				Object.DestroyImmediate(tableGo);
+			}
+		}
+
+		[Test]
+		public void AnUnconfiguredCabinetDoesNotHideAConfiguredOne()
+		{
+			var tableGo = new GameObject("table");
+			try {
+				var table = tableGo.AddComponent<TableComponent>();
+				AddPlayfield(tableGo.transform);
+				var unconfigured = new GameObject("cabinet").AddComponent<CabinetComponent>();
+				unconfigured.transform.SetParent(tableGo.transform, false);
+				var configured = new GameObject("cabinet 2").AddComponent<CabinetComponent>();
+				configured.transform.SetParent(tableGo.transform, false);
+				configured.HasLockbar = true;
+				configured.LockbarCenter = new Vector3(0.25f, 0.1f, -1.2f);
+				configured.LockbarWidth = 0.7f;
+				configured.LockbarHeight = 0.9f;
+
+				Assert.That(TableReferenceFrame.FindAuthoredLockbar(table, out var lockbar), Is.SameAs(configured));
+				AssertNear(new float3(0.25f, 0.1f, -1.2f), lockbar.Center);
+				var frame = TableReferenceFrame.FromTable(table);
+				Assert.That(frame.IsEstimated, Is.False);
+				AssertNear(new float3(0.25f, 0.1f - 0.9f, -1.2f), frame.Origin);
+
+			} finally {
+				Object.DestroyImmediate(tableGo);
+			}
+		}
+
+		/// <summary>
+		/// A scene scaled unevenly above a turned table, a turned and unevenly scaled node between the table and its
+		/// playfield, and a cabinet with a lockbar under the playfield.
+		/// </summary>
+		private static GameObject UnevenScene(out TableComponent table, out PlayfieldComponent playfield, out CabinetComponent cabinet)
+		{
+			var scene = new GameObject("scene");
+			scene.transform.localScale = new Vector3(1f, 2f, 1.5f);
+			table = new GameObject("table").AddComponent<TableComponent>();
+			table.transform.SetParent(scene.transform, false);
+			table.transform.localPosition = new Vector3(0.3f, 0.1f, -0.2f);
+			table.transform.localRotation = Quaternion.Euler(0f, 20f, 0f);
+			var holder = new GameObject("holder");
+			holder.transform.SetParent(table.transform, false);
+			holder.transform.localPosition = new Vector3(0f, 0.05f, 0.1f);
+			holder.transform.localRotation = Quaternion.Euler(5f, -10f, 0f);
+			holder.transform.localScale = new Vector3(1.2f, 0.8f, 1f);
+			playfield = AddPlayfield(holder.transform);
+			playfield.transform.localPosition = new Vector3(0.05f, 0.4f, 0.1f);
+			playfield.transform.localRotation = Quaternion.Euler(0f, 3f, 2f);
+			playfield.RenderSlope = 6f;
+			cabinet = new GameObject("cabinet").AddComponent<CabinetComponent>();
+			cabinet.transform.SetParent(playfield.transform, false);
+			cabinet.transform.localPosition = new Vector3(0.1f, 0.2f, -0.6f);
+			cabinet.HasLockbar = true;
+			cabinet.LockbarCenter = new Vector3(0f, 0.3f, -1f);
+			cabinet.LockbarWidth = 0.7f;
+			cabinet.LockbarHeight = 0.9f;
+			return scene;
+		}
+
+		private static PlayfieldComponent AddPlayfield(Transform parent)
+		{
+			var playfield = new GameObject("playfield").AddComponent<PlayfieldComponent>();
+			playfield.transform.SetParent(parent, false);
+			playfield.Left = Left;
+			playfield.Right = Right;
+			playfield.Top = Top;
+			playfield.Bottom = Bottom;
+			playfield.RenderSlope = 3.6f;
+			return playfield;
+		}
+
+		/// <summary>A playfield right at a rigid parent, activated with the default slope.</summary>
+		private static float4x4 Activated(float4x4 parentToWorld, quaternion parentRotation)
+			=> TableReferenceFrame.ActivatedPlayfieldToWorld(parentToWorld, parentRotation, float3.zero, quaternion.identity, new float3(1f), 3.6f);
+
+		private static void AssertSameFrame(TableReferenceFrame expected, TableReferenceFrame actual)
+		{
+			AssertNear(expected.Origin, actual.Origin);
+			AssertNear(expected.LockbarCenter, actual.LockbarCenter);
+			AssertNear(expected.Lockbar.Center, actual.Lockbar.Center);
+			Assert.That(Quaternion.Angle(expected.Rotation, actual.Rotation), Is.LessThan(0.01f), "rotation");
+			Assert.That(actual.PlayfieldWidth, Is.EqualTo(expected.PlayfieldWidth).Within(Tolerance), "playfield width");
+			Assert.That(actual.PlayfieldLength, Is.EqualTo(expected.PlayfieldLength).Within(Tolerance), "playfield length");
+			Assert.That(actual.LockbarWidth, Is.EqualTo(expected.LockbarWidth).Within(Tolerance), "lockbar width");
+			Assert.That(actual.LockbarHeight, Is.EqualTo(expected.LockbarHeight).Within(Tolerance), "lockbar height");
+			Assert.That(actual.Lockbar.Source, Is.EqualTo(expected.Lockbar.Source));
+		}
+
+		private static float MaxDifference(float4x4 a, float4x4 b)
+		{
+			var d = a - b;
+			return math.cmax(math.max(math.max(math.abs(d.c0), math.abs(d.c1)), math.max(math.abs(d.c2), math.abs(d.c3))));
+		}
+
+		private static void AssertNear(float4x4 expected, float4x4 actual)
+		{
+			Assert.That(MaxDifference(expected, actual), Is.LessThan(Tolerance), $"expected {expected}, got {actual}");
 		}
 
 		private static void AssertNear(float3 expected, float3 actual)

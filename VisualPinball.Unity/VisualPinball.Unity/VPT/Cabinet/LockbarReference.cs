@@ -34,9 +34,9 @@ namespace VisualPinball.Unity
 	/// <see cref="TableReferenceFrame"/>.
 	/// </summary>
 	/// <remarks>
-	/// Positions are in the space of the table's root (<see cref="TableComponent"/>), in metres. The root never
-	/// moves, and the cabinet isn't under the playfield, so this doesn't change when the playfield tilts on
-	/// activation.
+	/// Positions are in the space of the table's root (<see cref="TableComponent"/>), in metres, as they are once
+	/// the table is activated: the root never moves, but a cabinet under the playfield tilts with it (see
+	/// <see cref="TableReferenceFrame.FromTable"/>).
 	/// </remarks>
 	[Serializable]
 	public struct LockbarReference : IEquatable<LockbarReference>

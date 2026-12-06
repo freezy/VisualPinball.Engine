@@ -21,7 +21,9 @@ namespace VisualPinball.Unity
 {
 	/// <summary>
 	/// Estimates where a cabinet's lockbar is from its mesh: the highest part of the cabinet near its front, as
-	/// wide as that part is, with the floor at the lowest point of the cabinet.
+	/// wide as that part is, with the floor at the lowest point of the cabinet. The front is the body's: when all
+	/// that's at the very front is feet (no higher than <see cref="MaxFootHeight"/> and the cabinet's lowest quarter),
+	/// the front is where the cabinet rises above them.
 	/// </summary>
 	public static class CabinetLockbarFit
 	{
@@ -30,6 +32,9 @@ namespace VisualPinball.Unity
 
 		/// <summary>How far below the lockbar's top the bar itself reaches, in metres, for measuring its width.</summary>
 		public const float BarThickness = 0.04f;
+
+		/// <summary>How high feet or levelers sticking out ahead of the body reach, at most, in metres.</summary>
+		public const float MaxFootHeight = 0.2f;
 
 		/// <summary>Below this, the cabinet has no legs modelled, and the floor is estimated instead.</summary>
 		public const float MinHeightAboveFloor = 0.5f;
@@ -49,18 +54,28 @@ namespace VisualPinball.Unity
 			forward = math.lengthsq(forward) > 1e-8f ? math.normalize(forward) : new float3(0f, 0f, 1f);
 			var right = math.cross(new float3(0f, 1f, 0f), forward);
 
-			var front = float.MaxValue;
 			var floor = float.MaxValue;
+			var ceiling = float.MinValue;
+			foreach (var v in vertices) {
+				floor = math.min(floor, v.y);
+				ceiling = math.max(ceiling, v.y);
+			}
+			var front = float.MaxValue;
 			foreach (var v in vertices) {
 				front = math.min(front, math.dot(v, forward));
-				floor = math.min(floor, v.y);
 			}
+			var top = TopNear(vertices, forward, front);
 
-			var top = float.MinValue;
-			foreach (var v in vertices) {
-				if (math.dot(v, forward) <= front + FrontDepth) {
-					top = math.max(top, v.y);
+			// feet or levelers sticking out ahead of the body: the body's front is where the cabinet rises above them
+			if (top < floor + math.min(MaxFootHeight, (ceiling - floor) * 0.25f)) {
+				var feet = top;
+				front = float.MaxValue;
+				foreach (var v in vertices) {
+					if (v.y > feet) {
+						front = math.min(front, math.dot(v, forward));
+					}
 				}
+				top = TopNear(vertices, forward, front);
 			}
 
 			float minRight = float.MaxValue, maxRight = float.MinValue, minAlong = float.MaxValue, maxAlong = float.MinValue;
@@ -85,6 +100,18 @@ namespace VisualPinball.Unity
 			center.y = top;
 			var lockbar = new LockbarReference(center, width, height, LockbarSource.Authored);
 			return lockbar.IsValid ? lockbar : null;
+		}
+
+		// the highest point within FrontDepth of the front
+		private static float TopNear(IReadOnlyList<float3> vertices, float3 forward, float front)
+		{
+			var top = float.MinValue;
+			foreach (var v in vertices) {
+				if (math.dot(v, forward) <= front + FrontDepth) {
+					top = math.max(top, v.y);
+				}
+			}
+			return top;
 		}
 	}
 }

@@ -28,7 +28,7 @@ namespace VisualPinball.Unity
 	/// <remarks>
 	/// The world is metric (see <see cref="Physics.ScaleInv"/>). Compute F after the table is activated, because
 	/// <see cref="PlayfieldComponent"/> rotates the playfield around the world origin in <c>Awake</c>, or pass a
-	/// playfield matrix that went through <see cref="ActivatedPlayfieldToWorld"/>. A table without an authored
+	/// playfield matrix from <see cref="ActivatedPlayfieldToWorld(Transform, float, Transform)"/>. A table without an authored
 	/// <see cref="LockbarReference"/> gets an estimated one (<see cref="EstimateLockbar"/>).
 	/// </remarks>
 	public readonly struct TableReferenceFrame
@@ -117,7 +117,7 @@ namespace VisualPinball.Unity
 		/// Builds the frame.
 		/// </summary>
 		/// <param name="tableToWorld">The table root's local-to-world matrix.</param>
-		/// <param name="playfieldToWorld">The playfield's local-to-world matrix, after activation (see <see cref="ActivatedPlayfieldToWorld"/>).</param>
+		/// <param name="playfieldToWorld">The playfield's local-to-world matrix, after activation (see <see cref="ActivatedPlayfieldToWorld(Transform, float, Transform)"/>).</param>
 		/// <param name="left">The playfield's left edge, in VPX units (<see cref="PlayfieldComponent.Left"/>).</param>
 		/// <param name="right">The playfield's right edge, in VPX units.</param>
 		/// <param name="top">The playfield's back edge, in VPX units.</param>
@@ -130,12 +130,12 @@ namespace VisualPinball.Unity
 			var lockbar = authored is { IsValid: true } a
 				? new LockbarReference(a.Center, a.Width, a.HeightAboveFloor, LockbarSource.Authored)
 				: EstimateLockbar(tableToWorld, playfieldToWorld, left, right, top, bottom);
+			var size = PlayfieldSize(tableToWorld, playfieldToWorld, left, right, top, bottom);
 
 			var lockbarCenter = math.transform(tableToWorld, lockbar.Center);
 			var origin = lockbarCenter - new float3(0f, lockbar.HeightAboveFloor, 0f);
 			var rotation = quaternion.LookRotation(heading, new float3(0f, 1f, 0f));
-			return new TableReferenceFrame(origin, rotation, lockbarCenter, lockbar,
-				PlayfieldSize(right, left), PlayfieldSize(bottom, top));
+			return new TableReferenceFrame(origin, rotation, lockbarCenter, lockbar, size.x, size.y);
 		}
 
 		/// <summary>
@@ -170,18 +170,58 @@ namespace VisualPinball.Unity
 			var frontEdge = math.transform(vpxToWorld, new float3((left + right) * 0.5f, bottom, 0f));
 			var lockbarWorld = frontEdge - heading * EstimatedLockbarFrontMargin + new float3(0f, EstimatedLockbarRise, 0f);
 			var lockbarTable = math.transform(math.inverse(tableToWorld), lockbarWorld);
-			var width = PlayfieldSize(right, left) + 2f * EstimatedLockbarSideMargin;
+			var width = PlayfieldSize(tableToWorld, playfieldToWorld, left, right, top, bottom).x + 2f * EstimatedLockbarSideMargin;
 			return new LockbarReference(lockbarTable, width, DefaultLockbarHeight, LockbarSource.Estimated);
 		}
 
 		/// <summary>
-		/// The playfield's local-to-world matrix as it will be once the table is activated:
-		/// <see cref="PlayfieldComponent"/> rotates it around the world origin by its render slope in <c>Awake</c>.
+		/// The playfield's local-to-world matrix as it will be once the table is activated. <see cref="PlayfieldComponent"/>'s
+		/// <c>Awake</c> turns it with <c>transform.RotateAround(Vector3.zero, Vector3.right, -RenderSlope)</c>: its world
+		/// position and rotation turn around the world origin, and its parents' scale, uniform or not, still applies after
+		/// the turn. So under an unevenly scaled parent this isn't the current matrix with a rotation put in front.
 		/// </summary>
-		public static float4x4 ActivatedPlayfieldToWorld(float4x4 playfieldToWorld, float renderSlope)
+		/// <param name="parentToWorld">The playfield's parent's local-to-world matrix, identity if it has no parent.</param>
+		/// <param name="parentRotation">The parent's world rotation as <see cref="Transform.rotation"/> gives it (the product of the local rotations, without scale), identity if it has no parent.</param>
+		/// <param name="localPosition">The playfield's local position.</param>
+		/// <param name="localRotation">The playfield's local rotation.</param>
+		/// <param name="localScale">The playfield's local scale.</param>
+		/// <param name="renderSlope">The playfield's render slope, in degrees (<see cref="PlayfieldComponent.RenderSlope"/>).</param>
+		public static float4x4 ActivatedPlayfieldToWorld(float4x4 parentToWorld, quaternion parentRotation,
+			float3 localPosition, quaternion localRotation, float3 localScale, float renderSlope)
 		{
-			var tilt = float4x4.RotateX(math.radians(-renderSlope));
-			return math.mul(tilt, playfieldToWorld);
+			var tilt = quaternion.AxisAngle(new float3(1f, 0f, 0f), math.radians(-renderSlope));
+			var position = math.mul(tilt, math.transform(parentToWorld, localPosition));
+			var rotation = math.mul(tilt, math.mul(parentRotation, localRotation));
+			// what the position and rotation setters make of it: back into the parent's space, where its scale applies
+			var activatedPosition = math.transform(math.inverse(parentToWorld), position);
+			var activatedRotation = math.normalize(math.mul(math.inverse(parentRotation), rotation));
+			return math.mul(parentToWorld, float4x4.TRS(activatedPosition, activatedRotation, localScale));
+		}
+
+		/// <summary>
+		/// The playfield's local-to-world matrix as it will be once the table is activated, see
+		/// <see cref="ActivatedPlayfieldToWorld(float4x4, quaternion, float3, quaternion, float3, float)"/>.
+		/// </summary>
+		/// <param name="playfield">The playfield's transform, not activated yet.</param>
+		/// <param name="renderSlope">The playfield's render slope, in degrees.</param>
+		/// <param name="root">
+		/// If set, the result is in this transform's space instead of the world's, as if it stood at the world's origin
+		/// unturned and unscaled when the table is activated (how a package loads its table root). Null for the world.
+		/// </param>
+		public static float4x4 ActivatedPlayfieldToWorld(Transform playfield, float renderSlope, Transform root = null)
+		{
+			if (!playfield) {
+				throw new ArgumentNullException(nameof(playfield));
+			}
+			var parent = playfield.parent;
+			var parentToWorld = parent ? (float4x4)parent.localToWorldMatrix : float4x4.identity;
+			var parentRotation = parent ? (quaternion)parent.rotation : quaternion.identity;
+			if (root) {
+				parentToWorld = math.mul((float4x4)root.worldToLocalMatrix, parentToWorld);
+				parentRotation = math.mul(math.inverse((quaternion)root.rotation), parentRotation);
+			}
+			return ActivatedPlayfieldToWorld(parentToWorld, parentRotation,
+				playfield.localPosition, playfield.localRotation, playfield.localScale, renderSlope);
 		}
 
 		/// <summary>The heading of a horizontal direction around the vertical, in degrees, 0 along world +Z, clockwise seen from above.</summary>
@@ -199,7 +239,19 @@ namespace VisualPinball.Unity
 			return true;
 		}
 
-		private static float PlayfieldSize(float max, float min) => math.abs(max - min) * Physics.ScaleInv;
+		/// <summary>
+		/// The playfield's width (x) and length (y) in the table root's space, in metres: its edges as the playfield's
+		/// transform and those between it and the root place them, so a scaled playfield measures what it shows.
+		/// </summary>
+		private static float2 PlayfieldSize(float4x4 tableToWorld, float4x4 playfieldToWorld, float left, float right, float top, float bottom)
+		{
+			var vpxToTable = math.mul(math.mul(math.inverse(tableToWorld), playfieldToWorld), Physics.VpxToWorld);
+			var centerX = (left + right) * 0.5f;
+			var centerY = (top + bottom) * 0.5f;
+			var width = math.distance(math.transform(vpxToTable, new float3(left, centerY, 0f)), math.transform(vpxToTable, new float3(right, centerY, 0f)));
+			var length = math.distance(math.transform(vpxToTable, new float3(centerX, top, 0f)), math.transform(vpxToTable, new float3(centerX, bottom, 0f)));
+			return new float2(width, length);
+		}
 
 		#endregion
 
@@ -209,13 +261,21 @@ namespace VisualPinball.Unity
 		/// Builds the frame of a table in the scene.
 		/// </summary>
 		/// <param name="table">The table.</param>
-		/// <param name="authored">The table's lockbar reference, or null to take its cabinet's (<see cref="CabinetComponent"/>), or estimate it if it has none.</param>
+		/// <param name="authored">
+		/// The table's lockbar reference, in table-root space as it is once the table is activated, or null to take
+		/// its cabinet's (<see cref="FindAuthoredLockbar"/>), or estimate it if it has none.
+		/// </param>
 		/// <param name="simulateActivation">
-		/// Whether the table isn't activated yet, so the playfield's render slope has to be applied here. Leave it
-		/// off for a running table, whose playfield is already tilted.
+		/// Whether the table isn't activated yet, so the playfield's render slope has to be applied here, to the playfield
+		/// and to a cabinet under it. Leave it off for a running table, whose playfield is already tilted.
+		/// </param>
+		/// <param name="rootAtOrigin">
+		/// Whether to measure the table as if its root stood at the world's origin, unturned and unscaled, as a package
+		/// loads it, instead of where it is.
 		/// </param>
 		/// <exception cref="ArgumentException">The table has no playfield.</exception>
-		public static TableReferenceFrame FromTable(TableComponent table, LockbarReference? authored = null, bool simulateActivation = false)
+		public static TableReferenceFrame FromTable(TableComponent table, LockbarReference? authored = null, bool simulateActivation = false,
+			bool rootAtOrigin = false)
 		{
 			if (!table) {
 				throw new ArgumentNullException(nameof(table));
@@ -224,18 +284,46 @@ namespace VisualPinball.Unity
 			if (!playfield) {
 				throw new ArgumentException($"Table {table.name} has no playfield.", nameof(table));
 			}
+			var root = table.transform;
+			var tableToWorld = rootAtOrigin ? float4x4.identity : (float4x4)root.localToWorldMatrix;
+			float4x4 playfieldToWorld = simulateActivation
+				? ActivatedPlayfieldToWorld(playfield.transform, playfield.RenderSlope, rootAtOrigin ? root : null)
+				: rootAtOrigin
+					? math.mul((float4x4)root.worldToLocalMatrix, (float4x4)playfield.transform.localToWorldMatrix)
+					: (float4x4)playfield.transform.localToWorldMatrix;
+
 			if (authored == null) {
-				var cabinet = table.GetComponentInChildren<CabinetComponent>(true);
-				if (cabinet) {
-					authored = cabinet.GetLockbar(table.transform);
+				var cabinet = FindAuthoredLockbar(table, out var lockbar);
+				if (cabinet && simulateActivation && cabinet.transform.IsChildOf(playfield.transform)) {
+					// a cabinet under the playfield tilts with it: where the lockbar is on the playfield, carried along
+					var onPlayfield = playfield.transform.InverseTransformPoint(root.TransformPoint(lockbar.Center));
+					var activated = math.transform(playfieldToWorld, onPlayfield);
+					lockbar.Center = math.transform(math.inverse(tableToWorld), activated);
+				}
+				authored = cabinet ? lockbar : null;
+			}
+			return Compute(tableToWorld, playfieldToWorld, playfield.Left, playfield.Right, playfield.Top, playfield.Bottom, authored);
+		}
+
+		/// <summary>
+		/// The table's authored lockbar: the first of its cabinets that has a valid one, so an unconfigured cabinet
+		/// doesn't hide a configured one after it.
+		/// </summary>
+		/// <param name="table">The table.</param>
+		/// <param name="lockbar">The lockbar in table-root space, where it is now.</param>
+		/// <returns>The cabinet it's on, or null if none of them has one.</returns>
+		public static CabinetComponent FindAuthoredLockbar(TableComponent table, out LockbarReference lockbar)
+		{
+			if (table) {
+				foreach (var cabinet in table.GetComponentsInChildren<CabinetComponent>(true)) {
+					if (cabinet.GetLockbar(table.transform) is { } authored) {
+						lockbar = authored;
+						return cabinet;
+					}
 				}
 			}
-			float4x4 playfieldToWorld = playfield.transform.localToWorldMatrix;
-			if (simulateActivation) {
-				playfieldToWorld = ActivatedPlayfieldToWorld(playfieldToWorld, playfield.RenderSlope);
-			}
-			return Compute(table.transform.localToWorldMatrix, playfieldToWorld,
-				playfield.Left, playfield.Right, playfield.Top, playfield.Bottom, authored);
+			lockbar = default;
+			return null;
 		}
 
 		#endregion
