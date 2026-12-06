@@ -276,9 +276,9 @@ namespace VisualPinball.Unity
 		}
 
 		// Only a display the display player will find counts: on a branch that's active up to the table (the table
-		// itself may not be active yet). It connects disabled components too. The cabinet screen binder hides the
-		// hide roots of screens other than the DMD's when no plugin shows on them, before the table activates, so
-		// a display under one of those doesn't count either.
+		// itself may not be active yet). It connects disabled components too. A display under the hide root of a
+		// screen other than the DMD's still counts, since whether the binder hides it depends on the plugins: a
+		// second display with the same id would take its frames instead.
 		private static bool HasDisplay(TableComponent table, string id)
 		{
 			var screens = table.GetComponentsInChildren<CabinetScreenComponent>(true);
@@ -286,16 +286,14 @@ namespace VisualPinball.Unity
 				if (display.Id != id || !IsActiveUpTo(display.transform, table.transform)) {
 					continue;
 				}
-				var hidden = false;
 				foreach (var screen in screens) {
 					if (screen.Role != CabinetScreenRole.Dmd && screen.HideRoot != null && display.transform.IsChildOf(screen.HideRoot.transform)) {
-						hidden = true;
+						Logger.Warn("The {Id} display of table {Table} is under the hide root of {Screen}, which hides it when no plugin shows there.",
+							id, table.name, screen.name);
 						break;
 					}
 				}
-				if (!hidden) {
-					return true;
-				}
+				return true;
 			}
 			return false;
 		}
@@ -345,43 +343,74 @@ namespace VisualPinball.Unity
 					screens.Add(target);
 				}
 			}
-			var filters = new List<MeshFilter>();
+			// readable meshes as their triangles in the frame's space, the others as their bounds
+			var meshes = new List<(Vector3[] Points, int[] Triangles)>();
+			var boxes = new List<(Vector3 Min, Vector3 Max)>();
 			var back = float.MinValue;
+			var vertices = new List<Vector3>();
 			foreach (var cabinet in table.GetComponentsInChildren<CabinetComponent>(true)) {
 				foreach (var filter in cabinet.GetComponentsInChildren<MeshFilter>(true)) {
-					if (filter.sharedMesh == null || filter.GetComponentInParent<DisplayComponent>(true) != null
+					var mesh = filter.sharedMesh;
+					if (mesh == null || filter.GetComponentInParent<DisplayComponent>(true) != null
 						|| filter.TryGetComponent<Renderer>(out var renderer) && screens.Contains(renderer)
 						|| !IsActiveUpTo(filter.transform, table.transform)) {
 						continue;
 					}
-					filters.Add(filter);
-					FrameBounds(filter, frame, out _, out var max);
-					back = Mathf.Max(back, max.z);
+					if (mesh.isReadable) {
+						var toWorld = filter.transform.localToWorldMatrix;
+						mesh.GetVertices(vertices);
+						var points = new Vector3[vertices.Count];
+						for (var i = 0; i < points.Length; i++) {
+							points[i] = (Vector3)frame.FromWorld(toWorld.MultiplyPoint3x4(vertices[i]));
+							back = Mathf.Max(back, points[i].z);
+						}
+						meshes.Add((points, mesh.triangles));
+					} else {
+						FrameBounds(filter, frame, out var min, out var max);
+						boxes.Add((min, max));
+						back = Mathf.Max(back, max.z);
+					}
 				}
 			}
-			if (filters.Count == 0) {
+			if (back == float.MinValue) {
 				return;
 			}
+			// the highest point under the backbox's footprint: the vertices in it, and where the edges cross
+			// its front, which a deck sloping down towards the back is highest at
+			// and its sides, so trim beside the backbox doesn't lift it
 			var rear = back - size.BackboxDepth;
+			var half = size.BackboxWidth * 0.5f;
+			bool Under(Vector3 p) => p.z >= rear - 1e-5f && p.x >= -half - 1e-5f && p.x <= half + 1e-5f;
 			var top = float.MinValue;
-			var vertices = new List<Vector3>();
-			foreach (var filter in filters) {
-				var mesh = filter.sharedMesh;
-				if (mesh.isReadable) {
-					var toWorld = filter.transform.localToWorldMatrix;
-					mesh.GetVertices(vertices);
-					foreach (var vertex in vertices) {
-						var p = (Vector3)frame.FromWorld(toWorld.MultiplyPoint3x4(vertex));
-						if (p.z >= rear && p.y > top) {
+			var polygon = new List<Vector3>(8);
+			var clipped = new List<Vector3>(8);
+			foreach (var (points, triangles) in meshes) {
+				foreach (var p in points) {
+					if (Under(p) && p.y > top) {
+						top = p.y;
+					}
+				}
+				// each triangle clipped to the footprint (behind its front, between its sides): its highest
+				// point there is a corner of what's left
+				for (var i = 0; i + 2 < triangles.Length; i += 3) {
+					polygon.Clear();
+					polygon.Add(points[triangles[i]]);
+					polygon.Add(points[triangles[i + 1]]);
+					polygon.Add(points[triangles[i + 2]]);
+					ClipPolygon(polygon, clipped, p => p.z - rear);
+					ClipPolygon(polygon, clipped, p => p.x + half);
+					ClipPolygon(polygon, clipped, p => half - p.x);
+					foreach (var p in polygon) {
+						if (p.y > top) {
 							top = p.y;
 						}
 					}
-				} else {
-					// coarser: the whole mesh where it reaches into the rear
-					FrameBounds(filter, frame, out _, out var max);
-					if (max.z >= rear) {
-						top = Mathf.Max(top, max.y);
-					}
+				}
+			}
+			// coarser: the whole mesh where it reaches into the footprint
+			foreach (var (min, max) in boxes) {
+				if (max.z >= rear && max.x >= -half && min.x <= half && max.y > top) {
+					top = max.y;
 				}
 			}
 			if (top == float.MinValue) {
@@ -390,6 +419,26 @@ namespace VisualPinball.Unity
 			// the part's origin is LockbarDepth / 2 behind the frame's
 			var length = back + GenericCabinetSize.LockbarDepth * 0.5f;
 			backbox.transform.position += (Quaternion)frame.Rotation * new Vector3(0f, top - size.BackboxBottom, length - size.Length);
+		}
+
+		// Keeps the part of a convex polygon where the distance is not negative (Sutherland-Hodgman).
+		private static void ClipPolygon(List<Vector3> polygon, List<Vector3> buffer, Func<Vector3, float> distance)
+		{
+			buffer.Clear();
+			for (var i = 0; i < polygon.Count; i++) {
+				var a = polygon[i];
+				var b = polygon[(i + 1) % polygon.Count];
+				var da = distance(a);
+				var db = distance(b);
+				if (da >= 0f) {
+					buffer.Add(a);
+				}
+				if (da >= 0f != db >= 0f) {
+					buffer.Add(Vector3.Lerp(a, b, da / (da - db)));
+				}
+			}
+			polygon.Clear();
+			polygon.AddRange(buffer);
 		}
 
 		// A mesh's bounds in the frame's space.

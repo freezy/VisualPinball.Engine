@@ -225,6 +225,75 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void BackboxSitsOnADeckSlopingInBothDirections()
+		{
+			var cabinet = new GameObject("cabinet");
+			cabinet.transform.SetParent(_tableGo.transform, false);
+			cabinet.AddComponent<CabinetComponent>();
+			var frame = TableReferenceFrame.FromTable(_table, simulateActivation: true);
+
+			// one wide quad, falling towards the back and to the right: highest under the backbox at its front left corner
+			static float Height(float x, float z) => 1.2f - 0.1f * z / 1.6f - 0.1f * x;
+			var deck = new GameObject("deck");
+			deck.transform.SetParent(cabinet.transform, false);
+			deck.transform.SetPositionAndRotation((Vector3)frame.ToWorld(float3.zero), frame.Rotation);
+			var mesh = new Mesh { name = "deck" };
+			mesh.SetVertices(new[] {
+				new Vector3(-0.6f, Height(-0.6f, 0f), 0f), new Vector3(0.6f, Height(0.6f, 0f), 0f),
+				new Vector3(-0.6f, Height(-0.6f, 1.6f), 1.6f), new Vector3(0.6f, Height(0.6f, 1.6f), 1.6f),
+			});
+			mesh.SetTriangles(new[] { 0, 2, 1, 1, 2, 3 }, 0);
+			deck.AddComponent<MeshFilter>().sharedMesh = mesh;
+			deck.AddComponent<MeshRenderer>();
+
+			var parts = GenericCabinet.Prepare(_table);
+
+			var bounds = parts.Backbox.GetComponent<MeshFilter>().sharedMesh.bounds;
+			var bottom = frame.FromWorld(parts.Backbox.transform.TransformPoint(new Vector3(0f, bounds.min.y, bounds.max.z)));
+			Assert.That(bottom.y, Is.EqualTo(Height(-parts.Size.BackboxWidth * 0.5f, 1.6f - parts.Size.BackboxDepth)).Within(1e-3f));
+			Object.DestroyImmediate(mesh);
+		}
+
+		[Test]
+		public void BackboxSitsOnADeckSlopingDownToTheBack()
+		{
+			var cabinet = new GameObject("cabinet");
+			cabinet.transform.SetParent(_tableGo.transform, false);
+			cabinet.AddComponent<CabinetComponent>();
+			var frame = TableReferenceFrame.FromTable(_table, simulateActivation: true);
+
+			// a deck from 1.2 m at z = 0 down to 1.0 m at z = 1.6 m: under the backbox's front (1.6 - depth), it's highest
+			var deck = new GameObject("deck");
+			deck.transform.SetParent(cabinet.transform, false);
+			deck.transform.SetPositionAndRotation((Vector3)frame.ToWorld(float3.zero), frame.Rotation);
+			var mesh = new Mesh { name = "deck" };
+			mesh.SetVertices(new[] { new Vector3(-0.35f, 1.2f, 0f), new Vector3(0.35f, 1.2f, 0f), new Vector3(-0.35f, 1f, 1.6f), new Vector3(0.35f, 1f, 1.6f) });
+			mesh.SetTriangles(new[] { 0, 2, 1, 1, 2, 3 }, 0);
+			deck.AddComponent<MeshFilter>().sharedMesh = mesh;
+			deck.AddComponent<MeshRenderer>();
+			// and trim beside the backbox, higher than the deck, sloping across its front
+			var trim = new GameObject("trim");
+			trim.transform.SetParent(cabinet.transform, false);
+			trim.transform.SetPositionAndRotation((Vector3)frame.ToWorld(float3.zero), frame.Rotation);
+			var trimMesh = new Mesh { name = "trim" };
+			trimMesh.SetVertices(new[] { new Vector3(0.5f, 1.5f, 1.0f), new Vector3(0.6f, 1.5f, 1.0f), new Vector3(0.55f, 1.3f, 1.6f) });
+			trimMesh.SetTriangles(new[] { 0, 2, 1 }, 0);
+			trim.AddComponent<MeshFilter>().sharedMesh = trimMesh;
+			trim.AddComponent<MeshRenderer>();
+
+			var parts = GenericCabinet.Prepare(_table);
+
+			var bounds = parts.Backbox.GetComponent<MeshFilter>().sharedMesh.bounds;
+			var bottom = frame.FromWorld(parts.Backbox.transform.TransformPoint(new Vector3(0f, bounds.min.y, bounds.max.z)));
+			var front = 1.6f - parts.Size.BackboxDepth;
+			Assert.That(bottom.y, Is.EqualTo(1.2f - 0.2f * front / 1.6f).Within(1e-3f), "on the deck where it's highest under the backbox");
+			Assert.That(bottom.z, Is.EqualTo(1.6f).Within(1e-3f));
+			Assert.That(parts.Size.BackboxWidth * 0.5f, Is.LessThan(0.5f), "the trim is beside the backbox");
+			Object.DestroyImmediate(mesh);
+			Object.DestroyImmediate(trimMesh);
+		}
+
+		[Test]
 		public void TableWithCabinetAndBackboxGetsNothing()
 		{
 			var cabinet = new GameObject("cabinet");
@@ -269,7 +338,7 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
-		public void DmdUnderTheBackglassHideRootDoesNotCount()
+		public void DmdUnderTheBackglassHideRootStillCounts()
 		{
 			var backglass = new GameObject("backglass");
 			backglass.transform.SetParent(_tableGo.transform, false);
@@ -282,7 +351,7 @@ namespace VisualPinball.Unity.Test
 
 			var parts = GenericCabinet.Prepare(_table);
 
-			Assert.That(parts.EngineDmd, Is.Not.Null, "the binder hides the backglass when no plugin shows on it");
+			Assert.That(parts.EngineDmd, Is.Null, "a plugin may keep the backglass shown, and two displays with one id compete");
 		}
 
 		[Test]
