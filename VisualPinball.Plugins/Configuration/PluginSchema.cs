@@ -1274,6 +1274,11 @@ namespace VisualPinball.Plugins
 		public bool Configured { get; set; }
 		/// <summary>Whether the game has it, for one the configuration uses that the game doesn't list; true when not known.</summary>
 		public bool Present { get; set; } = true;
+		/// <summary>
+		/// Whether the game lists it, named or not; false for one only the configuration uses. Where the game lists others of the
+		/// same kind, such as its coils, the Player takes one of that kind it doesn't list as missing from the game.
+		/// </summary>
+		public bool Listed { get; set; } = true;
 	}
 
 	/// <summary>A board of a <see cref="PluginOutputMap"/> and its outputs.</summary>
