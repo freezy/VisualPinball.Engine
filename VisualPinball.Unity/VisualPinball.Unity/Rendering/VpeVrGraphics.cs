@@ -85,7 +85,7 @@ namespace VisualPinball.Unity
 	public static class VpeVrGraphics
 	{
 		public const float MinResolutionScale = 0.7f;
-		public const float MaxResolutionScale = 1.5f;
+		public const float MaxResolutionScale = 2f;
 
 		/// <summary>
 		/// The exposure the tables' look is calibrated for (a physical camera at EV100 7.155 with a perfect lens). A
