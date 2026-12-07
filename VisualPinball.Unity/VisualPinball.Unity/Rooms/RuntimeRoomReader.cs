@@ -32,6 +32,8 @@ namespace VisualPinball.Unity
 	/// <summary>A room as <see cref="RuntimeRoomReader"/> loaded it, its root inactive. Owns what it holds.</summary>
 	public sealed class VpeLoadedRoom
 	{
+		private static readonly Logger Logger = LogManager.GetCurrentClassLogger();
+
 		public VpeRoomDescriptor Descriptor;
 		public GameObject Root;
 		/// <summary>The root's heading as instantiated: the one the sky and the probes were captured in.</summary>
@@ -66,7 +68,8 @@ namespace VisualPinball.Unity
 				try {
 					owned?.Dispose();
 				} catch (Exception e) {
-					Debug.LogException(e);
+					// one that can't be disposed keeps the rest from going no longer
+					Logger.Error(e, "An import of the room can't be disposed.");
 				}
 			}
 			OwnedImports.Clear();
