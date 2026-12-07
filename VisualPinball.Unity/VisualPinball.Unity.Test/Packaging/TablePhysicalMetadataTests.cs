@@ -87,6 +87,19 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void ReaderClosesAFileThatIsNoZip()
+		{
+			var package = Path.Combine(_root, "not-a-zip.vpe");
+			File.WriteAllText(package, "This is a text file with a .vpe extension, not a zip archive.");
+
+			Assert.That(VpeTableMetadataReader.TryRead(package, out _), Is.False);
+			// nothing holds the file any more: it opens for exclusive use (a stream left to the finalizer refuses it)
+			Assert.DoesNotThrow(() => {
+				using var exclusive = new FileStream(package, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+			});
+		}
+
+		[Test]
 		public void MalformedPhysicalDoesNotFailTheFile()
 		{
 			var arrayLockbar = WritePackage("array.vpe", @"{

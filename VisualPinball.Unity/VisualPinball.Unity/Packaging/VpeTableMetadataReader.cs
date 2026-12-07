@@ -135,7 +135,10 @@ namespace VisualPinball.Unity
 			}
 
 			try {
-				using var zip = new ZipArchive(File.OpenRead(fileInfo.FullName), ZipArchiveMode.Read);
+				// the file is ours to close: a file that isn't a zip throws in the archive's constructor, before the
+				// archive owns the stream
+				using var file = File.OpenRead(fileInfo.FullName);
+				using var zip = new ZipArchive(file, ZipArchiveMode.Read);
 				var entry = FindMetadataEntry(zip);
 				if (entry == null) {
 					UpdateCache(fileInfo, false, null);
