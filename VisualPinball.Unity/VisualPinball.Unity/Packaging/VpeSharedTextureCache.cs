@@ -37,10 +37,15 @@ namespace VisualPinball.Unity
 		}
 		public sealed class ObjectData { public Header Header; public byte[] Bytes; }
 
-		public static string Key(VpeTexturePayload source, string hash, bool normal, int divisor, bool compress, string backend, bool cookSupported = true)
+		/// <summary>
+		/// The cooked object's name. It holds what changes the cooked bytes, and not the graphics API or GPU: BC7 and
+		/// RGBA are the same on all of them, and VR runs on Direct3D 11 next to a Direct3D 12 desktop, so a table
+		/// must not cook again because the player switched APIs.
+		/// </summary>
+		public static string Key(VpeTexturePayload source, string hash, bool normal, int divisor, bool compress, bool cookSupported = true)
 		{
 			if (!VpeIntegrity.IsHash(hash)) throw new InvalidDataException("Missing source SHA-256.");
-			return VpeIntegrity.KeyHash(new { Domain = "VPE-TEXTURE-RECIPE", Version, Cook = VpeTextureCookSettings.FormatVersion, Source = hash, source.MimeType, source.PixelFormat, source.Width, source.Height, source.GenerateMipMaps, source.ForceUncompressed, Normal = normal, Divisor = source.ForceUncompressed ? 1 : divisor, Compress = !source.ForceUncompressed && compress, Backend = backend, Compute = cookSupported });
+			return VpeIntegrity.KeyHash(new { Domain = "VPE-TEXTURE-RECIPE", Version, Cook = VpeTextureCookSettings.FormatVersion, Source = hash, source.MimeType, source.PixelFormat, source.Width, source.Height, source.GenerateMipMaps, source.ForceUncompressed, Normal = normal, Divisor = source.ForceUncompressed ? 1 : divisor, Compress = !source.ForceUncompressed && compress, Compute = cookSupported });
 		}
 		public static string ObjectPath(string key)
 		{
@@ -224,7 +229,6 @@ namespace VisualPinball.Unity
 			SplitNormalUses(payload);
 			var normals = VpeTextureCook.CollectNormalTextureIds(payload);
 			var digests = integrity.Entries.ToDictionary(e => e.Path, StringComparer.Ordinal);
-			var backend = SystemInfo.graphicsDeviceType + ":" + SystemInfo.graphicsDeviceVendorID;
 			compress &= SystemInfo.SupportsTextureFormat(TextureFormat.BC7);
 			var textures = new Dictionary<string, Texture2D>(StringComparer.Ordinal);
 			var normalPacked = new List<string>();
@@ -263,7 +267,7 @@ namespace VisualPinball.Unity
 						MaskPointFiltered = merge.CooksFromOcclusion && merge.Mask.FilterMode == VpeFilterModes.Point,
 					});
 				}
-				return (Source: source, Descriptor: descriptor, Digest: digest, Key: Key(descriptor, hash, normals.Contains(source.Id), divisor, compress, backend, cookSupported), Merge: merge);
+				return (Source: source, Descriptor: descriptor, Digest: digest, Key: Key(descriptor, hash, normals.Contains(source.Id), divisor, compress, cookSupported), Merge: merge);
 			}).ToArray();
 			// A batch amortizes Unity's main-thread continuation over several cache reads.
 			// Only the current batch and one worker batch are retained, never the whole table.
@@ -336,9 +340,10 @@ namespace VisualPinball.Unity
 						var packed = cooked?.Manifest.AgPackedNormalIds.Contains(source.Id) == true;
 						if (cooked != null) { descriptor = cooked.Manifest.Textures.Single(); data = cooked.CookedData; }
 						if (packed) normalPacked.Add(source.Id);
-						// Encoded fallbacks are cached too. Compute availability is part of the recipe,
-						// so a later supported backend does not inherit an unsupported backend's fallback.
-						if (merge == null || cooked != null) {
+						// Encoded fallbacks are cached only where nothing cooks (compute availability is part of the
+						// recipe). A cook that failed where it's supported isn't: the key is shared by every graphics
+						// API, so another one, or the next load, would take the uncooked source as cooked.
+						if (cooked != null || !cookSupported) {
 							try { await Task.Run(() => Write(key, descriptor, data, packed), ct); writtenKeys.Add(key); wrote = true; }
 							catch (Exception e) when (e is IOException || e is InvalidDataException || e is UnauthorizedAccessException) { Logger.Warn(e, "Cannot persist shared texture cache."); }
 						}

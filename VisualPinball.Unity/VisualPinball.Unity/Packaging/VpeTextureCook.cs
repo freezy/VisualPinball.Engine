@@ -166,7 +166,8 @@ namespace VisualPinball.Unity
 							}
 
 							var decodeStopwatch = Stopwatch.StartNew();
-							var work = DecodeAndPrepare(item, sourceTextureData, repackNormalOnCpu: !repackOnGpu);
+							// The GPU repack only runs on what goes to the BC7 encoder; RGBA32 normals repack here.
+							var work = DecodeAndPrepare(item, sourceTextureData, repackNormalOnCpu: !repackOnGpu || !item.UseBc7);
 							Interlocked.Add(ref decodeCpuMs, decodeStopwatch.ElapsedMilliseconds);
 							if (work == null) {
 								Interlocked.Increment(ref decodeFailures);

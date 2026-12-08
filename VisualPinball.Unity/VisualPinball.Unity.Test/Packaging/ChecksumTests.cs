@@ -257,7 +257,7 @@ namespace VisualPinball.Unity.Test
 		{
 			var source = new VpeTexturePayload { Id = "a", FileName = "a.png", Width = 512, Height = 512 };
 			var hash = VpeIntegrity.Hash(new byte[] { 1 });
-			string Key(bool normal = false, int divisor = 1) => VpeSharedTextureCache.Key(source, hash, normal, divisor, true, "test");
+			string Key(bool normal = false, int divisor = 1) => VpeSharedTextureCache.Key(source, hash, normal, divisor, true);
 			var first = Key(); source.Id = "different"; source.FileName = "b.png"; source.WrapMode = 2; source.ColorSpace = "Linear";
 			Assert.That(Key(), Is.EqualTo(first)); Assert.That(Key(true), Is.Not.EqualTo(first)); Assert.That(Key(false, 2), Is.Not.EqualTo(first));
 			source.GenerateMipMaps = false; Assert.That(Key(), Is.Not.EqualTo(first));

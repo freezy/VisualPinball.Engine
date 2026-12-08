@@ -28,7 +28,7 @@ namespace VisualPinball.Unity.Test
 			foreach (var texture in Textures()) Object.DestroyImmediate(texture);
 			VpeIntegrity.BytesHashed = null;
 			VpeIntegrity.CacheRoot = _previousCache;
-			Directory.Delete(_cache, true);
+			if (Directory.Exists(_cache)) Directory.Delete(_cache, true);
 		}
 
 		[UnityTest] public IEnumerator WarmBatchesUploadAcrossBatchBoundaryWithoutOpeningPackage()
@@ -88,6 +88,23 @@ namespace VisualPinball.Unity.Test
 			Assert.That(task.Result.Count, Is.EqualTo(2));
 			Assert.That(sourceChecks, Is.EqualTo(1), "A read-ahead miss for an already cooked key must reuse that object.");
 			Assert.That(Directory.GetFiles(VpeSharedTextureCache.Root, "*.vpto", SearchOption.AllDirectories).Length, Is.EqualTo(1));
+		}
+
+		[UnityTest] public IEnumerator ANormalTooSmallForBc7IsRepackedLikeTheOthers()
+		{
+			if (!VpeTextureCook.IsSupported) Assert.Ignore("No GPU cook here.");
+			var original = new Texture2D(6, 6, TextureFormat.RGBA32, false);
+			original.SetPixels32(Enumerable.Repeat(new Color32(200, 100, 255, 255), 36).ToArray()); original.Apply();
+			var png = original.EncodeToPNG(); Object.DestroyImmediate(original);
+			var source = new VpeTexturePayload { Id = "normal", FileName = "normal.png", MimeType = "image/png", Width = 6, Height = 6, GenerateMipMaps = false, ByteOffset = 0, ByteLength = png.Length };
+			var task = VpeTextureCook.CookAsync(new[] { source }, new System.Collections.Generic.HashSet<string> { "normal" }, png, null, default, 1, true);
+			while (!task.IsCompleted) yield return null;
+			if (task.IsFaulted) throw task.Exception.GetBaseException();
+			var cooked = task.Result.Manifest.Textures.Single();
+			Assert.That(cooked.PixelFormat, Is.EqualTo(VpePixelFormats.Rgba32), "6x6 isn't a whole number of BC7 blocks");
+			Assert.That(task.Result.Manifest.AgPackedNormalIds, Does.Contain("normal"));
+			var texel = task.Result.CookedData.Skip((int)cooked.ByteOffset).Take(4).ToArray();
+			Assert.That(texel, Is.EqualTo(new byte[] { 255, 100, 255, 200 }), "(1, y, 1, x), as the AG unpack reads it");
 		}
 
 		[UnityTest] public IEnumerator TexturesInSubfoldersOfTheTexturesFolderLoad()
@@ -158,14 +175,13 @@ namespace VisualPinball.Unity.Test
 		{
 			var payload = new VpeMaterialsPayload { Textures = new VpeTexture[count] };
 			var integrity = new VpeIntegrity.Manifest();
-			var backend = SystemInfo.graphicsDeviceType + ":" + SystemInfo.graphicsDeviceVendorID;
 			for (var i = 0; i < count; i++) {
 				var source = new VpeTexture { Id = "texture-" + i, SourceName = _prefix + "-" + i, FileName = i + ".png", MimeType = "image/png", Width = 8, Height = 8 };
 				payload.Textures[i] = source;
 				var hash = VpeIntegrity.Hash(new[] { (byte)i });
 				integrity.Entries.Add(new VpeIntegrity.Entry { Path = "table/textures/" + source.FileName, Length = 1, Sha256 = hash });
 				var descriptor = VpeTextureSources.ToPayload(source);
-				var key = VpeSharedTextureCache.Key(descriptor, hash, false, 1, false, backend, VpeTextureCook.IsSupported);
+				var key = VpeSharedTextureCache.Key(descriptor, hash, false, 1, false, VpeTextureCook.IsSupported);
 				descriptor.PixelFormat = VpePixelFormats.Rgba32; descriptor.MimeType = "application/octet-stream";
 				VpeSharedTextureCache.Write(key, descriptor, new byte[8 * 8 * 4], false);
 			}
