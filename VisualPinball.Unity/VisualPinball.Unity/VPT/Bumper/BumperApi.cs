@@ -177,6 +177,7 @@ namespace VisualPinball.Unity
 				UnHit?.Invoke(this, new HitEventArgs(ballId));
 				if (insideOfs.IsEmpty(ItemId)) { // Last ball just left; the switch opens when its pulse ends
 					Switch?.Invoke(this, new SwitchEventArgs(false, ballId));
+					SwitchHandler.OnPulseDeviceReleased();
 				}
 			} else {
 				Hit?.Invoke(this, new HitEventArgs(ballId));

@@ -248,7 +248,7 @@ namespace VisualPinball.Unity
 
 		#region API
 
-		public void ScheduleAction(int timeoutMs, Action action) => ScheduleAction((uint)timeoutMs, action);
+		public void ScheduleAction(int timeoutMs, Action action) => ScheduleAction((uint)math.max(0, timeoutMs), action); // a negative delay (e.g. a mistyped pulse delay) would wrap to weeks
 		public void ScheduleAction(uint timeoutMs, Action action)
 		{
 			var scheduleAt = CurrentScheduledActionTimeUsec + (ulong)timeoutMs * 1000;
