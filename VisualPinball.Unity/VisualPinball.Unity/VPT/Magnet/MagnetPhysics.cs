@@ -333,6 +333,8 @@ namespace VisualPinball.Unity
 			// Do not report it through BallState.ExternalAcceleration.
 			ball.Position = new float3(magnet.Position.x, magnet.Position.y, ball.Position.z);
 			ball.EventPosition = new float3(magnet.Position.x, magnet.Position.y, ball.EventPosition.z);
+			// the travel to the magnet is no travel since the event position: what it carries the ball into there is the same place
+			ball.EventSqrDistance = 0f;
 			ball.Velocity = new float3(magnetVelocity.x, magnetVelocity.y, ball.Velocity.z);
 			ball.OldVelocity = new float3(magnetVelocity.x, magnetVelocity.y, ball.OldVelocity.z);
 			ball.AngularMomentum = float3.zero;

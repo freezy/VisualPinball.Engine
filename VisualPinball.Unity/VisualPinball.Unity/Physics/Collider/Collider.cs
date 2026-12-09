@@ -93,20 +93,23 @@ namespace VisualPinball.Unity
 		{
 			if (collHeader.FireEvents/* && collHeader.IsEnabled*/) { // todo enabled
 
-				// is this the same place as last event? if same then ignore it
-				var posDiff = ball.EventPosition - ball.Position;
-				var distLs = math.lengthsq(posDiff);
+				// is this the same place as last event and ball did not travel in between, then ignore it
+				if (ball.EventSqrDistance < 0.5f) { // 0.5 VPU is a magic value to filter out rest collision
+					var distLs = math.lengthsq(ball.EventPosition - ball.Position);
+
+					// hit targets when used with a captured ball have always a too small distance
+					var normalDist = collHeader.ItemType == ItemType.HitTarget ? 0.0f : 0.25f; // magic distance
+
+					// must be a new place if only by a little
+					if (distLs <= normalDist) {
+						return;
+					}
+				}
 
 				// remember last collide position
+				ball.EventSqrDistance = 0f;
 				ball.EventPosition = ball.Position;
-
-				// hit targets when used with a captured ball have always a too small distance
-				var normalDist = collHeader.ItemType == ItemType.HitTarget ? 0.0f : 0.25f; // magic distance
-
-				// must be a new place if only by a little
-				if (distLs > normalDist) {
-					events.Enqueue(new EventData(EventId.HitEventsHit, collHeader.ItemId, ball.Id, true));
-				}
+				events.Enqueue(new EventData(EventId.HitEventsHit, collHeader.ItemId, ball.Id, true));
 			}
 		}
 

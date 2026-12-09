@@ -26,7 +26,9 @@ namespace VisualPinball.Unity
 				return;
 			}
 
-			ball.Position += ball.Velocity * dTime;
+			var ds = ball.Velocity * dTime;
+			ball.Position += ds;
+			ball.EventSqrDistance += math.lengthsq(ds);
 
 			var inertia = ball.Inertia;
 			var mat3 = CreateSkewSymmetric(ball.AngularMomentum / inertia);
