@@ -23,6 +23,7 @@ namespace VisualPinball.Unity
 		public int Id;
 		public float3 Position;
 		public float3 EventPosition; // m_lastEventPos
+		public float EventSqrDistance; // m_lastEventSqrDist, the squared steps travelled since the last hit event
 		public float3 Velocity;
 
 		/// <summary>

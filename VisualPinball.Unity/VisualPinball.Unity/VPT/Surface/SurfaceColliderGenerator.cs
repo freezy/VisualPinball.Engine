@@ -124,7 +124,11 @@ namespace VisualPinball.Unity
 				colliders.Add(new LineCollider(v1, v2, bottom, top, _api.GetColliderInfo()), _matrix);
 
 			} else {
-				colliders.Add(new LineSlingshotCollider(_colliderComponent.SlingshotForce, v1, v2, bottom, top, _api.GetColliderInfo()), _matrix);
+				// slingshots always have hit events, as in Visual Pinball: a slingshot fires its event even when the
+				// surface's other hits don't.
+				var info = _api.GetColliderInfo();
+				info.FireEvents = true;
+				colliders.Add(new LineSlingshotCollider(_colliderComponent.SlingshotForce, v1, v2, bottom, top, info), _matrix);
 			}
 		}
 	}

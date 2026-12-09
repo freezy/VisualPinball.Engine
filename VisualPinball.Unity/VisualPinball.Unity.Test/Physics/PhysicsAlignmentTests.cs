@@ -20,7 +20,9 @@ using Unity.Collections;
 using Unity.Mathematics;
 using UnityEngine;
 using VisualPinball.Engine.Common;
+using VisualPinball.Engine.Game;
 using VisualPinball.Engine.Math;
+using VisualPinball.Engine.VPT;
 
 namespace VisualPinball.Unity.Test
 {
@@ -812,6 +814,76 @@ namespace VisualPinball.Unity.Test
 			Assert.That(reversed, Is.EqualTo(2 * canonical), "every side collides from both sides");
 			Assert.That(canonicalTriangles, Is.GreaterThan(0));
 			Assert.That(reversedTriangles, Is.EqualTo(canonicalTriangles), "the top is triangulated in either winding");
+		}
+
+		[Test]
+		public void ASlingshotFiresItsEventWhenTheWallsOtherHitsDont()
+		{
+			var go = new GameObject("wall");
+			var nonTransformable = new NativeParallelHashMap<int, float4x4>(1, Allocator.Persistent);
+			var colliders = new ColliderReference(ref nonTransformable, Allocator.Persistent);
+			try {
+				var wall = go.AddComponent<SurfaceComponent>();
+				var wallCollider = go.AddComponent<SurfaceColliderComponent>();
+				wallCollider.HitEvent = false;
+				var outline = WallOutline();
+				outline[1].IsSlingshot = true;
+				wall.DragPoints = outline;
+				var api = new SurfaceApi(go, null, null);
+
+				new SurfaceColliderGenerator(api, wall, wallCollider, float4x4.identity).GenerateColliders(ref colliders);
+
+				Assert.That(colliders.LineSlingshotColliders.Length, Is.EqualTo(1));
+				Assert.That(colliders.LineSlingshotColliders[0].Header.FireEvents, Is.True, "slingshots always have hit events");
+				Assert.That(colliders.LineColliders.Length, Is.EqualTo(3));
+				for (var i = 0; i < colliders.LineColliders.Length; i++) {
+					Assert.That(colliders.LineColliders[i].Header.FireEvents, Is.False, $"side {i} keeps the wall's setting");
+				}
+			} finally {
+				colliders.Dispose();
+				nonTransformable.Dispose();
+				Object.DestroyImmediate(go);
+			}
+		}
+
+		[Test]
+		public void AWallHitRightAfterASlingshotFiresOnceTheBallTravelled()
+		{
+			var events = new NativeQueue<EventData>(Allocator.Temp);
+			try {
+				var writer = events.AsParallelWriter();
+				var wall = new ColliderHeader { ItemId = 7, ItemType = ItemType.Surface, FireEvents = true };
+				var slingshot = new LineSlingshotCollider(80f, new float2(0f, 0f), new float2(100f, 0f), 0f, 50f,
+					new ColliderInfo { ItemId = 8, ItemType = ItemType.Surface, FireEvents = true });
+				var state = new PhysicsState();
+				var ball = new BallState { Id = 1, Mass = 1f, Radius = 25f, Position = new float3(48f, 25f, 25f), EventPosition = new float3(-500f, -500f, 25f) };
+
+				// travelled since the last hit in steps that each stay below the rest distance, and only together go beyond it
+				ball.Velocity = new float3(0.5f, 0f, 0f);
+				for (var i = 0; i < 4; i++) {
+					BallDisplacementPhysics.UpdateDisplacements(ref ball, 1f);
+				}
+				Assert.That(ball.EventSqrDistance, Is.EqualTo(1f).Within(1e-5f));
+
+				// the slingshot kicks, and remembers where
+				ball.Velocity = new float3(0f, -5f, 0f);
+				slingshot.Collide(ref ball, ref writer, new LineSlingshotState(), new CollisionEventData { HitNormal = new float3(0f, 1f, 0f) }, ref state);
+				Assert.That(events.Count, Is.EqualTo(1));
+				Assert.That(events.Dequeue().EventId, Is.EqualTo(EventId.SurfaceEventsSlingshot));
+				Assert.That(ball.EventPosition, Is.EqualTo(ball.Position));
+
+				// a wall right there is hit, as in Visual Pinball: the slingshot is no hit that resets the travel
+				Collider.FireHitEvent(ref ball, ref writer, in wall);
+				Assert.That(events.Count, Is.EqualTo(1), "it travelled since the last hit");
+				Assert.That(events.Dequeue().EventId, Is.EqualTo(EventId.HitEventsHit));
+				Assert.That(ball.EventSqrDistance, Is.Zero);
+
+				// and then rests against it
+				Collider.FireHitEvent(ref ball, ref writer, in wall);
+				Assert.That(events.Count, Is.Zero, "the same place without travel is a resting contact");
+			} finally {
+				events.Dispose();
+			}
 		}
 
 		private static int GenerateWallColliders(DragPointData[] outline, out int triangles)
