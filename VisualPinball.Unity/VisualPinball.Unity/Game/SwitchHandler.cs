@@ -58,6 +58,9 @@ namespace VisualPinball.Unity
 		private static readonly Logger Logger = LogManager.GetCurrentClassLogger();
 		private readonly LogThrottle _scheduleSwitchThrottle = new(5, TimeSpan.FromSeconds(30));
 
+		// Pulses whose timer hasn't opened the switch yet.
+		private int _runningPulses;
+
 		public SwitchHandler(string name, Player player, PhysicsEngine physicsEngine, bool isEnabled = false)
 		{
 			Name = name;
@@ -139,9 +142,11 @@ namespace VisualPinball.Unity
 
 					// if it's pulse, schedule to re-open
 					if (enabled && switchConfig.IsPulseSwitch) {
+						_runningPulses++;
 						_physicsEngine.ScheduleAction(
 							switchConfig.PulseDelay,
 							() => {
+								_runningPulses--;
 								_switchStatuses[switchConfig.SwitchId].IsSwitchEnabled = false;
 								_player.DispatchSwitch(switchConfig.SwitchId, switchConfig.IsNormallyClosed);
 								IsEnabled = false;
@@ -164,6 +169,22 @@ namespace VisualPinball.Unity
 			// handle own status
 			IsEnabled = enabled;
 
+#if UNITY_EDITOR
+			RefreshUI();
+#endif
+		}
+
+		/// <summary>
+		/// The device is back at rest, but its switch destinations are pulsed and open when their pulse
+		/// ends. Only the device's own status opens now, unless a pulse is running, which opens it when
+		/// it ends.
+		/// </summary>
+		internal void OnPulseDeviceReleased()
+		{
+			if (_runningPulses > 0) {
+				return;
+			}
+			IsEnabled = false;
 #if UNITY_EDITOR
 			RefreshUI();
 #endif
