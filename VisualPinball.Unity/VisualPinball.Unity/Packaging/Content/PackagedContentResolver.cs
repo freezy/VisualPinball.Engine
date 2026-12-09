@@ -44,6 +44,13 @@ namespace VisualPinball.Unity
 		// is not reaped by a concurrently constructed resolver. Must stay well below the stale cutoff.
 		private static readonly TimeSpan TemporaryDirectoryHeartbeat = TimeSpan.FromMinutes(5);
 
+		/// <summary>
+		/// The cache folder of resolvers whose options name none, set by the host, e.g. a player that
+		/// keeps all of its data in its own folder. Null for <c>ContentCache</c> in Unity's persistent
+		/// data path.
+		/// </summary>
+		public static string DefaultCacheRoot { get; set; }
+
 		private readonly string _packagePath;
 		private readonly PackagedContentCacheOptions _options;
 		private readonly string _cacheRoot;
@@ -52,9 +59,10 @@ namespace VisualPinball.Unity
 		{
 			_packagePath = Path.GetFullPath(packagePath ?? throw new ArgumentNullException(nameof(packagePath)));
 			_options = options ?? new PackagedContentCacheOptions();
-			_cacheRoot = Path.GetFullPath(string.IsNullOrWhiteSpace(_options.CacheRoot)
-				? Path.Combine(Application.persistentDataPath, "ContentCache")
-				: _options.CacheRoot);
+			var defaultCacheRoot = DefaultCacheRoot;
+			_cacheRoot = Path.GetFullPath(!string.IsNullOrWhiteSpace(_options.CacheRoot) ? _options.CacheRoot
+				: !string.IsNullOrWhiteSpace(defaultCacheRoot) ? defaultCacheRoot
+				: Path.Combine(Application.persistentDataPath, "ContentCache"));
 			Directory.CreateDirectory(_cacheRoot);
 			CleanupTemporaryDirectories();
 		}

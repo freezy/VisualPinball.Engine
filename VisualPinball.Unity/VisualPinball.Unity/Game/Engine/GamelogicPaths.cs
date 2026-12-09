@@ -57,6 +57,7 @@ namespace VisualPinball.Unity
 
 		private static string _hostRomFolder;
 		private static string _romFolderOverride;
+		private static string _dataRootOverride;
 
 		/// <summary>
 		/// A gamelogic engine couldn't find the ROM the table needs. Raised on the main thread with
@@ -77,17 +78,34 @@ namespace VisualPinball.Unity
 
 		/// <summary>
 		/// The root of VPE's own data on this machine (<c>%LOCALAPPDATA%\Visual Pinball Engine</c>
-		/// on Windows), shared by all VPE apps. Gamelogic engines keep their data in a sub folder.
+		/// on Windows), shared by all VPE apps, or the folder the host chose with
+		/// <see cref="DataRootOverride"/>. Gamelogic engines keep their data in a sub folder.
 		/// </summary>
 		public static string DataRoot
 		{
 			get {
+				var chosen = _dataRootOverride;
+				if (chosen != null) {
+					return chosen;
+				}
 				var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
 				if (string.IsNullOrEmpty(localAppData)) {
 					localAppData = Application.persistentDataPath;
 				}
 				return Path.Combine(localAppData, "Visual Pinball Engine");
 			}
+		}
+
+		/// <summary>
+		/// A folder the host keeps VPE's data in instead of the shared one, e.g. a player that keeps
+		/// all of its data in its own folder. Null for the shared folder. Reset at the start of each
+		/// play session like <see cref="RomFolderOverride"/>, so the host sets it after
+		/// <see cref="RuntimeInitializeLoadType.SubsystemRegistration"/>.
+		/// </summary>
+		public static string DataRootOverride
+		{
+			get => _dataRootOverride;
+			set => _dataRootOverride = string.IsNullOrWhiteSpace(value) ? null : value;
 		}
 
 		/// <summary>
@@ -107,6 +125,7 @@ namespace VisualPinball.Unity
 		private static void ResetPlaySession()
 		{
 			_romFolderOverride = null;
+			_dataRootOverride = null;
 			RomMissing = null;
 		}
 	}
