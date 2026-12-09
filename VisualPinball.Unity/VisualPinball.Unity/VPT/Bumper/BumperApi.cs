@@ -60,7 +60,9 @@ namespace VisualPinball.Unity
 		#region Wiring
 
 		public bool IsSwitchEnabled => SwitchHandler.IsEnabled;
-		IApiSwitchStatus IApiSwitch.AddSwitchDest(SwitchConfig switchConfig, IApiSwitchStatus switchStatus) => AddSwitchDest(switchConfig, switchStatus);
+		// The ball leaves the bumper as soon as it's kicked, too fast for the game logic to see the switch, so the switch
+		// closes for the pulse delay instead of while the ball is inside.
+		IApiSwitchStatus IApiSwitch.AddSwitchDest(SwitchConfig switchConfig, IApiSwitchStatus switchStatus) => AddSwitchDest(switchConfig.WithPulse(true), switchStatus);
 		IApiSwitch IApiSwitchDevice.Switch(string deviceItem) => this;
 
 		IApiCoil IApiCoilDevice.Coil(string deviceItem) => this;
@@ -116,7 +118,7 @@ namespace VisualPinball.Unity
 
 		internal override void AddWireDest(WireDestConfig wireConfig)
 		{
-			base.AddWireDest(wireConfig);
+			base.AddWireDest(wireConfig.WithPulse(true));
 			UpdateBumperWireState();
 		}
 
@@ -173,9 +175,8 @@ namespace VisualPinball.Unity
 			ref var insideOfs = ref PhysicsEngine.InsideOfs;
 			if (isUnHit) {
 				UnHit?.Invoke(this, new HitEventArgs(ballId));
-				if (insideOfs.IsEmpty(ItemId)) { // Last ball just left
+				if (insideOfs.IsEmpty(ItemId)) { // Last ball just left; the switch opens when its pulse ends
 					Switch?.Invoke(this, new SwitchEventArgs(false, ballId));
-					OnSwitch(false);
 				}
 			} else {
 				Hit?.Invoke(this, new HitEventArgs(ballId));

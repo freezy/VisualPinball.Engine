@@ -90,5 +90,19 @@ namespace VisualPinball.Unity.Test
 
 			Object.DestroyImmediate(go);
 		}
+
+		[Test]
+		public void SocketSwitchIsAPulseSwitch()
+		{
+			// The ball is kicked out at once, so the switch must stay closed for its pulse delay for the game logic to see it.
+			var go = new GameObject("Bumper Pulse Test");
+			try {
+				var bumper = go.AddComponent<BumperComponent>();
+				var socketSwitch = bumper.AvailableSwitches.Single(sw => sw.Id == BumperComponent.SocketSwitchItem);
+				Assert.IsTrue(socketSwitch.IsPulseSwitch);
+			} finally {
+				Object.DestroyImmediate(go);
+			}
+		}
 	}
 }
