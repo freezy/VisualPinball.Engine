@@ -11,6 +11,7 @@ using NUnit.Framework;
 using UnityEngine;
 using UnityEngine.InputSystem;
 using VisualPinball.Engine.Common;
+using VisualPinball.Unity.Simulation;
 using Object = UnityEngine.Object;
 
 namespace VisualPinball.Unity.Test
@@ -222,6 +223,33 @@ namespace VisualPinball.Unity.Test
 			Assert.That(WirePlayer.FollowsNativeInput(InputConstants.ActionTilt, true), Is.False, "goes to the tilt bob");
 			Assert.That(WirePlayer.FollowsNativeInput(InputConstants.ActionPlungerAnalog, true), Is.False, "an axis");
 			Assert.That(WirePlayer.FollowsNativeInput(InputConstants.ActionCreateBall, true), Is.False, "unknown to native input");
+		}
+
+		[Test]
+		public void ControllerBindingsAloneAreHostBindings()
+		{
+			// set directly, so that nothing is sent to a native input that is running
+			var controls = typeof(NativeInputManager).GetField("_configuredControlBindings", BindingFlags.Static | BindingFlags.NonPublic)!;
+			var keysBefore = NativeInputManager.ConfiguredBindings;
+			var controlsBefore = controls.GetValue(null);
+			try {
+				NativeInputManager.ConfiguredBindings = null;
+				controls.SetValue(null, Array.Empty<NativeInputApi.InputControlBinding>());
+				Assert.That(NativeInputManager.HasHostBindings, Is.False, "the built-in defaults");
+
+				// a host that binds controller buttons and leaves the keyboard at its defaults
+				Assert.That(NativeInputApi.InputControlBinding.TryCreate(NativeInputApi.InputAction.Plunge, 0,
+					NativeInputApi.InputControlKind.Button, 0, 0f, "device", out var button), Is.True);
+				controls.SetValue(null, new[] { button });
+				Assert.That(NativeInputManager.HasHostBindings, Is.True);
+
+				controls.SetValue(null, Array.Empty<NativeInputApi.InputControlBinding>());
+				NativeInputManager.ConfiguredBindings = new List<NativeInputApi.InputBinding>();
+				Assert.That(NativeInputManager.HasHostBindings, Is.True, "no key at all is the host's choice too");
+			} finally {
+				NativeInputManager.ConfiguredBindings = keysBefore;
+				controls.SetValue(null, controlsBefore);
+			}
 		}
 
 		[Test]
