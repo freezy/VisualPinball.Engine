@@ -35,9 +35,19 @@ namespace VisualPinball.Unity
 		private readonly Dictionary<string, List<WireDestConfig>> _keyWireAssignments = new Dictionary<string, List<WireDestConfig>>();
 
 		/// <summary>
-		/// Combines the physical Launch Ball button with the auto plunger's synthetic press.
+		/// Combines what holds an input action: the Unity Input System's key, the host's bindings in native
+		/// input and the auto plunger's synthetic Launch Ball press.
 		/// </summary>
 		private readonly InputActionHoldAggregator _holds = new();
+
+		/// <summary>
+		/// Whether native input polls bindings that the host configured. For the actions native input
+		/// reports, they then replace the ones of the Unity Input System, which the host doesn't configure.
+		/// </summary>
+		internal Func<bool> HostBindingsPolled = () => NativeInputManager.ConfiguredBindings != null
+			&& NativeInputManager.TryGetExistingInstance()?.IsPolling == true;
+
+		private bool _destroyed;
 		private readonly Dictionary<string, List<WireDestConfig>> _gleDestAssignments = new Dictionary<string, List<WireDestConfig>>();
 		private readonly Dictionary<string, List<WireDestConfig>> _gleSrcAssignments = new Dictionary<string, List<WireDestConfig>>();
 		private readonly Dictionary<WireDestConfig, Dictionary<bool, Queue<float>>> _gleSignals = new Dictionary<WireDestConfig, Dictionary<bool, Queue<float>>>();
@@ -109,6 +119,7 @@ namespace VisualPinball.Unity
 
 		public void OnDestroy()
 		{
+			_destroyed = true;
 			_inputManager.Disable(HandleKeyInput);
 			_player.OnUpdate -= OnUpdate;
 		}
@@ -330,33 +341,89 @@ namespace VisualPinball.Unity
 
 		private void HandleKeyInput(object obj, InputActionChange change)
 		{
-			// Native polling dispatches cabinet switches on the simulation thread, but it does not
-			// dispatch direct Wire Manager connections. Keep those on the Unity Input System path.
 			switch (change) {
 				case InputActionChange.ActionStarted:
 				case InputActionChange.ActionCanceled:
 					var action = (InputAction)obj;
-					var actionName = InputManager.GetCanonicalActionName(action.name);
-					var isEnabled = change == InputActionChange.ActionStarted;
-					if (actionName == InputConstants.ActionPlunger && !_holds.SetPhysical(actionName, isEnabled, out isEnabled)) {
-						break;
-					}
-					DispatchInputAction(actionName, isEnabled);
+					HandleInputSystemAction(InputManager.GetCanonicalActionName(action.name), change == InputActionChange.ActionStarted);
 					break;
 			}
 		}
+
+		/// <summary>
+		/// Takes an edge of an input action from the Unity Input System.
+		/// </summary>
+		internal void HandleInputSystemAction(string actionName, bool isEnabled)
+		{
+			// Under the host's bindings, an action follows what native input reports (HandleNativeInputAction)
+			// and not the key of the Unity Input System. A key that went down before that still lets go here.
+			if (isEnabled && IsHostBound(actionName)) {
+				return;
+			}
+			if (_holds.SetPhysical(actionName, isEnabled, out isEnabled)) {
+				DispatchInputAction(actionName, isEnabled);
+			}
+		}
+
+		/// <summary>
+		/// Takes an edge of an input action from native input: the state the game sees, of the keys and
+		/// buttons bound to the action and of the auto plunger's synthetic press.
+		/// </summary>
+		/// <remarks>
+		/// Native polling fires the coils that support it on the simulation thread. Under the host's
+		/// bindings the other wires, such as the one to a plunger's pull coil, follow the same edges here,
+		/// on the main thread. Without host bindings, native input polls the default keys, like the Unity
+		/// Input System, which keeps the wires then.
+		/// </remarks>
+		internal void HandleNativeInputAction(string actionName, bool isEnabled)
+		{
+			// A release always counts, for a button that went down under the host's bindings. It repeats
+			// when the observers of native input are rearmed, so only changes reach the wires.
+			if (_destroyed || isEnabled && !HostBindingsPolled()) {
+				return;
+			}
+			if (_holds.SetNative(actionName, isEnabled, out isEnabled)) {
+				DispatchInputAction(actionName, isEnabled, true);
+			}
+		}
+
+		/// <summary>
+		/// Whether the host's bindings stand for an input action, in place of the Unity Input System's.
+		/// </summary>
+		/// <param name="hostBindingsPolled">Whether native input polls bindings that the host configured.</param>
+		internal static bool FollowsNativeInput(string actionName, bool hostBindingsPolled)
+		{
+			// Tilt goes to the tilt bob and the analog plunger is an axis: neither is reported as an edge.
+			return hostBindingsPolled
+				&& SimulationThread.TryMapInputActionHint(actionName, out var action)
+				&& action != NativeInputApi.InputAction.Tilt
+				&& action != NativeInputApi.InputAction.PlungerAnalog
+				&& SimulationThread.GetInputActionName((int)action) == actionName;
+		}
+
+		private bool IsHostBound(string actionName) => FollowsNativeInput(actionName, HostBindingsPolled());
 
 		/// <summary>
 		/// Holds or releases a synthetic press of an input action, combined with the physical one.
 		/// </summary>
 		internal void SetSyntheticHold(string actionName, bool held)
 		{
+			// Under the host's bindings the simulation thread owns the synthetic press and reports it together
+			// with the button. A hold from before that still lets go here.
+			if (held && IsHostBound(actionName)) {
+				return;
+			}
 			if (_holds.SetSynthetic(actionName, held, out var isEnabled)) {
 				DispatchInputAction(actionName, isEnabled);
 			}
 		}
 
 		internal void DispatchInputAction(string actionName, bool isEnabled)
+		{
+			DispatchInputAction(actionName, isEnabled, false);
+		}
+
+		private void DispatchInputAction(string actionName, bool isEnabled, bool fromNativeInput)
 		{
 			if (_keyWireAssignments == null || !_keyWireAssignments.ContainsKey(actionName)) {
 				return;
@@ -375,6 +442,11 @@ namespace VisualPinball.Unity
 						deviceCoil.PublishSimulationThreadDispatchedState(isEnabled);
 					}
 					WireStatuses[wireConfig.Id] = (isEnabled, 0);
+					continue;
+				}
+				if (fromNativeInput && wireConfig.IsDynamic) {
+					// The gamelogic engine got the switch on the simulation thread before this edge reached
+					// the main thread. Its coil event drives the coil: there is nothing left to anticipate.
 					continue;
 				}
 

@@ -78,7 +78,12 @@ namespace VisualPinball.Unity
 		internal event Action<string, bool> CabinetInputActionChanged;
 		private readonly Dictionary<int, FlipperApi> _actuatedFlippers = new();
 		private readonly Dictionary<int, KickerApi> _releasedKickers = new();
-		internal void NotifyCabinetInputAction(string actionName, bool pressed) => CabinetInputActionChanged?.Invoke(actionName, pressed);
+		internal void NotifyCabinetInputAction(string actionName, bool pressed)
+		{
+			// under the host's bindings, the wires that the simulation thread doesn't fire itself follow the edge here
+			_wirePlayer.HandleNativeInputAction(actionName, pressed);
+			CabinetInputActionChanged?.Invoke(actionName, pressed);
+		}
 
 		public event EventHandler<BallEvent> OnBallCreated;
 		public event EventHandler<BallEvent> OnBallDestroyed;
@@ -441,9 +446,9 @@ namespace VisualPinball.Unity
 		/// the analog plunger) into input action edges on the main thread.
 		/// </summary>
 		/// <remarks>
-		/// Wires of the managed Input System path always live here. Switches only
-		/// do when native input isn't polling; otherwise the simulation thread owns
-		/// the press, next to the physical button it receives.
+		/// Wires take the press from here unless native input polls the host's
+		/// bindings, switches unless native input polls at all; otherwise the
+		/// simulation thread owns the press, next to the physical button it receives.
 		/// </remarks>
 		private void UpdateAutoPlungerLaunch()
 		{
