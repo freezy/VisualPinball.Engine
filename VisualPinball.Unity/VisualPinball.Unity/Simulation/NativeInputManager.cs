@@ -260,6 +260,12 @@ namespace VisualPinball.Unity.Simulation
 			TryGetExistingInstance()?.SendControlBindings();
 		}
 
+		/// <summary>
+		/// Whether the host configured bindings of its own: keyboard bindings in place of the built-in
+		/// defaults, controller bindings, or both.
+		/// </summary>
+		internal static bool HasHostBindings => _configuredBindings != null || _configuredControlBindings.Length > 0;
+
 		public bool SupportsControllerButtons => _hasNativeButtons;
 		public bool SupportsDeviceButtonStates => _hasNativeButtonStates;
 		public bool SupportsControlBindings => _hasNativeControlBindings;

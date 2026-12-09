@@ -44,7 +44,7 @@ namespace VisualPinball.Unity
 		/// Whether native input polls bindings that the host configured. For the actions native input
 		/// reports, they then replace the ones of the Unity Input System, which the host doesn't configure.
 		/// </summary>
-		internal Func<bool> HostBindingsPolled = () => NativeInputManager.ConfiguredBindings != null
+		internal Func<bool> HostBindingsPolled = () => NativeInputManager.HasHostBindings
 			&& NativeInputManager.TryGetExistingInstance()?.IsPolling == true;
 
 		private bool _destroyed;
