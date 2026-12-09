@@ -364,6 +364,7 @@ namespace VisualPinball.Unity.Editor
 				case RampComponent _: return Icons.Ramp(size, color);
 				case RotatorComponent _: return Icons.Rotator(size, color);
 				case RubberComponent _: return Icons.Rubber(size, color);
+				case RubberSlingshotComponent _: return Icons.Slingshot(size, color);
   				case ScoreMotorComponent _: return Icons.Mech(size, color);
 				case ScoreReelComponent _: return Icons.ScoreReelSingle(size, color);
 				case ScoreReelDisplayComponent _: return Icons.ScoreReel(size, color);
@@ -434,6 +435,7 @@ namespace VisualPinball.Unity.Editor
 			Icons.DisableGizmo<RubberComponent>();
 			Icons.DisableGizmo<RubberMeshComponent>();
 			Icons.DisableGizmo<RubberColliderComponent>();
+			Icons.DisableGizmo<RubberSlingshotComponent>();
 			Icons.DisableGizmo<ScoreReelComponent>();
 			Icons.DisableGizmo<ScoreReelDisplayComponent>();
 			Icons.DisableGizmo<ScoreMotorComponent>();
