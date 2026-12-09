@@ -47,9 +47,17 @@ namespace VisualPinball.Unity
 		/// <summary>
 		/// The cache folder of resolvers whose options name none, set by the host, e.g. a player that
 		/// keeps all of its data in its own folder. Null for <c>ContentCache</c> in Unity's persistent
-		/// data path.
+		/// data path. The folder must be the cache's alone: a resolver removes the folders in it that
+		/// are stale or over the cache's capacity. Reset at the start of each play session, so the
+		/// host sets it after <see cref="RuntimeInitializeLoadType.SubsystemRegistration"/>.
 		/// </summary>
 		public static string DefaultCacheRoot { get; set; }
+
+		[RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+		private static void ResetPlaySession()
+		{
+			DefaultCacheRoot = null;
+		}
 
 		private readonly string _packagePath;
 		private readonly PackagedContentCacheOptions _options;
