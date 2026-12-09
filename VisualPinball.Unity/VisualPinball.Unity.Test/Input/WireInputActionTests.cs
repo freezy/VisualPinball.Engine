@@ -169,6 +169,48 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void ASyntheticPressThatWaitedIsTakenOnceTheHostBindingsStop()
+		{
+			// native input stopped before the simulation thread's own press got here
+			_wires.SetSyntheticHold(Launch, true);
+			Assert.That(_coil.Changes, Is.Empty);
+
+			_hostBindingsPolled = false;
+			_wires.ApplyWaitingSyntheticHolds();
+			_wires.ApplyWaitingSyntheticHolds();
+			Assert.That(_coil.Changes, Is.EqualTo(new[] { true }));
+
+			_wires.SetSyntheticHold(Launch, false);
+			Assert.That(_coil.Changes, Is.EqualTo(new[] { true, false }));
+		}
+
+		[Test]
+		public void ASyntheticPressThatWaitedTakesOverFromTheSimulationThreads()
+		{
+			// the simulation thread's press got here, then native input stopped: its observers are rearmed with a
+			// release, and the launch goes on as one pull
+			_wires.SetSyntheticHold(Launch, true);
+			_wires.HandleNativeInputAction(Launch, true);
+			_hostBindingsPolled = false;
+			_wires.HandleNativeInputAction(Launch, false);
+			_wires.ApplyWaitingSyntheticHolds();
+			Assert.That(_coil.Changes, Is.EqualTo(new[] { true }));
+
+			_wires.SetSyntheticHold(Launch, false);
+			Assert.That(_coil.Changes, Is.EqualTo(new[] { true, false }));
+		}
+
+		[Test]
+		public void ASyntheticPressThatIsOverDoesNotWait()
+		{
+			_wires.SetSyntheticHold(Launch, true);
+			_wires.SetSyntheticHold(Launch, false);
+			_hostBindingsPolled = false;
+			_wires.ApplyWaitingSyntheticHolds();
+			Assert.That(_coil.Changes, Is.Empty);
+		}
+
+		[Test]
 		public void TheKeyAndTheSyntheticPressHoldTheWireTogetherWithoutHostBindings()
 		{
 			_hostBindingsPolled = false;

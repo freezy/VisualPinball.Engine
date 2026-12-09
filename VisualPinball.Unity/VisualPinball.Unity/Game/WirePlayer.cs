@@ -47,6 +47,11 @@ namespace VisualPinball.Unity
 		internal Func<bool> HostBindingsPolled = () => NativeInputManager.HasHostBindings
 			&& NativeInputManager.TryGetExistingInstance()?.IsPolling == true;
 
+		/// <summary>
+		/// The synthetic presses that were asked for. Under the host's bindings they wait here.
+		/// </summary>
+		private readonly HashSet<string> _syntheticRequests = new();
+
 		private bool _destroyed;
 		private readonly Dictionary<string, List<WireDestConfig>> _gleDestAssignments = new Dictionary<string, List<WireDestConfig>>();
 		private readonly Dictionary<string, List<WireDestConfig>> _gleSrcAssignments = new Dictionary<string, List<WireDestConfig>>();
@@ -96,6 +101,7 @@ namespace VisualPinball.Unity
 
 		private void OnUpdate(object sender, EventArgs e)
 		{
+			ApplyWaitingSyntheticHolds();
 			foreach (var wireConfig in _gleSignals.Keys) {
 				if (!wireConfig.IsActive) {
 					continue;
@@ -382,6 +388,10 @@ namespace VisualPinball.Unity
 			if (_destroyed || isEnabled && !HostBindingsPolled()) {
 				return;
 			}
+			if (!isEnabled) {
+				// a synthetic press that waited takes over before the simulation thread's lets go
+				ApplySyntheticHold(actionName);
+			}
 			if (_holds.SetNative(actionName, isEnabled, out isEnabled)) {
 				DispatchInputAction(actionName, isEnabled, true);
 			}
@@ -408,13 +418,34 @@ namespace VisualPinball.Unity
 		/// </summary>
 		internal void SetSyntheticHold(string actionName, bool held)
 		{
+			if (held) {
+				_syntheticRequests.Add(actionName);
+			} else {
+				_syntheticRequests.Remove(actionName);
+			}
+			ApplySyntheticHold(actionName);
+		}
+
+		private void ApplySyntheticHold(string actionName)
+		{
 			// Under the host's bindings the simulation thread owns the synthetic press and reports it together
-			// with the button. A hold from before that still lets go here.
+			// with the button, so a press waits for as long as they apply. A release always counts.
+			var held = _syntheticRequests.Contains(actionName);
 			if (held && IsHostBound(actionName)) {
 				return;
 			}
 			if (_holds.SetSynthetic(actionName, held, out var isEnabled)) {
 				DispatchInputAction(actionName, isEnabled);
+			}
+		}
+
+		/// <summary>
+		/// Takes the synthetic presses that waited under the host's bindings, once those stopped.
+		/// </summary>
+		internal void ApplyWaitingSyntheticHolds()
+		{
+			foreach (var actionName in _syntheticRequests) {
+				ApplySyntheticHold(actionName);
 			}
 		}
 
