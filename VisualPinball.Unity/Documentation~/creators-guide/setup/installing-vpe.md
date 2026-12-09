@@ -13,7 +13,7 @@ In order to start creating or modifying tables with VPE, the first thing you'll 
 
 Unity uses an application called *Unity Hub* to update itself, create new projects and provide quick access to them. The install process is straight-forward and documented [here](https://docs.unity3d.com/Manual/GettingStartedInstallingHub.html) if you run into troubles.
 
-**Unity 6.5** is the recommended Unity version at the moment.
+VPE's packages need **Unity 6.5**, version 6000.5.0f1 or newer.
 
 You can leave all the other options unchecked during install.
 
@@ -61,7 +61,7 @@ Also check *Enable Pre-release Packages* (and confirm), as well as *Show depende
 
 Hit *Save* and close the window. Now you'll add VPE's HDRP package, which will automatically pull in the core package and the assets package.
 
-Open the package manager by clicking on *Window -> Package Management -> Package Manager*. Then click on the "plus" icon on the top left corner of the window, and choose *Add package by name..*.
+Open the package manager by clicking on *Window -> Package Management -> Package Manager*. Then click on the "plus" icon on the top left corner of the window, and choose *Install package by name...*.
 
 <p><img alt="Package Manager" width="237" src="unity-package-manager.png"/></p>
 
@@ -70,5 +70,16 @@ There, enter `org.visualpinball.engine.unity.hdrp` and click *Install*. This wil
 When complete, you should now have a *Pinball* menu in the editor, and you should see the following new packages in the package manager (version numbers will vary):
 
 <p><img alt="Unity Input System Warning" width="907" src="unity-packages-after-installation.png" /></p>
+
+## PinMAME Package
+
+What you've installed so far lets you build and play a table, but it doesn't include PinMAME, the emulator that runs the ROM of an existing game. If your table is driven by a ROM, or if you open somebody else's table that is, your project also needs VPE's PinMAME package. It's a separate package that neither the HDRP nor the URP package pulls in.
+
+You install it the same way: In the package manager, click on the "plus" icon, choose *Install package by name...*, enter `org.visualpinball.engine.pinmame` and click *Install*. The scoped registry you've added above already covers it.
+
+Install it before you open or import a table that uses PinMAME. The [PinMAME setup](xref:pinmame_setup) then explains where to set the folder containing your ROMs, and how to add PinMAME to a table of your own.
+
+> [!NOTE]
+> The other gamelogic engines described under [Plugins](xref:plugins_index) come as separate packages as well.
 
 Now that VPE is installed let's [import a table](xref:setup-running-vpe)!
