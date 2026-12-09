@@ -26,16 +26,21 @@ namespace VisualPinball.Unity
 	/// The synthetic source is the auto plunger's Launch Ball press: a
 	/// pull-and-release of the analog plunger holds Launch Ball for 100 ms. If the
 	/// player holds the real button at the same time, releasing either one must
-	/// not release the other.
+	/// not release the other.<br/>
+	/// The physical state has two sources that take turns: the Unity Input
+	/// System's key, and what native input reports for the action from the keys
+	/// and buttons the host bound to it. They are kept apart, so that a hold of
+	/// one still lets go after the other took over.
 	/// </remarks>
 	internal sealed class InputActionHoldAggregator
 	{
 		private readonly Dictionary<string, bool> _physical = new();
+		private readonly Dictionary<string, bool> _native = new();
 		private readonly Dictionary<string, bool> _synthetic = new();
 
 		public bool IsPressed(string action)
 		{
-			return Get(_physical, action) || Get(_synthetic, action);
+			return Get(_physical, action) || Get(_native, action) || Get(_synthetic, action);
 		}
 
 		/// <summary>
@@ -45,6 +50,15 @@ namespace VisualPinball.Unity
 		public bool SetPhysical(string action, bool pressed, out bool effective)
 		{
 			return Set(_physical, action, pressed, out effective);
+		}
+
+		/// <summary>
+		/// Records an edge reported by native input.
+		/// </summary>
+		/// <returns>True if the combined state changed to <paramref name="effective"/>.</returns>
+		public bool SetNative(string action, bool pressed, out bool effective)
+		{
+			return Set(_native, action, pressed, out effective);
 		}
 
 		/// <summary>
