@@ -187,6 +187,8 @@ namespace VisualPinball.Unity
 			Logger.Info("Loading table {Title} from {File} ({SizeMb:0.0} MB)", title, System.IO.Path.GetFileName(path), attempt.Size / 1048576.0);
 			attempt.Publish(log: false);
 			attempt.ComputeFingerprintAsync();
+			// what is plugged in as the table starts, for an error it runs into; on a worker thread
+			ConnectedDevices.RefreshInBackground();
 			return attempt;
 		}
 
