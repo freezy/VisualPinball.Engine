@@ -266,7 +266,7 @@ namespace VisualPinball.Unity.Editor
 			var splineTrs = knot.SplineInfo.LocalToWorld;
 			var splineTrsInv = math.inverse(splineTrs);
 			var splinePosition = splineTrs.c3.xyz;
-			var splineRotation = new quaternion(splineTrs);
+			var splineRotation = (quaternion)((Matrix4x4)splineTrs).rotation;
 			var unscaledTarget = splinePosition + math.rotate(splineRotation,
 				math.transform(splineTrsInv, targetPosition));
 			var unscaledKnot = splinePosition + math.rotate(splineRotation,

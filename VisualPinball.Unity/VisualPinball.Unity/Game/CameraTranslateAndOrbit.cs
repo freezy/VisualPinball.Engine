@@ -309,7 +309,7 @@ public class CameraTranslateAndOrbit : MonoBehaviour
 				_mouse1StartPosition = _mouse.position.ReadValue();
 				_isTrackingMouse1 = true;
 				if (_playfield == null) {
-					var playfield = player != null ? player.GetComponentInChildren<PlayfieldComponent>() : FindFirstObjectByType<PlayfieldComponent>();
+					var playfield = player != null ? player.GetComponentInChildren<PlayfieldComponent>() : FindAnyObjectByType<PlayfieldComponent>();
 					_playfield = playfield != null ? playfield.transform : null;
 				}
 			}

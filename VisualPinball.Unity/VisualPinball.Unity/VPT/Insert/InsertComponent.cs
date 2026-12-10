@@ -66,7 +66,7 @@ namespace VisualPinball.Unity
 		}
 
 		private const string MeshNamePrefix = "Insert (generated) ";
-		private string MeshName => MeshNamePrefix + GetEntityId();
+		private string MeshName => MeshNamePrefix + EntityId.ToULong(GetEntityId());
 
 		#region Data
 

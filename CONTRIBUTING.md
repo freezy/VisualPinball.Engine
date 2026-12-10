@@ -17,8 +17,8 @@ and let our peers review the code before it gets merged.
 
 It's preferred to make the automated tests run when creating your PR. Since Unity needs a license key (which can be obtained with a free account), you'll need to configure your fork to use the correct secrets.  You will need to use a Personal license and request a key on behalf of GitHub:
 
-1. Run the `License` workflow by clicking the `Run workflow` button in the `Actions` tab. When the workflow completes, download and unzip the `Unity_v6000.5.0f1.alf` artifact.
-2. Visit [license.unity3d.com](https://license.unity3d.com), sign in, and upload the `Unity_v6000.5.0f1.alf` file.
+1. Run the `License` workflow by clicking the `Run workflow` button in the `Actions` tab. When the workflow completes, download and unzip the `Unity_v6000.7.0f1.alf` artifact.
+2. Visit [license.unity3d.com](https://license.unity3d.com), sign in, and upload the `Unity_v6000.7.0f1.alf` file.
 3. You should now receive your license file (`Unity_v6000.x.ulf`) as a download.
 4. Open `Github` > `<Your repository>` > `Settings` > `Secrets`
 - Create the following secret:

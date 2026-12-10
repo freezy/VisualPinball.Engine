@@ -82,7 +82,7 @@ Render premultiplied RGBA in the SDR encoding you want on screen. `Configure` ca
 
 ### Windows
 
-Run `Windows/Build.ps1` from PowerShell with the Visual Studio C++ x64 toolchain and a Windows SDK installed. `-UnityEditor` accepts the installed Editor directory containing `Data/PluginAPI` (default: 6000.5.0f1). The script compiles with C++17, `/W4 /WX`, writes `VisualPinball.Unity/Plugins/win-x64/VisualPinballNativeWindows.dll` and keeps intermediates in `Windows/obj`. Use `-OutputPath` to stage a build elsewhere when Unity has loaded and locked the DLL.
+Run `Windows/Build.ps1` from PowerShell with the Visual Studio C++ x64 toolchain and a Windows SDK installed. `-UnityEditor` accepts the installed Editor directory containing `Data/PluginAPI` (default: 6000.7.0f1). The script compiles with C++17, `/W4 /WX`, writes `VisualPinball.Unity/Plugins/win-x64/VisualPinballNativeWindows.dll` and keeps intermediates in `Windows/obj`. Use `-OutputPath` to stage a build elsewhere when Unity has loaded and locked the DLL.
 
 `./Build.ps1 -Test` builds and runs the fixture. It checks real D3D11 and D3D12 presentation, exact signed coordinates, DPI, hidden creation, placement hit-testing, z-order commands (including that `Configure` can undo a topmost state set through z-order), resize, source detach, idempotent destruction, nested modal message loops, pending D3D12 retirement before the frame fence, four-corner orientation with and without flip, and a test-only GPU readback of an exact premultiplied green128/alpha128 pixel for BGRA UNORM, RGBA/BGRA typeless and RGBA/BGRA sRGB sources.
 
@@ -91,7 +91,7 @@ Run `Windows/Build.ps1` from PowerShell with the Visual Studio C++ x64 toolchain
 The `Desktop` folder is a CMake project (3.22+). Point `UNITY_PLUGIN_API` at the Unity Editor's `PluginAPI` directory. With `VPNW_DEPLOY` (default on), the library is copied to `VisualPinball.Unity/Plugins/osx` or `VisualPinball.Unity/Plugins/linux-x64`.
 
 ```sh
-cmake -S VisualPinball.Native~/NativeWindows/Desktop -B VisualPinball.Native~/NativeWindows/Desktop/obj -DUNITY_PLUGIN_API="/Applications/Unity/Hub/Editor/6000.5.0f1/Unity.app/Contents/PluginAPI"
+cmake -S VisualPinball.Native~/NativeWindows/Desktop -B VisualPinball.Native~/NativeWindows/Desktop/obj -DUNITY_PLUGIN_API="/Applications/Unity/Hub/Editor/6000.7.0f1/Unity.app/Contents/PluginAPI"
 cmake --build VisualPinball.Native~/NativeWindows/Desktop/obj --config Release
 VisualPinball.Native~/NativeWindows/Desktop/obj/NativeWindowTests
 ```

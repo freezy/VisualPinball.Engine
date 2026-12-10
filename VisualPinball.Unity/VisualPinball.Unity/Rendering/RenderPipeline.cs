@@ -91,7 +91,7 @@ namespace VisualPinball.Unity
 				if (_current == null) {
 					Logger.Debug("Detecting render pipeline...");
 					var t = typeof(IRenderPipeline);
-					var pipelines = AppDomain.CurrentDomain.GetAssemblies()
+					var pipelines = UnityEngine.Assemblies.CurrentAssemblies.GetLoadedAssemblies()
 						.Where(x => x.FullName.StartsWith("VisualPinball."))
 						.SelectMany(x => x.GetTypes())
 						.Where(x => x.IsClass && t.IsAssignableFrom(x))

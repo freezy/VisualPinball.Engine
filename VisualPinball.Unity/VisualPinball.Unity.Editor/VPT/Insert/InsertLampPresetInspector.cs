@@ -23,7 +23,7 @@ namespace VisualPinball.Unity.Editor
 				EditorGUILayout.HelpBox("Give the lamp a name to list it in the Insert Light's Lamp Preset dropdown.", MessageType.Info);
 				return;
 			}
-			var followers = Object.FindObjectsByType<InsertLightComponent>(FindObjectsInactive.Include, FindObjectsSortMode.None)
+			var followers = Object.FindObjectsByType<InsertLightComponent>(FindObjectsInactive.Include)
 				.Where(light => light.Lamp == preset.LampName)
 				.ToArray();
 			var stale = followers.Count(light => InsertLampPresets.Differs(light, preset));

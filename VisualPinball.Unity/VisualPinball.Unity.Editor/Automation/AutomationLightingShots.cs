@@ -155,7 +155,7 @@ namespace VisualPinball.Unity.Editor
 			return material;
 		}
 
-		private static InsertComponent Find(string name) => Object.FindObjectsByType<InsertComponent>(FindObjectsInactive.Include, FindObjectsSortMode.None).First(i => i.name.Contains(name));
+		private static InsertComponent Find(string name) => Object.FindObjectsByType<InsertComponent>(FindObjectsInactive.Include).First(i => i.name.Contains(name));
 
 		private static IEnumerable<InsertComponent> Both => new[] { _insert, _unlit }.Where(i => i != null);
 

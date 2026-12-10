@@ -100,7 +100,7 @@ namespace VisualPinball.Unity.Test
 				var importTask = new PackageReader(packagePath).ImportIntoScene(tableName);
 				while (!importTask.IsCompleted) { yield return null; }
 				if (importTask.IsFaulted) { throw importTask.Exception!.GetBaseException(); }
-				foreach (var table in Object.FindObjectsByType<TableComponent>(FindObjectsSortMode.None)) {
+				foreach (var table in Object.FindObjectsByType<TableComponent>()) {
 					if (table.gameObject != source && table.name == tableName) { imported = table.gameObject; break; }
 				}
 				Assert.That(imported, Is.Not.Null);

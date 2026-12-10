@@ -41,7 +41,7 @@ namespace VisualPinball.Unity
 		where TData : ItemData
 		where TMainComponent : MainComponent<TData>
 	{
-		[SerializeReference]
+		[SerializeField]
 		public PhysicsMaterialAsset PhysicsMaterial;
 
 		[SerializeField]

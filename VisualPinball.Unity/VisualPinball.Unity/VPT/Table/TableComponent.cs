@@ -34,7 +34,7 @@ namespace VisualPinball.Unity
 	[AddComponentMenu("Pinball/Table")]
 	public class TableComponent : MainRenderableComponent<TableData>, IPackable
 	{
-		[SerializeReference] public LegacyContainer LegacyContainer;
+		[SerializeField] public LegacyContainer LegacyContainer;
 		[SerializeReference] public MappingConfig MappingConfig = new MappingConfig();
 
 		[SerializeField] public SerializableDictionary<string, string> TableInfo = new SerializableDictionary<string, string>();

@@ -35,7 +35,7 @@ namespace VisualPinball.Unity
 				if (HasSelectedTable) {
 					return _selectedTable;
 				}
-				var selectedTable = Object.FindObjectOfType<TableComponent>();
+				var selectedTable = Object.FindAnyObjectByType<TableComponent>();
 				if (selectedTable) {
 					SetSelectedTable(selectedTable);
 				}

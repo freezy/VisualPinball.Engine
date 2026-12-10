@@ -193,7 +193,7 @@ namespace VisualPinball.Unity.Test
 				Assert.That(exported, Is.InRange(exportStarted, DateTime.UtcNow.AddSeconds(1)));
 				Assert.That(table.Metadata.ExportDate, Is.Null);
 				var import = new PackageReader(path).ImportIntoScene(name); while (!import.IsCompleted) yield return null; import.GetAwaiter().GetResult();
-				imported = Object.FindObjectsByType<TableComponent>(FindObjectsInactive.Include, FindObjectsSortMode.None).Single(t => t != table && t.gameObject != runtime).gameObject;
+				imported = Object.FindObjectsByType<TableComponent>(FindObjectsInactive.Include).Single(t => t != table && t.gameObject != runtime).gameObject;
 				var derivative = imported.GetComponent<TableComponent>();
 				Assert.That(derivative.Provenance.TableId, Is.Not.EqualTo(original.TableId)); Assert.That(derivative.Metadata.Version, Is.EqualTo("1.0.0"));
 				Assert.That(derivative.Provenance.Credits.Single().Version, Is.EqualTo("1.2.0"));
@@ -216,7 +216,7 @@ namespace VisualPinball.Unity.Test
 				var table = source.AddComponent<TableComponent>(); table.RestoreProvenance(TableProvenance.New());
 				var export = new PackageWriter(source).WritePackageAsync(path); while (!export.IsCompleted) yield return null; export.GetAwaiter().GetResult();
 				var import = new PackageReader(path).ImportMaterialsOnly(name); while (!import.IsCompleted) yield return null; import.GetAwaiter().GetResult();
-				var component = Object.FindObjectsByType<TableComponent>(FindObjectsInactive.Include, FindObjectsSortMode.None).Single(t => t != table);
+				var component = Object.FindObjectsByType<TableComponent>(FindObjectsInactive.Include).Single(t => t != table);
 				diagnostic = component.gameObject;
 				Assert.That(component.Provenance.Kind, Is.EqualTo("diagnostic"));
 				var refused = new PackageWriter(diagnostic).WritePackageAsync(Path.Combine(_cache, "refused.vpe")); while (!refused.IsCompleted) yield return null;

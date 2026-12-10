@@ -158,8 +158,7 @@ namespace VisualPinball.Unity
 			}
 
 			if (includeSceneUniqueness && spanResolved && errors.Count == 0) {
-				foreach (var other in FindObjectsByType<RubberSlingshotComponent>(
-					FindObjectsInactive.Include, FindObjectsSortMode.None)) {
+				foreach (var other in FindObjectsByType<RubberSlingshotComponent>(FindObjectsInactive.Include)) {
 					if (other == this || other.Rubber != Rubber
 						|| !other.TryResolveSpan(out var otherResolved, out _)) {
 						continue;
@@ -340,8 +339,7 @@ namespace VisualPinball.Unity
 			if (!_motionController) {
 				return Array.Empty<MotionTransformComponent>();
 			}
-			return FindObjectsByType<MotionTransformComponent>(FindObjectsInactive.Include,
-					FindObjectsSortMode.None)
+			return FindObjectsByType<MotionTransformComponent>(FindObjectsInactive.Include)
 				.Where(follower => follower._emitter
 					? follower._emitter == _motionController
 					: follower.GetComponentsInParent<IAnimationValueEmitter>(true)

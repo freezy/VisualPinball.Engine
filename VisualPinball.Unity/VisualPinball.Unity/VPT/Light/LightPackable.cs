@@ -131,13 +131,17 @@ namespace VisualPinball.Unity
 				Path = nodeId == null ? light.transform.GetPath(root) : null,
 				Enabled = light.enabled,
 				Type = (int)light.type,
-				Shape = (int)light.shape,
+				Shape = light.type switch {
+					LightType.Pyramid => 1,
+					LightType.Box => 2,
+					_ => 0,
+				},
 				Color = light.color,
 				Intensity = light.intensity,
 				Range = light.range,
 				SpotAngle = light.spotAngle,
 				InnerSpotAngle = light.innerSpotAngle,
-				CookieSize = light.cookieSize,
+				CookieSize = light.cookieSize2D.x,
 				AreaSize = new PackableFloat2(light.areaSize.x, light.areaSize.y),
 				BounceIntensity = light.bounceIntensity,
 				ColorTemperature = light.colorTemperature,
@@ -159,13 +163,20 @@ namespace VisualPinball.Unity
 
 		public void Apply(Light light)
 		{
-			light.type = (LightType)Type;
-			light.shape = (LightShape)Shape;
+			var lightType = (LightType)Type;
+			if (lightType == LightType.Spot) {
+				lightType = Shape switch {
+					1 => LightType.Pyramid,
+					2 => LightType.Box,
+					_ => LightType.Spot,
+				};
+			}
+			light.type = lightType;
 			light.color = Color;
 			light.range = Range;
 			light.spotAngle = SpotAngle;
 			light.innerSpotAngle = InnerSpotAngle;
-			light.cookieSize = CookieSize;
+			light.cookieSize2D = new Vector2(CookieSize, CookieSize);
 			light.areaSize = new Vector2(AreaSize.X, AreaSize.Y);
 			light.bounceIntensity = BounceIntensity;
 			light.colorTemperature = ColorTemperature;
