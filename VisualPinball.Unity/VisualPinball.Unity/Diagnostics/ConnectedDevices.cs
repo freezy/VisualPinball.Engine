@@ -184,7 +184,9 @@ namespace VisualPinball.Unity
 		/// </summary>
 		/// <param name="readAt">When the list was read.</param>
 		/// <param name="older">Whether it is the last list, not one read now.</param>
-		/// <param name="order">The number of the reading the list is of: higher is newer.</param>
+		/// <param name="order">The number of the reading the list is of: higher is newer. The last list, given for a reading
+		/// that timed out, is numbered just below that reading: above every reading that ended before, a failed one
+		/// included, and below the list the reading may still give; or as itself, if it is that reading's list.</param>
 		internal static DeviceList Read(int timeoutMs, out DateTime readAt, out bool older, out long order)
 		{
 			readAt = DateTime.UtcNow;
@@ -207,16 +209,17 @@ namespace VisualPinball.Unity
 				return Failed(e);
 			}
 			Logger.Warn("The system did not list its devices within {Timeout} ms.", timeoutMs);
+			// below the list this reading may still give
+			order--;
 			lock (Lock) {
 				if (_last != null) {
 					readAt = _lastAt;
 					older = true;
-					order = _lastOrder;
+					// the reading may have ended meanwhile, and its list is newer than the one before it
+					order = Math.Max(order, _lastOrder);
 					return _last;
 				}
 			}
-			// below the list this reading may still give
-			order--;
 			return new DeviceList { Note = $"not listed: the system did not answer within {timeoutMs} ms" };
 		}
 
