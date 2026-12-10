@@ -58,7 +58,10 @@ namespace VisualPinball.Unity
 		{
 			var usb = root + "/bus/usb/devices";
 			if (!_files.IsFolder(usb)) {
-				_list.Note = "not listed: sysfs has no USB devices folder";
+				// USB turned off, as with usbcore.nousb: the serial ports on the board and the other HID devices are still there
+				_list.Source = "linux sysfs, which has no USB devices folder";
+				ReadOtherHid(root + "/bus/hid/devices");
+				ReadOtherPorts(root + "/class/tty");
 				return _list;
 			}
 			foreach (var path in _files.Entries(usb)) {
@@ -169,8 +172,10 @@ namespace VisualPinball.Unity
 			}
 			foreach (var path in _files.Entries(folder)) {
 				var name = Name(path);
-				// consoles and pseudo terminals have no device behind them
-				if (_claimed.Contains(name) || !_files.IsFolder(path + "/device")) {
+				// consoles and pseudo terminals have no device behind them; a Bluetooth port may have none either, it is
+				// listed while it is bound
+				var bluetooth = name.StartsWith("rfcomm", StringComparison.Ordinal);
+				if (_claimed.Contains(name) || !bluetooth && !_files.IsFolder(path + "/device")) {
 					continue;
 				}
 				if (name.StartsWith("ttyS", StringComparison.Ordinal)) {
@@ -181,7 +186,7 @@ namespace VisualPinball.Unity
 					}
 				}
 				var onUsb = name.StartsWith("ttyUSB", StringComparison.Ordinal) || name.StartsWith("ttyACM", StringComparison.Ordinal);
-				_list.Ports.Add(new SerialPort { Name = name, Bus = onUsb ? "usb" : name.StartsWith("rfcomm", StringComparison.Ordinal) ? "bluetooth" : "not on usb" });
+				_list.Ports.Add(new SerialPort { Name = name, Bus = onUsb ? "usb" : bluetooth ? "bluetooth" : "not on usb" });
 			}
 		}
 
@@ -210,6 +215,8 @@ namespace VisualPinball.Unity
 			}
 			int page = 0, usage = 0, depth = 0;
 			var hasUsage = false;
+			// what Push saves of the global items and Pop restores: of them, only the usage page matters here
+			var pages = new Stack<int>();
 			for (var i = 0; i < descriptor.Length;) {
 				var prefix = descriptor[i];
 				if (prefix == 0xFE) {
@@ -231,6 +238,14 @@ namespace VisualPinball.Unity
 				switch (prefix & 0xFC) {
 					case 0x04: // usage page
 						page = data & 0xFFFF;
+						break;
+					case 0xA4: // push
+						pages.Push(page);
+						break;
+					case 0xB4: // pop
+						if (pages.Count > 0) {
+							page = pages.Pop();
+						}
 						break;
 					case 0x08: // usage; four bytes carry their page
 						// only the first of a collection's usages names it

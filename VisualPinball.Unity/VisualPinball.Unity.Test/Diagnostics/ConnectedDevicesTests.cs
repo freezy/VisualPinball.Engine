@@ -127,6 +127,8 @@ namespace VisualPinball.Unity.Test
 			};
 
 			LinuxSysfsDevices.HidUsages(descriptor).Select(DeviceListFormat.Usage).Should().Equal("0001:0004 joystick", "FF00:0001", "000C:0001 consumer");
+			// Pop restores the page Push saved
+			LinuxSysfsDevices.HidUsages(new byte[] { 0x05, 0x01, 0xA4, 0x05, 0x0C, 0xB4, 0x09, 0x04, 0xA1, 0x01, 0xC0 }).Select(DeviceListFormat.Usage).Should().Equal("0001:0004 joystick");
 			LinuxSysfsDevices.HidUsages(null).Should().BeEmpty();
 			// cut off in the middle of an item
 			LinuxSysfsDevices.HidUsages(new byte[] { 0x05, 0x01, 0x09, 0x05, 0xA1 }).Should().BeEmpty();
@@ -207,6 +209,7 @@ namespace VisualPinball.Unity.Test
 
 			DeviceListFormat.Name("PinOne", personal).Should().Be("\"PinOne\"");
 			DeviceListFormat.Name("Jane's Keyboard", null).Should().Be(DeviceListFormat.Withheld);
+			DeviceListFormat.Name("Jane's\tKeyboard", null).Should().Be(DeviceListFormat.Withheld);
 			DeviceListFormat.Name("Keyboard of Jane\u2019s", null).Should().Be(DeviceListFormat.Withheld);
 			DeviceListFormat.Name("JANE Phone", personal).Should().Be(DeviceListFormat.Withheld);
 			DeviceListFormat.Name("Camera on janes-pc", personal).Should().Be(DeviceListFormat.Withheld);
@@ -325,13 +328,15 @@ namespace VisualPinball.Unity.Test
 			files.Add(tty + "/ttyACM0/device", ("uevent", ""));
 			files.Add(tty + "/ttyUSB0/device", ("uevent", ""));
 			files.Add(tty + "/rfcomm0/device", ("uevent", ""));
+			// bound to a link that has no device of its own
+			files.Add(tty + "/rfcomm1", ("dev", "216:1"));
 
 			var lines = DeviceListFormat.Lines(LinuxSysfsDevices.Read(files)).Select(l => l.Key + ": " + l.Value).ToList();
 
 			lines.Should().Equal(
 				"source: linux sysfs",
 				"usb: 2 devices, 1 hub, 1 root hub",
-				"ports: rfcomm0 = bluetooth; ttyACM0 = usb 0E8F:9207 if 0; ttyS0 = not on usb; ttyUSB0 = usb 0403:6001",
+				"ports: rfcomm0 = bluetooth; rfcomm1 = bluetooth; ttyACM0 = usb 0E8F:9207 if 0; ttyS0 = not on usb; ttyUSB0 = usb 0403:6001",
 				"usb 0403:6001: \"FT232R USB UART\" by \"FTDI\", rev 0600, vendor, driver ftdi_sio, port ttyUSB0, at bus 1 port 3.1",
 				"usb 0E8F:9207: \"PinOne\" by \"Clev Soft\", rev 0100, composite, at bus 1 port 2; "
 					+ "if 0: cdc, driver cdc_acm, port ttyACM0; if 1: cdc-data, driver cdc_acm; if 2: hid, driver usbhid, usage 0001:0004 joystick",
@@ -348,7 +353,15 @@ namespace VisualPinball.Unity.Test
 		[Test]
 		public void ShouldSayThatSysfsHasNoUsbFolder()
 		{
-			LinuxSysfsDevices.Read(new FakeSysfs()).Note.Should().Be("not listed: sysfs has no USB devices folder");
+			var files = new FakeSysfs();
+			files.Add("/sys/class/tty/ttyS0", ("type", "4\n"));
+			files.Add("/sys/class/tty/ttyS0/device", ("uevent", ""));
+
+			var list = LinuxSysfsDevices.Read(files);
+
+			list.Note.Should().BeNull("the ports on the board are listed without USB");
+			DeviceListFormat.Lines(list).Select(l => l.Key + ": " + l.Value).Should().Equal(
+				"source: linux sysfs, which has no USB devices folder", "usb: 0 devices, 0 hubs, 0 root hubs", "ports: ttyS0 = not on usb");
 		}
 
 		[Test]

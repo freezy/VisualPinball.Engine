@@ -372,6 +372,8 @@ namespace VisualPinball.Unity
 			if (quoted == null) {
 				return null;
 			}
+			// all of it, with its tabs and line breaks as the spaces they are written as
+			text = new string(text.Select(c => char.IsWhiteSpace(c) || char.IsControl(c) ? ' ' : c).ToArray()).Trim();
 			if (text.IndexOf("'s ", StringComparison.OrdinalIgnoreCase) >= 0 || text.IndexOf("\u2019s ", StringComparison.OrdinalIgnoreCase) >= 0
 				|| text.EndsWith("'s", StringComparison.OrdinalIgnoreCase) || text.EndsWith("\u2019s", StringComparison.OrdinalIgnoreCase)) {
 				return Withheld;
