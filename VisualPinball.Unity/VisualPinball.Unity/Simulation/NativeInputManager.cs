@@ -334,19 +334,40 @@ namespace VisualPinball.Unity.Simulation
 		{
 			if (!_polling || !_hasNativeControlBindings) return 0;
 			if (_hasNativeCaptureFilter) return NativeInputApi.VpeInputReadControlCapture(controls, controls.Length);
-			// A plugin without the capture filter hands back whatever moved first. Turn down what the filter doesn't
-			// take and listen again.
+			// A plugin without the capture filter hands back whatever moved first.
 			var count = global::System.Math.Min(
 				NativeInputApi.VpeInputReadControlCapture(_unfilteredCapture, _unfilteredCapture.Length), _unfilteredCapture.Length);
-			for (var i = 0; i < count; i++) {
-				if (_captureFilter.Takes(_unfilteredCapture[i])) continue;
-				_ignoredCapture[0] = _unfilteredCapture[i];
-				_ignoredCaptures++;
+			var taken = FilterCompletedCapture(_captureFilter, _captureMode, _unfilteredCapture, count,
+				out var rejected, out var lastRejected);
+			if (taken < 0) {
+				_ignoredCapture[0] = lastRejected;
+				_ignoredCaptures += rejected;
 				NativeInputApi.VpeInputStartControlCapture(_captureMode);
 				return 0;
 			}
-			Array.Copy(_unfilteredCapture, controls, global::System.Math.Min(count, controls.Length));
-			return count;
+			Array.Copy(_unfilteredCapture, controls, global::System.Math.Min(taken, controls.Length));
+			return taken;
+		}
+
+		/// <summary>
+		/// What a plugin without the capture filter does with a completed capture: moves the controls
+		/// <paramref name="filter"/> takes to the front of <paramref name="controls"/> and returns their number, or -1
+		/// when what is left is no answer and the capture listens again: nothing, or a single control for a combo
+		/// (<paramref name="mode"/> 2). <paramref name="rejected"/> counts the controls left out,
+		/// <paramref name="lastRejected"/> is the last of them.
+		/// </summary>
+		internal static int FilterCompletedCapture(NativeInputApi.InputCaptureFilter filter, int mode,
+			NativeInputApi.InputControlBinding[] controls, int count, out int rejected,
+			out NativeInputApi.InputControlBinding lastRejected)
+		{
+			var taken = 0;
+			lastRejected = default;
+			for (var i = 0; i < count; i++) {
+				if (filter.Takes(controls[i])) controls[taken++] = controls[i];
+				else lastRejected = controls[i];
+			}
+			rejected = count - taken;
+			return rejected > 0 && taken < mode ? -1 : taken;
 		}
 
 		/// <summary>
@@ -360,6 +381,7 @@ namespace VisualPinball.Unity.Simulation
 		/// Counts the controls that became active since the capture started without being captured: those its filter
 		/// doesn't take and, with a plugin that has the capture filter, a control let go on its own while a combo is
 		/// captured. <paramref name="control"/> is the latest of them. Stays readable after the capture ended.
+		/// A plugin without the capture filter only counts what made the capture listen again.
 		/// </summary>
 		public int ReadIgnoredControlCapture(out NativeInputApi.InputControlBinding control)
 		{
