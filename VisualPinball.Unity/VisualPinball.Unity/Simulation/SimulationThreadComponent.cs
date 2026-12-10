@@ -528,6 +528,17 @@ namespace VisualPinball.Unity.Simulation
 		// a later wait for a thread that the first one gave up on
 		private bool FinishStop(int timeoutMs) => _stoppingThread.Stop(timeoutMs) && Stopped();
 
+		// runs the given thread as StartSimulation would, without a table, so a test can hold it
+		internal void StartForTests(PhysicsEngine physicsEngine, SimulationThread thread)
+		{
+			_physicsEngine = physicsEngine;
+			_physicsEngine.SetExternalTiming(true);
+			_physicsEngine.SetSimulationState(thread.SharedState);
+			_simulationThread = thread;
+			thread.Start();
+			_started = true;
+		}
+
 		private bool Stopped()
 		{
 			// the physics lets go of the shared state before it's freed
