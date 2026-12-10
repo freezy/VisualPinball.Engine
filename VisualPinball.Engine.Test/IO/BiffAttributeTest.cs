@@ -15,12 +15,15 @@
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 using System;
+using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Text;
 using NUnit.Framework;
 using VisualPinball.Engine.IO;
 using VisualPinball.Engine.Math;
 using VisualPinball.Engine.VPT;
+using VisualPinball.Engine.VPT.Table;
 
 namespace VisualPinball.Engine.Test.IO
 {
@@ -128,6 +131,127 @@ namespace VisualPinball.Engine.Test.IO
 					throw new Exception($"BiffBits of {biffDataType.FullName}.{member.Name} ({attr.Name}) must be of type Bitmap, but is {memberType.Name}.");
 				}
 			});
+		}
+
+		[Test]
+		public void ShouldEncodeAndDecodeAllLatin1Bytes()
+		{
+			var expectedBytes = Enumerable.Range(0, 256).Select(i => (byte)i).ToArray();
+			var input = new string(expectedBytes.Select(b => (char)b).ToArray());
+
+			var narrow = WriteBiffString(input, isWide: false);
+			Assert.That(narrow.RecordLength, Is.EqualTo(4 + 4 + expectedBytes.Length));
+			Assert.That(narrow.PayloadLength, Is.EqualTo(expectedBytes.Length));
+			Assert.That(narrow.Payload, Is.EqualTo(expectedBytes));
+			Assert.That(ReadBiffString(narrow.RecordData, isWide: false), Is.EqualTo(input));
+
+			var wide = WriteBiffString(input, isWide: true);
+			var expectedWide = expectedBytes.SelectMany(b => new byte[] { b, 0x00 }).ToArray();
+			Assert.That(wide.RecordLength, Is.EqualTo(4 + 4 + expectedWide.Length));
+			Assert.That(wide.PayloadLength, Is.EqualTo(expectedWide.Length));
+			Assert.That(wide.Payload, Is.EqualTo(expectedWide));
+			Assert.That(ReadBiffString(wide.RecordData, isWide: true), Is.EqualTo(input));
+		}
+
+		[Test]
+		public void ShouldPreserveIso88591BestFitMappings()
+		{
+			const string input = "\u0152\u0141\u0100\u0153\u0142\u0101\u0110\u0111\u0131\u0192\u2018\u2019\u201C\u201D\u2013\u2014\u2026\u2122\u2039\u203A\uFF01\uFF21\uFF10\uFF5E\u20AC\u03A9\u4E2D\U0001F3B1";
+			var expected = Encoding.ASCII.GetBytes("OLAolaDdif''\"\"--.T<>!A0~?????");
+
+			var narrow = WriteBiffString(input, isWide: false);
+			Assert.That(narrow.PayloadLength, Is.EqualTo(expected.Length));
+			Assert.That(narrow.Payload, Is.EqualTo(expected));
+			Assert.That(ReadBiffString(narrow.RecordData, isWide: false), Is.EqualTo("OLAolaDdif''\"\"--.T<>!A0~?????"));
+
+			var wide = WriteBiffString(input, isWide: true);
+			Assert.That(wide.PayloadLength, Is.EqualTo(expected.Length * 2));
+			Assert.That(ReadBiffString(wide.RecordData, isWide: true), Is.EqualTo("OLAolaDdif''\"\"--.T<>!A0~?????"));
+		}
+
+		[Test]
+		public void ShouldHandleNullEmptyAndStringRecordLengths()
+		{
+			var nullHolder = new TestBiffStringData { Value = null };
+			var attr = CreateStringAttribute(nameof(TestBiffStringData.Value), isWide: false);
+			using (var ms = new MemoryStream())
+			using (var writer = new BinaryWriter(ms)) {
+				attr.Write(nullHolder, writer, null);
+				Assert.That(ms.Length, Is.EqualTo(0));
+			}
+
+			var nullArrayHolder = new TestBiffStringData { Values = new string[] { null } };
+			var arrayAttr = CreateStringAttribute(nameof(TestBiffStringData.Values), isWide: false);
+			using (var ms = new MemoryStream())
+			using (var writer = new BinaryWriter(ms)) {
+				arrayAttr.Write(nullArrayHolder, writer, null);
+				var raw = ms.ToArray();
+				Assert.That(BitConverter.ToInt32(raw, 0), Is.EqualTo(8));
+				Assert.That(BitConverter.ToInt32(raw, 8), Is.EqualTo(0));
+			}
+
+			var emptyNarrow = WriteBiffString(string.Empty, isWide: false);
+			Assert.That(emptyNarrow.RecordLength, Is.EqualTo(8));
+			Assert.That(emptyNarrow.PayloadLength, Is.EqualTo(0));
+			Assert.That(emptyNarrow.Payload, Is.Empty);
+			Assert.That(ReadBiffString(emptyNarrow.RecordData, isWide: false), Is.EqualTo(string.Empty));
+
+			var emptyWide = WriteBiffString(string.Empty, isWide: true);
+			Assert.That(emptyWide.RecordLength, Is.EqualTo(8));
+			Assert.That(emptyWide.PayloadLength, Is.EqualTo(0));
+			Assert.That(emptyWide.Payload, Is.Empty);
+			Assert.That(ReadBiffString(emptyWide.RecordData, isWide: true), Is.EqualTo(string.Empty));
+
+			var lengthAfterTag = WriteBiffString("VPE", isWide: false, lengthAfterTag: true);
+			Assert.That(lengthAfterTag.RecordLength, Is.EqualTo(4));
+			Assert.That(lengthAfterTag.PayloadLength, Is.EqualTo(3));
+			Assert.That(lengthAfterTag.Payload, Is.EqualTo(new byte[] { (byte)'V', (byte)'P', (byte)'E' }));
+			Assert.That(ReadBiffString(lengthAfterTag.Payload, isWide: false, lengthAfterTag: true), Is.EqualTo("VPE"));
+			Assert.That(ReadBiffString(lengthAfterTag.RecordData, isWide: false, hasExplicitLength: true), Is.EqualTo("VPE"));
+		}
+
+		private sealed class TestBiffStringData : BiffData
+		{
+			public string Value;
+			public string[] Values;
+
+			public TestBiffStringData() : base(string.Empty) { }
+			public override void Write(BinaryWriter writer, HashWriter hashWriter) { }
+		}
+
+		private static BiffStringAttribute CreateStringAttribute(string fieldName, bool isWide, bool lengthAfterTag = false, bool hasExplicitLength = false)
+		{
+			return new BiffStringAttribute("TEST") {
+				Field = typeof(TestBiffStringData).GetField(fieldName),
+				IsWideString = isWide,
+				LengthAfterTag = lengthAfterTag,
+				HasExplicitLength = hasExplicitLength
+			};
+		}
+
+		private static (int RecordLength, int PayloadLength, byte[] Payload, byte[] RecordData) WriteBiffString(string value, bool isWide, bool lengthAfterTag = false)
+		{
+			var data = new TestBiffStringData { Value = value };
+			var attr = CreateStringAttribute(nameof(TestBiffStringData.Value), isWide, lengthAfterTag);
+			using var ms = new MemoryStream();
+			using var writer = new BinaryWriter(ms);
+			attr.Write(data, writer, null);
+			var raw = ms.ToArray();
+			var recordLength = BitConverter.ToInt32(raw, 0);
+			var payloadLength = BitConverter.ToInt32(raw, 8);
+			var payload = raw.Skip(12).ToArray();
+			var recordData = raw.Skip(8).ToArray();
+			return (recordLength, payloadLength, payload, recordData);
+		}
+
+		private static string ReadBiffString(byte[] recordData, bool isWide, bool lengthAfterTag = false, bool hasExplicitLength = false)
+		{
+			var data = new TestBiffStringData();
+			var attr = CreateStringAttribute(nameof(TestBiffStringData.Value), isWide, lengthAfterTag: lengthAfterTag, hasExplicitLength: hasExplicitLength);
+			using var ms = new MemoryStream(recordData);
+			using var reader = new BinaryReader(ms);
+			attr.Parse(data, reader, recordData.Length);
+			return data.Value;
 		}
 
 		private static void GetAttributes<T>(Type attributeType, Action<Type, MemberInfo, Type, T> assert) where T: BiffAttribute
