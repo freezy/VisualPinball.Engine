@@ -5,10 +5,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using System;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Reflection;
-using System.Text.RegularExpressions;
 using System.Threading;
+using NLog;
+using NLog.Config;
+using NLog.Targets;
 using NUnit.Framework;
 using UnityEngine;
 using UnityEngine.TestTools;
@@ -27,6 +30,9 @@ namespace VisualPinball.Unity.Test
 		private GameObject _table;
 		private SimulationThread _simulation;
 		private ManualResetEventSlim _hold;
+		private LoggingConfiguration _logConfig;
+		private CapturedLog _log;
+		private LoggingRule _logRule;
 
 		[SetUp]
 		public void SetUp()
@@ -41,6 +47,18 @@ namespace VisualPinball.Unity.Test
 			_simulation = new SimulationThread(_table.AddComponent<PhysicsEngine>(), null, null);
 			_hold = new ManualResetEventSlim(true);
 			_simulation.WorkerStartedForTests = () => _hold.Wait();
+
+			// Engine fixtures replace the logging configuration with one that doesn't reach Unity's
+			// console, so what is logged here is read from a target of its own.
+			if (LogManager.Configuration == null) {
+				LogManager.Configuration = new LoggingConfiguration();
+			}
+			_logConfig = LogManager.Configuration;
+			_log = new CapturedLog { Name = "simulation-stop-test", Layout = "${message}" };
+			_logRule = new LoggingRule("*", LogLevel.Error, LogLevel.Fatal, _log);
+			_logConfig.AddTarget(_log);
+			_logConfig.LoggingRules.Add(_logRule);
+			LogManager.ReconfigExistingLoggers();
 		}
 
 		[TearDown]
@@ -59,6 +77,9 @@ namespace VisualPinball.Unity.Test
 					context.OverlappingColliders = default;
 				}
 				Object.DestroyImmediate(_table);
+				_logConfig.LoggingRules.Remove(_logRule);
+				_logConfig.RemoveTarget(_log.Name);
+				LogManager.ReconfigExistingLoggers();
 				SimulationTrace.Mode = _traceMode;
 				SimulationTrace.SummaryPath = _traceSummaryPath;
 			}
@@ -118,8 +139,8 @@ namespace VisualPinball.Unity.Test
 			_simulation.Start();
 			Assert.That(_simulation.Stop(50), Is.False);
 
-			LogAssert.Expect(LogType.Error, new Regex("Thread still runs"));
-			_simulation.Dispose();
+			LoggingErrors(() => _simulation.Dispose());
+			Assert.That(_log.Lines, Has.Some.Contains("Thread still runs"));
 			Assert.That(_simulation.GetSharedState().CoilStates.IsCreated, Is.True, "the thread may still write the state");
 			Assert.Throws<ObjectDisposedException>(() => _simulation.Start());
 
@@ -136,8 +157,8 @@ namespace VisualPinball.Unity.Test
 			var component = _table.AddComponent<SimulationThreadComponent>();
 			component.StartForTests(physics, _simulation);
 
-			LogAssert.Expect(LogType.Error, new Regex("did not end within"));
-			Assert.That(component.StopSimulation(50), Is.False);
+			Assert.That(LoggingErrors(() => component.StopSimulation(50)), Is.False);
+			Assert.That(_log.Lines, Has.Some.Contains("did not end within"));
 			Assert.That(component.IsRunning, Is.False);
 			Assert.That(component.IsStopping, Is.True);
 			Assert.That(physics.UsesExternalTiming, Is.True, "the physics stays with the thread");
@@ -148,8 +169,8 @@ namespace VisualPinball.Unity.Test
 			Assert.That(component.StopSimulation(), Is.False);
 			Assert.That(watch.ElapsedMilliseconds, Is.LessThan(SimulationThread.DefaultStopTimeoutMs / 2), "a thread an earlier stop gave up on is only checked");
 
-			LogAssert.Expect(LogType.Error, new Regex("Not starting"));
-			component.StartSimulation();
+			LoggingErrors(component.StartSimulation);
+			Assert.That(_log.Lines, Has.Some.Contains("Not starting"));
 			Assert.That(component.IsRunning, Is.False, "no simulation starts next to the thread");
 
 			_hold.Set();
@@ -173,6 +194,34 @@ namespace VisualPinball.Unity.Test
 			Assert.That(physics.UsesExternalTiming, Is.False);
 			Assert.That(Context(physics).SimulationState, Is.Null);
 			Assert.That(_simulation.GetSharedState().CoilStates.IsCreated, Is.False);
+		}
+
+		/// <summary>
+		/// Runs what logs the errors a test expects. They are checked in the captured log: whether they
+		/// also reach Unity's console depends on the logging configuration of the fixtures before this one.
+		/// </summary>
+		private static T LoggingErrors<T>(Func<T> action)
+		{
+			LogAssert.ignoreFailingMessages = true;
+			try {
+				return action();
+			} finally {
+				LogAssert.ignoreFailingMessages = false;
+			}
+		}
+
+		private static void LoggingErrors(Action action) => LoggingErrors(() => { action(); return true; });
+
+		/// <summary>
+		/// The errors logged during a test. Other threads may log while a test reads them.
+		/// </summary>
+		private sealed class CapturedLog : TargetWithLayout
+		{
+			private readonly ConcurrentQueue<string> _lines = new ConcurrentQueue<string>();
+
+			public string[] Lines => _lines.ToArray();
+
+			protected override void Write(LogEventInfo logEvent) => _lines.Enqueue(RenderLogEvent(Layout, logEvent));
 		}
 
 		private static PhysicsEngineContext Context(PhysicsEngine physics) =>
