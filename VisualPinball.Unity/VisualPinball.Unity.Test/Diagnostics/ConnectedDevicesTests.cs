@@ -511,6 +511,7 @@ namespace VisualPinball.Unity.Test
 			ConnectedDevices.Reader = () => first;
 			ConnectedDevices.Read(10000, out _, out var older, out var firstOrder).Should().BeSameAs(first);
 			older.Should().BeFalse();
+			long timedOutOrder;
 
 			ConnectedDevices.Reader = () => {
 				release.Wait(5000);
@@ -519,8 +520,9 @@ namespace VisualPinball.Unity.Test
 			try {
 				ConnectedDevices.Read(50, out _, out older, out var order).Should().BeSameAs(first);
 				older.Should().BeTrue();
-				// it is the first reading's list, which a list read since is newer than, whatever the clock says
-				order.Should().Be(firstOrder);
+				// numbered as the reading that timed out, just below the list it may still give
+				order.Should().BeGreaterThan(firstOrder);
+				timedOutOrder = order;
 
 			} finally {
 				release.Set();
@@ -529,19 +531,20 @@ namespace VisualPinball.Unity.Test
 
 			ConnectedDevices.Read(10000, out _, out older, out var laterOrder);
 			older.Should().BeFalse();
-			laterOrder.Should().BeGreaterThan(firstOrder);
+			laterOrder.Should().BeGreaterThan(timedOutOrder);
 
-			// a reading that failed is not a list to fall back on
+			// a reading that failed is not a list to fall back on, and the last list, given after it, is newer than it
 			ConnectedDevices.Reader = () => throw new InvalidOperationException("no");
-			ConnectedDevices.Read(10000).Note.Should().StartWith("not listed: InvalidOperationException");
+			ConnectedDevices.Read(10000, out _, out _, out var failedOrder).Note.Should().StartWith("not listed: InvalidOperationException");
 			ConnectedDevices.Reader = () => {
 				release.Reset();
 				release.Wait(5000);
 				return new DeviceList();
 			};
 			try {
-				ConnectedDevices.Read(50, out _, out older).Note.Should().BeNull();
+				ConnectedDevices.Read(50, out _, out older, out var fallbackOrder).Note.Should().BeNull();
 				older.Should().BeTrue();
+				fallbackOrder.Should().BeGreaterThan(failedOrder);
 
 			} finally {
 				release.Set();
