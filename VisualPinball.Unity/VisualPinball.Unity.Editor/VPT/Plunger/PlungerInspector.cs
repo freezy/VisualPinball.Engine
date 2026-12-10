@@ -27,6 +27,9 @@ namespace VisualPinball.Unity.Editor
 	{
 		private SerializedProperty _widthProperty;
 		private SerializedProperty _heightProperty;
+		private SerializedProperty _knobProperty;
+		private SerializedProperty _knobAxisProperty;
+		private SerializedProperty _knobTravelProperty;
 
 		protected override void OnEnable()
 		{
@@ -34,6 +37,9 @@ namespace VisualPinball.Unity.Editor
 
 			_widthProperty = serializedObject.FindProperty(nameof(PlungerComponent.Width));
 			_heightProperty = serializedObject.FindProperty(nameof(PlungerComponent.Height));
+			_knobProperty = serializedObject.FindProperty(nameof(PlungerComponent.Knob));
+			_knobAxisProperty = serializedObject.FindProperty(nameof(PlungerComponent.KnobAxis));
+			_knobTravelProperty = serializedObject.FindProperty(nameof(PlungerComponent.KnobTravel));
 		}
 
 		public override void OnInspectorGUI()
@@ -56,6 +62,23 @@ namespace VisualPinball.Unity.Editor
 
 			PropertyField(_widthProperty, rebuildMesh: true);
 			PropertyField(_heightProperty, rebuildMesh: true);
+
+			PropertyField(_knobProperty);
+			if (_knobProperty.hasMultipleDifferentValues || _knobProperty.objectReferenceValue) {
+				// how the knob moves only matters once there is one
+				EditorGUI.indentLevel++;
+				PropertyField(_knobAxisProperty, "Axis");
+				PropertyField(_knobTravelProperty, "Travel");
+				EditorGUI.indentLevel--;
+				if (_knobProperty.objectReferenceValue is Transform knob) {
+					var table = MainComponent.GetComponentInParent<TableComponent>(true);
+					if (MainComponent.transform.IsChildOf(knob)) {
+						EditorGUILayout.HelpBox("The knob can't be the plunger itself or one of its parents: moving it would move the plunger.", MessageType.Warning);
+					} else if (table && !knob.IsChildOf(table.transform)) {
+						EditorGUILayout.HelpBox("The knob isn't part of this table, so it isn't exported with it.", MessageType.Warning);
+					}
+				}
+			}
 
 			base.OnInspectorGUI();
 

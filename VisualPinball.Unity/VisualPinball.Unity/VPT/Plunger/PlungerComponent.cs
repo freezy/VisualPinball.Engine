@@ -20,6 +20,7 @@
 
 using System;
 using System.Collections.Generic;
+using NLog;
 using Unity.Mathematics;
 using UnityEngine;
 using UnityEngine.InputSystem;
@@ -28,9 +29,20 @@ using VisualPinball.Engine.Math;
 using VisualPinball.Engine.VPT;
 using VisualPinball.Engine.VPT.Plunger;
 using VisualPinball.Engine.VPT.Table;
+using Logger = NLog.Logger;
 
 namespace VisualPinball.Unity
 {
+	/// <summary>The line a plunger's <see cref="PlungerComponent.Knob"/> moves along.</summary>
+	public enum PlungerKnobAxis
+	{
+		Plunger,
+		X,
+		Y,
+		Z,
+		// Append new values only; packaged enum values are serialized numerically.
+	}
+
 	[SelectionBase]
 	[PackAs("Plunger")]
 	[AddComponentMenu("Pinball/Game Item/Plunger")]
@@ -49,15 +61,24 @@ namespace VisualPinball.Unity
 
 		public InputActionReference analogPlungerAction;
 
+		[Tooltip("An object that moves with the plunger, such as the shooter knob on the outside of the cabinet. Place it where it sits while the plunger rests: from there it travels as far as the rod does.")]
+		public Transform Knob;
+
+		[Tooltip("The line the knob moves along. Plunger: parallel to the plunger, as the scene is laid out in the editor. X, Y, Z: along that local axis of the knob, for a knob whose model isn't parallel to the plunger.")]
+		public PlungerKnobAxis KnobAxis;
+
+		[Tooltip("How far the knob moves. 1 moves it as far as the plunger's rod, 0.5 half as far, and a negative value the other way.")]
+		public float KnobTravel = 1f;
+
 		#region Packaging
 
 		public byte[] Pack() => PlungerPackable.Pack(this);
 
-		public byte[] PackReferences(Transform root, PackagedRefs refs, PackagedFiles files) => null;
+		public byte[] PackReferences(Transform root, PackagedRefs refs, PackagedFiles files) => PlungerReferencesPackable.Pack(this, refs);
 
 		public void Unpack(byte[] bytes) => PlungerPackable.Unpack(bytes, this);
 
-		public void UnpackReferences(byte[] data, Transform root, PackagedRefs refs, PackagedFiles files) { }
+		public void UnpackReferences(byte[] data, Transform root, PackagedRefs refs, PackagedFiles files) => PlungerReferencesPackable.Unpack(data, this, refs);
 
 		#endregion
 
@@ -325,9 +346,107 @@ namespace VisualPinball.Unity
 
 		public void UpdateAnimationValue(float value)
 		{
-			if (math.abs(_lastPosition - value) > 0.0001f) {
+			var moved = math.abs(_lastPosition - value) > 0.0001f;
+			if (moved) {
 				_lastPosition = value;
 				OnAnimationValueChanged?.Invoke(value);
+			}
+			// the knob is where the rod is, also when its link or its settings change while the rod stands still
+			if (moved || _linkedKnob != Knob || _knob && (_knobAxis != KnobAxis || _knobTravel != KnobTravel)) {
+				MoveKnob(_lastPosition);
+			}
+		}
+
+		#endregion
+
+		#region Knob
+
+		private static readonly Logger Logger = LogManager.GetCurrentClassLogger();
+
+		private Transform _linkedKnob;
+		private Transform _knob;
+		private Vector3 _knobRestPosition;
+		private PlungerKnobAxis _knobAxis;
+		private float _knobTravel;
+		private PlungerStaticState _knobStroke;
+		private PlayfieldComponent _playfield;
+
+		/// <summary>
+		/// How far the rod's tip is from where it rests, in VPX units and positive when pulled back, for an animation
+		/// value as the physics publishes it. This is how the rod's blend shape reads the value, so what follows it
+		/// moves in the rod's steps.
+		/// </summary>
+		internal static float RodTravel(float animationValue, in PlungerStaticState state)
+		{
+			if (state.NumFrames <= 1) {
+				// a stroke this short has a single frame: the rod doesn't move
+				return 0f;
+			}
+			var rest = new PlungerAnimationState();
+			var atRest = new PlungerMovementState { Position = state.FrameEnd + state.RestPosition * state.FrameLen };
+			PlungerAnimation.Update(ref rest, in atRest, in state);
+			// the blend shape spans NumFrames frames, of which the last one the physics reaches is the full stroke
+			return (rest.Position - animationValue) * state.FrameLen * state.NumFrames / (state.NumFrames - 1);
+		}
+
+		/// <summary>
+		/// Moves the linked knob to where the rod is, from where it was placed in the scene, which is where it sits
+		/// while the plunger rests.
+		/// </summary>
+		private void MoveKnob(float value)
+		{
+			if (_linkedKnob != Knob) {
+				// a knob that isn't linked anymore goes back to where it rests
+				if (_knob) {
+					_knob.localPosition = _knobRestPosition;
+				}
+				_linkedKnob = Knob;
+				_knob = Knob;
+				if (_knob && transform.IsChildOf(_knob)) {
+					Logger.Warn("The knob of plunger {Name} is the plunger itself or one of its parents, which would move the plunger. It stays where it is.", name);
+					_knob = null;
+				}
+				if (_knob) {
+					_knobRestPosition = _knob.localPosition;
+					_knobStroke = CreateState().Static;
+					_playfield = GetComponentInParent<PlayfieldComponent>();
+				}
+			}
+			if (!_knob) {
+				return;
+			}
+			_knobAxis = KnobAxis;
+			_knobTravel = KnobTravel;
+
+			// VPX's y axis points at the player, which is the plunger's local -z
+			var pull = transform.TransformVector(Vector3.back);
+			if (_playfield && !_knob.IsChildOf(_playfield.transform)) {
+				// At runtime the playfield is tilted by its render slope, and what stands next to it, like the cabinet,
+				// isn't. A knob out there moves the way the scene is laid out in the editor, along its own shaft.
+				var playfield = _playfield.transform;
+				pull = Matrix4x4.TRS(Vector3.zero, _playfield.AuthoredLocalRotation, playfield.localScale)
+					.MultiplyVector(playfield.InverseTransformVector(pull));
+				if (playfield.parent) {
+					pull = playfield.parent.TransformVector(pull);
+				}
+			}
+			if (KnobAxis != PlungerKnobAxis.Plunger) {
+				// with its parents' scale, which can skew the axis the knob's mesh is drawn along
+				var axis = _knob.TransformVector(KnobAxis switch {
+					PlungerKnobAxis.X => Vector3.right,
+					PlungerKnobAxis.Y => Vector3.up,
+					_ => Vector3.forward,
+				}).normalized;
+				// whichever way the axis points, pulling the plunger moves the knob towards the player
+				pull = axis * (Vector3.Dot(axis, pull) < 0f ? -pull.magnitude : pull.magnitude);
+			}
+
+			var offset = pull * (Physics.ScaleToWorld(RodTravel(value, in _knobStroke)) * KnobTravel);
+			if (_knob.parent) {
+				offset = _knob.parent.InverseTransformVector(offset);
+			}
+			if (math.all(math.isfinite((float3)offset))) {
+				_knob.localPosition = _knobRestPosition + offset;
 			}
 		}
 

@@ -71,7 +71,7 @@ namespace VisualPinball.Unity
 		/// The version of the items schema this build writes. It goes up by one with every change to the schema that
 		/// a reader has to know about, with a line added to <see cref="ItemsChanges"/>.
 		/// </summary>
-		public const int ItemsVersion = 7;
+		public const int ItemsVersion = 8;
 
 		/// <summary>
 		/// The oldest items schema version a reader must implement to load what this build writes, stored in the manifest
@@ -101,6 +101,7 @@ namespace VisualPinball.Unity
 			"the objects of a prefab instance say which of the prefab's objects they are, so the editor links them to the prefab again even when they were renamed",
 			"input action sounds can play when the button is released, which older players play on the press instead",
 			"lights and renderers store authored shadow settings, including the light shape radius and static shadow casters",
+			"a plunger can move a shooter knob along with it, which older players leave standing still",
 		};
 
 		/// <summary>
