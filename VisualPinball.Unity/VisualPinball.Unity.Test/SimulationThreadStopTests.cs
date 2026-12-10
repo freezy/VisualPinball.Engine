@@ -5,6 +5,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using System;
+using System.Diagnostics;
+using System.Reflection;
 using System.Text.RegularExpressions;
 using System.Threading;
 using NUnit.Framework;
@@ -50,6 +52,12 @@ namespace VisualPinball.Unity.Test
 				_simulation.Dispose();
 			} finally {
 				_hold.Dispose();
+				// the engine never woke up, so its OnDestroy won't free what its context allocated up front
+				var context = Context(_table.GetComponent<PhysicsEngine>());
+				if (context.OverlappingColliders.IsCreated) {
+					context.OverlappingColliders.Dispose();
+					context.OverlappingColliders = default;
+				}
 				Object.DestroyImmediate(_table);
 				SimulationTrace.Mode = _traceMode;
 				SimulationTrace.SummaryPath = _traceSummaryPath;
@@ -119,6 +127,56 @@ namespace VisualPinball.Unity.Test
 			Assert.That(_simulation.Stop(), Is.True);
 			Assert.That(_simulation.GetSharedState().CoilStates.IsCreated, Is.False, "freed once the thread has ended");
 		}
+
+		[Test]
+		public void AComponentKeepsThePhysicsWithAThreadThatDoesNotEnd()
+		{
+			_hold.Reset();
+			var physics = _table.GetComponent<PhysicsEngine>();
+			var component = _table.AddComponent<SimulationThreadComponent>();
+			component.StartForTests(physics, _simulation);
+
+			LogAssert.Expect(LogType.Error, new Regex("did not end within"));
+			Assert.That(component.StopSimulation(50), Is.False);
+			Assert.That(component.IsRunning, Is.False);
+			Assert.That(component.IsStopping, Is.True);
+			Assert.That(physics.UsesExternalTiming, Is.True, "the physics stays with the thread");
+			Assert.That(Context(physics).SimulationState, Is.SameAs(_simulation.SharedState), "and keeps reading its state");
+			Assert.That(_simulation.GetSharedState().CoilStates.IsCreated, Is.True, "the thread may still write the state");
+
+			var watch = Stopwatch.StartNew();
+			Assert.That(component.StopSimulation(), Is.False);
+			Assert.That(watch.ElapsedMilliseconds, Is.LessThan(SimulationThread.DefaultStopTimeoutMs / 2), "a thread an earlier stop gave up on is only checked");
+
+			LogAssert.Expect(LogType.Error, new Regex("Not starting"));
+			component.StartSimulation();
+			Assert.That(component.IsRunning, Is.False, "no simulation starts next to the thread");
+
+			_hold.Set();
+			Assert.That(component.StopSimulation(SimulationThread.DefaultStopTimeoutMs), Is.True);
+			Assert.That(component.IsStopping, Is.False);
+			Assert.That(physics.UsesExternalTiming, Is.False, "the physics is Unity's again");
+			Assert.That(Context(physics).SimulationState, Is.Null);
+			Assert.That(_simulation.GetSharedState().CoilStates.IsCreated, Is.False, "freed once the thread has ended");
+		}
+
+		[Test]
+		public void AComponentWhoseThreadEndsHandsThePhysicsBackAtOnce()
+		{
+			var physics = _table.GetComponent<PhysicsEngine>();
+			var component = _table.AddComponent<SimulationThreadComponent>();
+			component.StartForTests(physics, _simulation);
+
+			Assert.That(component.StopSimulation(), Is.True);
+			Assert.That(component.IsRunning, Is.False);
+			Assert.That(component.IsStopping, Is.False);
+			Assert.That(physics.UsesExternalTiming, Is.False);
+			Assert.That(Context(physics).SimulationState, Is.Null);
+			Assert.That(_simulation.GetSharedState().CoilStates.IsCreated, Is.False);
+		}
+
+		private static PhysicsEngineContext Context(PhysicsEngine physics) =>
+			(PhysicsEngineContext)typeof(PhysicsEngine).GetField("_ctx", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(physics);
 
 		[Test]
 		public void DisposeFreesAtOnceWhenTheThreadEnds()
