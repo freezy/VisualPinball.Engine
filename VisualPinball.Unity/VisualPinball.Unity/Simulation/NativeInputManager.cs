@@ -8,6 +8,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Diagnostics;
+using System.Text;
 using System.Threading;
 using AOT;
 using NLog;
@@ -65,6 +66,13 @@ namespace VisualPinball.Unity.Simulation
 		private bool _hasNativeButtons;
 		private bool _hasNativeButtonStates;
 		private bool _hasNativeControlBindings;
+		private bool _hasNativeCaptureFilter;
+		private NativeInputApi.InputCaptureFilter _captureFilter;
+		private int _captureMode;
+		private int _ignoredCaptures;
+		private readonly NativeInputApi.InputControlBinding[] _ignoredCapture = new NativeInputApi.InputControlBinding[1];
+		// a capture has at most eight controls
+		private readonly NativeInputApi.InputControlBinding[] _unfilteredCapture = new NativeInputApi.InputControlBinding[8];
 
 		// Set from the main thread (Application.isFocused). When the app window isn't focused, native input
 		// is dropped so background key presses (e.g. typing in another app) don't reach the game.
@@ -191,6 +199,12 @@ namespace VisualPinball.Unity.Simulation
 			} catch (EntryPointNotFoundException) {
 				_hasNativeControlBindings = false;
 			}
+			try {
+				NativeInputApi.VpeInputReadControlCaptureIgnored(null);
+				_hasNativeCaptureFilter = true;
+			} catch (EntryPointNotFoundException) {
+				_hasNativeCaptureFilter = false;
+			}
 			Logger.Info($"{LogPrefix} [NativeInputManager] Initialized");
 
 			// Setup default bindings
@@ -269,6 +283,8 @@ namespace VisualPinball.Unity.Simulation
 		public bool SupportsControllerButtons => _hasNativeButtons;
 		public bool SupportsDeviceButtonStates => _hasNativeButtonStates;
 		public bool SupportsControlBindings => _hasNativeControlBindings;
+		/// <summary>Whether the plugin filters a capture itself. Without it, the filter is applied to what comes back.</summary>
+		public bool SupportsControlCaptureFilter => _hasNativeCaptureFilter;
 
 		private void SendControlBindings()
 		{
@@ -290,15 +306,68 @@ namespace VisualPinball.Unity.Simulation
 			NativeInputApi.VpeInputSetButtonBindings(buttons.ToArray(), buttons.Count);
 		}
 
-		public bool StartControlCapture(bool combo)
+		[Obsolete("Say which controls the capture is for.")]
+		public bool StartControlCapture(bool combo) =>
+			StartControlCapture(combo, new NativeInputApi.InputCaptureFilter(NativeInputApi.InputCaptureKinds.All));
+
+		/// <summary>
+		/// Listens for the next control that <paramref name="filter"/> takes, or as a combo for the controls it takes
+		/// that are held together. Read the result with <see cref="ReadControlCapture"/> and what moved without
+		/// being taken with <see cref="ReadIgnoredControlCapture"/>.
+		/// </summary>
+		public bool StartControlCapture(bool combo, NativeInputApi.InputCaptureFilter filter)
 		{
-			if (!_polling || !_hasNativeControlBindings) return false;
-			NativeInputApi.VpeInputStartControlCapture(combo ? 2 : 1);
+			if (!_polling || !_hasNativeControlBindings || (filter.Kinds & NativeInputApi.InputCaptureKinds.All) == 0) return false;
+			_captureMode = combo ? 2 : 1;
+			_captureFilter = filter;
+			_ignoredCaptures = 0;
+			if (_hasNativeCaptureFilter) {
+				var deviceId = string.IsNullOrEmpty(filter.DeviceId) ? null : Encoding.UTF8.GetBytes(filter.DeviceId + '\0');
+				NativeInputApi.VpeInputStartFilteredControlCapture(_captureMode, (int)filter.Kinds, deviceId);
+			} else {
+				NativeInputApi.VpeInputStartControlCapture(_captureMode);
+			}
 			return true;
 		}
 
-		public int ReadControlCapture(NativeInputApi.InputControlBinding[] controls) =>
-			_polling && _hasNativeControlBindings ? NativeInputApi.VpeInputReadControlCapture(controls, controls.Length) : 0;
+		public int ReadControlCapture(NativeInputApi.InputControlBinding[] controls)
+		{
+			if (!_polling || !_hasNativeControlBindings) return 0;
+			if (_hasNativeCaptureFilter) return NativeInputApi.VpeInputReadControlCapture(controls, controls.Length);
+			// A plugin without the capture filter hands back whatever moved first. Turn down what the filter doesn't
+			// take and listen again.
+			var count = global::System.Math.Min(
+				NativeInputApi.VpeInputReadControlCapture(_unfilteredCapture, _unfilteredCapture.Length), _unfilteredCapture.Length);
+			for (var i = 0; i < count; i++) {
+				if (_captureFilter.Takes(_unfilteredCapture[i])) continue;
+				_ignoredCapture[0] = _unfilteredCapture[i];
+				_ignoredCaptures++;
+				NativeInputApi.VpeInputStartControlCapture(_captureMode);
+				return 0;
+			}
+			Array.Copy(_unfilteredCapture, controls, global::System.Math.Min(count, controls.Length));
+			return count;
+		}
+
+		/// <summary>
+		/// Copies the controls the running capture holds so far: they are captured once all of them are let go.
+		/// Returns their number. Zero when no capture runs, and always with a plugin without the capture filter.
+		/// </summary>
+		public int ReadPendingControlCapture(NativeInputApi.InputControlBinding[] controls) =>
+			_polling && _hasNativeCaptureFilter ? NativeInputApi.VpeInputReadControlCapturePending(controls, controls.Length) : 0;
+
+		/// <summary>
+		/// Counts the controls that became active since the capture started without being captured: those its filter
+		/// doesn't take and, with a plugin that has the capture filter, a control let go on its own while a combo is
+		/// captured. <paramref name="control"/> is the latest of them. Stays readable after the capture ended.
+		/// </summary>
+		public int ReadIgnoredControlCapture(out NativeInputApi.InputControlBinding control)
+		{
+			var count = !_hasNativeControlBindings ? 0
+				: _hasNativeCaptureFilter ? NativeInputApi.VpeInputReadControlCaptureIgnored(_ignoredCapture) : _ignoredCaptures;
+			control = count > 0 ? _ignoredCapture[0] : default;
+			return count;
+		}
 
 		public void CancelControlCapture()
 		{
@@ -712,6 +781,7 @@ namespace VisualPinball.Unity.Simulation
 				_hasNativeButtons = false;
 				_hasNativeButtonStates = false;
 				_hasNativeControlBindings = false;
+				_hasNativeCaptureFilter = false;
 			}
 
 			_instance = null;
