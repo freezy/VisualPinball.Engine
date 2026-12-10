@@ -485,6 +485,24 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void ShouldNotLetAReadingOfAnEarlierSessionHoldBackThisOnes()
+		{
+			ConnectedDevices.Reader = () => new DeviceList { Source = "this session" };
+			var current = new DiagnosticsWriter();
+			ConnectedDevices.Describe(current, VpeLog.SessionId, out var order);
+			// a worker of the session before, which reads later
+			ConnectedDevices.Reader = () => new DeviceList { Source = "earlier session" };
+			var earlier = new DiagnosticsWriter();
+			ConnectedDevices.Describe(earlier, "earlier", out var earlierOrder);
+			earlierOrder.Should().BeGreaterThan(order);
+
+			ConnectedDevices.Publish(earlier, earlierOrder, "earlier");
+			ConnectedDevices.Publish(current, order, VpeLog.SessionId);
+
+			DiagnosticsContext.Get(ConnectedDevices.Section).Entries.Should().Contain(new KeyValuePair<string, string>("source", "this session"));
+		}
+
+		[Test]
 		public void ShouldGiveTheLastListWhenTheSystemDoesNotAnswer()
 		{
 			using var release = new ManualResetEventSlim(false);

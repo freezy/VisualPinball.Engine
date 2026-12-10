@@ -70,6 +70,8 @@ namespace VisualPinball.Unity
 		private static DateTime _lastAt;
 		private static long _lastOrder;
 		private static long _describedOrder;
+		/// <summary>The session <see cref="_describedOrder"/> is of: a reading of an earlier one says nothing about this one's.</summary>
+		private static string _describedSession;
 		private static SynchronizationContext _mainThread;
 		private static volatile bool _started;
 
@@ -94,16 +96,23 @@ namespace VisualPinball.Unity
 		/// Writes the devices connected now. Any thread. Waits for the system at most
 		/// <see cref="TimeoutMs"/> and never throws: what went wrong is the section's content then.
 		/// </summary>
-		public static void Describe(DiagnosticsWriter writer) => Describe(writer, out _);
+		public static void Describe(DiagnosticsWriter writer) => Describe(writer, VpeLog.SessionId, out _);
 
 		/// <param name="order">The number of the reading the list that was written is of.</param>
-		private static void Describe(DiagnosticsWriter writer, out long order)
+		/// <param name="session">The session the section is for.</param>
+		internal static void Describe(DiagnosticsWriter writer, string session, out long order)
 		{
 			var watch = Stopwatch.StartNew();
 			var list = Read(TimeoutMs, out var readAt, out var older, out order);
 			lock (Lock) {
-				if (order > _describedOrder) {
-					_describedOrder = order;
+				// a reading of an earlier session, which it will not be published in, leaves this one's alone
+				if (session == VpeLog.SessionId) {
+					if (session != _describedSession) {
+						_describedSession = session;
+						_describedOrder = order;
+					} else if (order > _describedOrder) {
+						_describedOrder = order;
+					}
 				}
 			}
 			var at = readAt.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + "Z";
@@ -128,7 +137,7 @@ namespace VisualPinball.Unity
 			var session = VpeLog.SessionId;
 			Task.Run(() => {
 				var writer = new DiagnosticsWriter();
-				Describe(writer, out var order);
+				Describe(writer, session, out var order);
 				if (mainThread != null) {
 					mainThread.Post(_ => Publish(writer, order, session), null);
 				} else {
@@ -137,7 +146,7 @@ namespace VisualPinball.Unity
 			});
 		}
 
-		private static void Publish(DiagnosticsWriter writer, long order, string session)
+		internal static void Publish(DiagnosticsWriter writer, long order, string session)
 		{
 			try {
 				if (session != VpeLog.SessionId) {
@@ -145,7 +154,7 @@ namespace VisualPinball.Unity
 				}
 				lock (Lock) {
 					// a report that was built meanwhile has a list of a later reading: this one would put the older back
-					if (order < _describedOrder) {
+					if (session == _describedSession && order < _describedOrder) {
 						return;
 					}
 				}
