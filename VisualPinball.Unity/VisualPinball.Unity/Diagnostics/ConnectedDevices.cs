@@ -216,7 +216,9 @@ namespace VisualPinball.Unity
 					readAt = _lastAt;
 					older = true;
 					// the reading may have ended meanwhile, and its list is newer than the one before it
-					order = Math.Max(order, _lastOrder);
+					if (_lastOrder > order) {
+						order = _lastOrder;
+					}
 					return _last;
 				}
 			}
