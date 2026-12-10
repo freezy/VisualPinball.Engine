@@ -231,6 +231,42 @@ namespace VisualPinball.Unity.Simulation
 
 		public enum InputControlKind { Button, AxisAbove, AxisBelow }
 
+		/// <summary>
+		/// The kinds of control a capture takes. Numeric values must match the native flags.
+		/// </summary>
+		[Flags]
+		public enum InputCaptureKinds
+		{
+			Buttons = 1,
+			Axes = 2,
+			All = Buttons | Axes,
+		}
+
+		/// <summary>
+		/// The controls a capture is for: of which kinds, and on which device. A control it doesn't take can't
+		/// become part of the capture, so an axis that moves first can't stand in the way of a button.
+		/// </summary>
+		public readonly struct InputCaptureFilter
+		{
+			public readonly InputCaptureKinds Kinds;
+
+			/// <summary>Stable id of the only device to capture from. Null or empty captures from all of them.</summary>
+			public readonly string DeviceId;
+
+			public InputCaptureFilter(InputCaptureKinds kinds, string deviceId = null)
+			{
+				Kinds = kinds;
+				DeviceId = deviceId;
+			}
+
+			public bool TakesKind(InputControlKind kind) =>
+				(Kinds & (kind == InputControlKind.Button ? InputCaptureKinds.Buttons : InputCaptureKinds.Axes)) != 0;
+
+			public bool TakesDevice(string deviceId) => string.IsNullOrEmpty(DeviceId) || DeviceId == deviceId;
+
+			public bool Takes(InputControlBinding control) => TakesKind(control.Kind) && TakesDevice(control.DeviceId);
+		}
+
 		[StructLayout(LayoutKind.Sequential, Pack = 4)]
 		public struct InputControlBinding
 		{
@@ -437,6 +473,27 @@ namespace VisualPinball.Unity.Simulation
 
 		[DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
 		public static extern int VpeInputReadControlCapture([Out] InputControlBinding[] controls, int maxControls);
+
+		/// <summary>
+		/// Starts a capture for the kinds of control in <paramref name="kinds"/> (<see cref="InputCaptureKinds"/>)
+		/// on one device. <paramref name="deviceId"/> is its null-terminated UTF-8 stable id, or null for all devices.
+		/// </summary>
+		[DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+		public static extern void VpeInputStartFilteredControlCapture(int mode, int kinds, byte[] deviceId);
+
+		/// <summary>
+		/// Copies the controls a running capture holds so far, which are captured once all of them are released,
+		/// and returns their number. Zero when no capture is running.
+		/// </summary>
+		[DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+		public static extern int VpeInputReadControlCapturePending([Out] InputControlBinding[] controls, int maxControls);
+
+		/// <summary>
+		/// Counts the controls that became active since the last capture started without being captured, and copies
+		/// the latest of them into the first element of <paramref name="control"/> when it is non-null.
+		/// </summary>
+		[DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+		public static extern int VpeInputReadControlCaptureIgnored([Out] InputControlBinding[] control);
 
 		/// <summary>
 		/// Returns the native high-resolution timestamp in microseconds.
