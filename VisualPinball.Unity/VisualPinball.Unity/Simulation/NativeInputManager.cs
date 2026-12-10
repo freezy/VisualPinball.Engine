@@ -70,6 +70,7 @@ namespace VisualPinball.Unity.Simulation
 		private NativeInputApi.InputCaptureFilter _captureFilter;
 		private int _captureMode;
 		private int _ignoredCaptures;
+		private bool _completedCaptureCounted;
 		private readonly NativeInputApi.InputControlBinding[] _ignoredCapture = new NativeInputApi.InputControlBinding[1];
 		// a capture has at most eight controls
 		private readonly NativeInputApi.InputControlBinding[] _unfilteredCapture = new NativeInputApi.InputControlBinding[8];
@@ -321,6 +322,7 @@ namespace VisualPinball.Unity.Simulation
 			_captureMode = combo ? 2 : 1;
 			_captureFilter = filter;
 			_ignoredCaptures = 0;
+			_completedCaptureCounted = false;
 			if (_hasNativeCaptureFilter) {
 				var deviceId = string.IsNullOrEmpty(filter.DeviceId) ? null : Encoding.UTF8.GetBytes(filter.DeviceId + '\0');
 				NativeInputApi.VpeInputStartFilteredControlCapture(_captureMode, (int)filter.Kinds, deviceId);
@@ -344,6 +346,14 @@ namespace VisualPinball.Unity.Simulation
 				_ignoredCaptures += rejected;
 				NativeInputApi.VpeInputStartControlCapture(_captureMode);
 				return 0;
+			}
+			// The completed capture stays readable: what it left out is counted on the first read only.
+			if (count > 0 && !_completedCaptureCounted) {
+				_completedCaptureCounted = true;
+				if (rejected > 0) {
+					_ignoredCapture[0] = lastRejected;
+					_ignoredCaptures += rejected;
+				}
 			}
 			Array.Copy(_unfilteredCapture, controls, global::System.Math.Min(taken, controls.Length));
 			return taken;
@@ -381,7 +391,7 @@ namespace VisualPinball.Unity.Simulation
 		/// Counts the controls that became active since the capture started without being captured: those its filter
 		/// doesn't take and, with a plugin that has the capture filter, a control let go on its own while a combo is
 		/// captured. <paramref name="control"/> is the latest of them. Stays readable after the capture ended.
-		/// A plugin without the capture filter only counts what made the capture listen again.
+		/// A plugin without the capture filter counts them when the capture comes back.
 		/// </summary>
 		public int ReadIgnoredControlCapture(out NativeInputApi.InputControlBinding control)
 		{
