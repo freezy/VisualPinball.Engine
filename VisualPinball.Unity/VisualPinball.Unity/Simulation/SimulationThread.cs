@@ -74,6 +74,13 @@ namespace VisualPinball.Unity.Simulation
 
 		private Thread _thread;
 		private volatile bool _running = false;
+		// Dispose came while the thread still ran: what it uses is freed once a later Stop sees it end.
+		private bool _disposePending;
+		private bool _disposed;
+		// frees the trace that a stop abandoned because the thread still ran
+		private Action _freeAbandonedTrace;
+		// runs first thing on the simulation thread, so a test can hold it there
+		internal Action WorkerStartedForTests;
 		private volatile bool _paused = false;
 		private volatile Exception _fault;
 
@@ -195,9 +202,18 @@ namespace VisualPinball.Unity.Simulation
 		/// Start the simulation thread.
 		/// </summary>
 		/// <remarks><b>Thread:</b> Main thread only.</remarks>
+		/// <exception cref="InvalidOperationException">The thread of an earlier run is still going, because
+		/// <see cref="Stop"/> did not see it end, or the simulation was disposed.</exception>
 		public void Start()
 		{
 			if (_running) return;
+			if (_disposed || _disposePending) {
+				throw new ObjectDisposedException(nameof(SimulationThread));
+			}
+			if (_thread != null && !AwaitExit(0, false)) {
+				// two threads would step the same physics
+				throw new InvalidOperationException("The simulation thread of the last run has not ended yet.");
+			}
 
 			_running = true;
 			_paused = false;
@@ -232,33 +248,68 @@ namespace VisualPinball.Unity.Simulation
 		public Exception Fault => _fault;
 
 		/// <summary>
-		/// Stop the simulation thread.
+		/// How long <see cref="Stop"/> waits for the thread to end by default.
+		/// </summary>
+		public const int DefaultStopTimeoutMs = 5000;
+
+		/// <summary>
+		/// Whether the thread of the last <see cref="Start"/> still runs. It does after a <see cref="Stop"/> that
+		/// returned false, until a later <see cref="Stop"/> sees it end.
 		/// </summary>
 		/// <remarks><b>Thread:</b> Main thread only.</remarks>
-		public void Stop()
+		public bool WorkerAlive => _thread != null && _thread.IsAlive;
+
+		/// <summary>
+		/// Stop the simulation thread, and wait for it to end.
+		/// </summary>
+		/// <param name="timeoutMs">How long to wait for the thread to end.</param>
+		/// <returns>Whether the thread has ended, or never ran. When it hasn't, it may still be stepping the
+		/// physics: a later call waits for it again, and nothing may start that the thread would race.</returns>
+		/// <remarks><b>Thread:</b> Main thread only.</remarks>
+		public bool Stop(int timeoutMs = DefaultStopTimeoutMs)
 		{
 			// a session left from the pause menu must not keep the next one's input gated
 			NativeInputManager.GamePaused = false;
-			if (!_running) return;
+			if (!_running) {
+				// a thread that an earlier stop gave up on
+				return _thread == null || AwaitExit(timeoutMs, false);
+			}
 
 			_running = false;
-
-			var exited = true;
-			if (_thread != null && _thread.IsAlive)
-			{
-				exited = _thread.Join(5000); // Wait up to 5 seconds
-			}
-
-			if (exited) {
-				SimulationTrace.End();
-			} else {
-				// the thread may still be writing into the trace buffers; never free them under it
-				Logger.Warn($"{LogPrefix} [SimulationThread] Thread did not exit within 5 s, abandoning the simulation trace.");
-				SimulationTrace.Abandon();
-			}
+			var exited = AwaitExit(timeoutMs, true);
 
 			while (_inputNotifications.TryDequeue(out _)) { }
 			Logger.Info($"{LogPrefix} [SimulationThread] Stopped after {_tickCount} ticks, {_inputEventsProcessed} input events, {_inputEventsDropped} dropped");
+			return exited;
+		}
+
+		// Waits for the thread that _running no longer keeps going. Ends the trace when it's the first wait.
+		private bool AwaitExit(int timeoutMs, bool firstWait)
+		{
+			var exited = !_thread.IsAlive || _thread.Join(math.max(0, timeoutMs));
+			if (!exited) {
+				if (firstWait) {
+					// the thread may still be writing into the trace buffers; never free them under it
+					Logger.Warn($"{LogPrefix} [SimulationThread] Thread did not exit within {timeoutMs} ms, abandoning the simulation trace.");
+					_freeAbandonedTrace = SimulationTrace.Abandon();
+				}
+				return false;
+			}
+			if (firstWait) {
+				SimulationTrace.End();
+			} else {
+				Logger.Info($"{LogPrefix} [SimulationThread] The thread has exited after all.");
+				if (_freeAbandonedTrace != null) {
+					// waits for a summary that may be writing its file: not on the main thread
+					System.Threading.Tasks.Task.Run(_freeAbandonedTrace);
+					_freeAbandonedTrace = null;
+				}
+			}
+			_thread = null;
+			if (_disposePending) {
+				ReleaseResources();
+			}
+			return true;
 		}
 
 		/// <summary>
@@ -486,6 +537,7 @@ namespace VisualPinball.Unity.Simulation
 
 		private void SimulationThreadFunc()
 		{
+			WorkerStartedForTests?.Invoke();
 			// names the thread in the Unity profiler (development builds)
 			UnityEngine.Profiling.Profiler.BeginThreadProfiling("VPE", "Simulation");
 			// Editor playmode is a hostile environment for time-critical threads (domain/scene reload,
@@ -1474,12 +1526,31 @@ namespace VisualPinball.Unity.Simulation
 
 		#region Dispose
 
+		/// <summary>
+		/// Stops the thread and frees what it used. If the thread doesn't end in time, that is freed only once a
+		/// later <see cref="Stop"/> sees it end, since the thread may still use it.
+		/// </summary>
 		public void Dispose()
 		{
-			Stop();
+			if (_disposed || _disposePending) {
+				return;
+			}
 			if (_gamelogicEngine != null) {
 				_gamelogicEngine.OnStarted -= OnGamelogicStarted;
 			}
+			// a thread that an earlier stop already waited for gets no second full wait
+			if (Stop(_running ? DefaultStopTimeoutMs : 0)) {
+				ReleaseResources();
+			} else {
+				_disposePending = true;
+				Logger.Error($"{LogPrefix} [SimulationThread] Thread still runs; what it uses stays allocated until it exits.");
+			}
+		}
+
+		private void ReleaseResources()
+		{
+			_disposePending = false;
+			_disposed = true;
 			_inputDispatcher?.Dispose();
 			lock (_externalSwitchQueueLock) {
 				_externalSwitchQueue.Clear();

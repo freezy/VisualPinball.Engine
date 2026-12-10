@@ -243,6 +243,9 @@ namespace VisualPinball.Unity.Simulation
 		private PhysicsEngine _physicsEngine;
 		private IGamelogicEngine _gamelogicEngine;
 		private SimulationThread _simulationThread;
+		// A thread that StopSimulation could not see end. It may still step the physics, so the physics stays with
+		// it until a later StopSimulation sees it end, and no simulation starts meanwhile.
+		private SimulationThread _stoppingThread;
 		// Hardware-rule wire coils by input action, kept here so they outlive any one thread.
 		private readonly Dictionary<string, List<ISimulationThreadCoil>> _inputActionWireCoils = new();
 		private NativeInputManager _inputManager;
@@ -259,6 +262,10 @@ namespace VisualPinball.Unity.Simulation
 		public float InputThreadTargetHz => _inputManager?.TargetPollingHz ?? 0f;
 		public float InputThreadActualHz => _inputManager?.ActualEventRateHz ?? 0f;
 		public bool IsRunning => _started;
+		/// <summary>
+		/// Whether a stopped simulation's thread has not ended yet. <see cref="StopSimulation(int)"/> waits for it again.
+		/// </summary>
+		public bool IsStopping => _stoppingThread != null;
 
 		#endregion
 
@@ -381,6 +388,10 @@ namespace VisualPinball.Unity.Simulation
 		public void StartSimulation()
 		{
 			if (_started) return;
+			if (_stoppingThread != null && !StopSimulation(0)) {
+				Logger.Error($"{LogPrefix} [SimulationThreadComponent] Not starting: the thread of the last simulation still runs.");
+				return;
+			}
 
 			try
 			{
@@ -467,21 +478,31 @@ namespace VisualPinball.Unity.Simulation
 		/// Stops the simulation and input threads and returns the physics engine to
 		/// Unity-driven timing.
 		/// </summary>
-		public void StopSimulation()
+		/// <remarks>A thread that an earlier stop gave up on is only checked, not waited for again: teardown calls
+		/// this from several places. <see cref="StopSimulation(int)"/> waits.</remarks>
+		/// <returns>Whether the simulation thread has ended, or there was none. See <see cref="StopSimulation(int)"/>.</returns>
+		public bool StopSimulation() => StopSimulation(_started ? SimulationThread.DefaultStopTimeoutMs : 0);
+
+		/// <summary>
+		/// Stops the simulation and input threads and returns the physics engine to
+		/// Unity-driven timing, once the simulation thread has ended.
+		/// </summary>
+		/// <param name="timeoutMs">How long to wait for the simulation thread to end.</param>
+		/// <returns>Whether the simulation thread has ended, or there was none. When it hasn't, it may still
+		/// step the physics: the physics stays with it, nothing of the table may be destroyed under it, and a
+		/// later call waits for it again (<see cref="IsStopping"/>).</returns>
+		public bool StopSimulation(int timeoutMs)
 		{
-			if (!_started) return;
+			if (!_started) {
+				return _stoppingThread == null || FinishStop(timeoutMs);
+			}
 
 			_physicsEngine?.DetachNativeInputManager(_inputManager);
 			_inputManager?.StopPolling();
 			_inputManager?.Dispose();
 			_inputManager = null;
-			_simulationThread?.Stop();
-			_simulationThread?.Dispose();
+			_stoppingThread = _simulationThread;
 			_simulationThread = null;
-
-			// Restore normal Unity Update() loop timing
-			_physicsEngine.SetExternalTiming(false);
-			_physicsEngine.SetSimulationState(null);
 
 			_started = false;
 			if (PerformanceMonitor.SimulationClock == this) {
@@ -492,6 +513,37 @@ namespace VisualPinball.Unity.Simulation
 			_lastSampleSimulationUsec = 0;
 			_lastSampleUnscaledTime = 0f;
 
+			if (_stoppingThread == null) {
+				RestoreUnityTiming();
+				return true;
+			}
+			// what the thread used is freed once it has ended, by the stop that sees it end
+			if (!_stoppingThread.Stop(timeoutMs)) {
+				Logger.Error($"{LogPrefix} [SimulationThreadComponent] The simulation thread did not end within {timeoutMs} ms. The physics stays with it until it does.");
+				return false;
+			}
+			return Stopped();
+		}
+
+		// a later wait for a thread that the first one gave up on
+		private bool FinishStop(int timeoutMs) => _stoppingThread.Stop(timeoutMs) && Stopped();
+
+		private bool Stopped()
+		{
+			// the physics lets go of the shared state before it's freed
+			RestoreUnityTiming();
+			_stoppingThread?.Dispose();
+			_stoppingThread = null;
+			return true;
+		}
+
+		private void RestoreUnityTiming()
+		{
+			// Restore normal Unity Update() loop timing
+			if (_physicsEngine != null) {
+				_physicsEngine.SetExternalTiming(false);
+				_physicsEngine.SetSimulationState(null);
+			}
 			Logger.Info($"{LogPrefix} [SimulationThreadComponent] Simulation stopped");
 		}
 
