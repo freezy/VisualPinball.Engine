@@ -16,6 +16,8 @@
 
 // ReSharper disable MemberCanBePrivate.Global
 
+using UnityEngine;
+
 namespace VisualPinball.Unity
 {
 	public struct PlungerPackable
@@ -36,6 +38,43 @@ namespace VisualPinball.Unity
 			var data = PackageApi.Packer.Unpack<PlungerPackable>(bytes);
 			comp.Width = data.Width;
 			comp.Height = data.Height;
+			// The knob comes with the references, which a plunger without one doesn't have: a knob the component
+			// got from its prefab isn't the table's.
+			comp.Knob = null;
+			comp.KnobAxis = PlungerKnobAxis.Plunger;
+			comp.KnobTravel = 1f;
+		}
+	}
+
+	/// <summary>The plunger's knob. Only a plunger that has one writes it.</summary>
+	public struct PlungerReferencesPackable
+	{
+		public ReferencePackable KnobRef;
+		public PlungerKnobAxis KnobAxis;
+		// Nullable, so that a payload without it keeps the knob moving as far as the rod.
+		public float? KnobTravel;
+
+		public static byte[] Pack(PlungerComponent comp, PackagedRefs refs)
+		{
+			if (!comp.Knob) {
+				return null;
+			}
+			return PackageApi.Packer.Pack(new PlungerReferencesPackable {
+				KnobRef = refs.PackReference(comp.Knob),
+				KnobAxis = comp.KnobAxis,
+				KnobTravel = comp.KnobTravel,
+			});
+		}
+
+		public static void Unpack(byte[] bytes, PlungerComponent comp, PackagedRefs refs)
+		{
+			if (bytes == null || bytes.Length == 0) {
+				return;
+			}
+			var data = PackageApi.Packer.Unpack<PlungerReferencesPackable>(bytes);
+			comp.Knob = refs.Resolve<Transform>(data.KnobRef);
+			comp.KnobAxis = data.KnobAxis;
+			comp.KnobTravel = data.KnobTravel ?? 1f;
 		}
 	}
 

@@ -114,6 +114,20 @@ namespace VisualPinball.Unity
 			PlayfieldApi = new PlayfieldApi(gameObject, player, physicsEngine);
 			player.Register(PlayfieldApi);
 
+			ApplyRenderSlope();
+		}
+
+		private Quaternion? _authoredLocalRotation;
+
+		/// <summary>
+		/// The playfield's local rotation as it was authored. At runtime the playfield is tilted by <see cref="RenderSlope"/>,
+		/// and what stands next to it, like the cabinet, isn't.
+		/// </summary>
+		internal Quaternion AuthoredLocalRotation => _authoredLocalRotation ?? transform.localRotation;
+
+		internal void ApplyRenderSlope()
+		{
+			_authoredLocalRotation = transform.localRotation;
 			transform.RotateAround(Vector3.zero, Vector3.right, -RenderSlope);
 		}
 

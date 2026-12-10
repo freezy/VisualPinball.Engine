@@ -545,9 +545,12 @@ namespace VisualPinball.Unity.Editor
 			float plane, float falloff, Rect region, float receiverArea, List<Draw> opaque, List<Draw> transparent)
 		{
 			var properties = new Dictionary<Material, MaterialPropertyBlock>();
+			// what a plunger moves along with its rod, wherever it is in the table (a knob that holds its plunger isn't moved)
+			var knobs = new HashSet<Transform>(table.GetComponentsInChildren<PlungerComponent>()
+				.Where(plunger => plunger.Knob && !plunger.transform.IsChildOf(plunger.Knob)).Select(plunger => plunger.Knob));
 			foreach (var renderer in table.GetComponentsInChildren<MeshRenderer>()) {
 				if (receivers.Contains(renderer) || !renderer.enabled || !renderer.gameObject.activeInHierarchy
-					|| renderer.shadowCastingMode == ShadowCastingMode.Off || IsMoving(renderer.transform, table.transform)) {
+					|| renderer.shadowCastingMode == ShadowCastingMode.Off || IsMoving(renderer.transform, table.transform, knobs)) {
 					continue;
 				}
 				var mesh = renderer.GetComponent<MeshFilter>()?.sharedMesh;
@@ -582,9 +585,12 @@ namespace VisualPinball.Unity.Editor
 		}
 
 		// Parts that move during play would leave their occlusion behind where they started.
-		private static bool IsMoving(Transform transform, Transform root)
+		private static bool IsMoving(Transform transform, Transform root, HashSet<Transform> knobs)
 		{
 			for (var t = transform; t && t != root.parent; t = t.parent) {
+				if (knobs.Contains(t)) {
+					return true;
+				}
 				foreach (var component in t.GetComponents<MonoBehaviour>()) {
 					if (!component) {
 						continue;
