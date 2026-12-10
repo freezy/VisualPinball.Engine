@@ -124,20 +124,25 @@ namespace VisualPinball.Unity
 				return;
 			}
 			var mainThread = _mainThread;
+			// the editor begins a session per play session, and its sections are not the last one's
+			var session = VpeLog.SessionId;
 			Task.Run(() => {
 				var writer = new DiagnosticsWriter();
 				Describe(writer, out var order);
 				if (mainThread != null) {
-					mainThread.Post(_ => Publish(writer, order), null);
+					mainThread.Post(_ => Publish(writer, order, session), null);
 				} else {
-					Publish(writer, order);
+					Publish(writer, order, session);
 				}
 			});
 		}
 
-		private static void Publish(DiagnosticsWriter writer, long order)
+		private static void Publish(DiagnosticsWriter writer, long order, string session)
 		{
 			try {
+				if (session != VpeLog.SessionId) {
+					return;
+				}
 				lock (Lock) {
 					// a report that was built meanwhile has a list of a later reading: this one would put the older back
 					if (order < _describedOrder) {
