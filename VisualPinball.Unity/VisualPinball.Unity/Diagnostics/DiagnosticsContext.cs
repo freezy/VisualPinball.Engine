@@ -29,10 +29,14 @@ namespace VisualPinball.Unity
 	/// </summary>
 	///
 	/// <remarks>
-	/// Sections are written on the main thread when something changes (a table loads, a
+	/// <para>Sections are written on the main thread when something changes (a table loads, a
 	/// plugin starts), never polled. Each change publishes a new immutable snapshot, so error
 	/// reporting can read <see cref="Sections"/> from any thread. Every change is also logged,
-	/// so the session log tells the same story.
+	/// so the session log tells the same story.</para>
+	///
+	/// <para>What can change without anyone noticing, like the devices plugged in, comes from a
+	/// source that is registered (<see cref="Register"/>): it is asked again when a report is
+	/// built (<see cref="Refresh"/>).</para>
 	/// </remarks>
 	public static class DiagnosticsContext
 	{
@@ -54,6 +58,7 @@ namespace VisualPinball.Unity
 		}
 
 		public const string System = "System";
+		public const string Devices = "Devices";
 		public const string Build = "Build";
 		public const string Table = "Table";
 		public const string Gamelogic = "Gamelogic";
@@ -63,9 +68,10 @@ namespace VisualPinball.Unity
 		public const string Startup = "Startup";
 
 		private static readonly Logger Logger = LogManager.GetCurrentClassLogger();
-		private static readonly string[] Order = { System, Build, Startup, Table, Gamelogic, Plugins, Settings, Performance };
+		private static readonly string[] Order = { System, Devices, Build, Startup, Table, Gamelogic, Plugins, Settings, Performance };
 		private static readonly object Lock = new();
 		private static volatile IReadOnlyList<Section> _sections = Array.Empty<Section>();
+		private static volatile IReadOnlyList<IDiagnosticsSource> _sources = Array.Empty<IDiagnosticsSource>();
 
 		/// <summary>
 		/// The current sections, in a stable order. Safe to read from any thread.
@@ -151,6 +157,71 @@ namespace VisualPinball.Unity
 		}
 
 		/// <summary>
+		/// Registers a source that describes the session rather than a table: the hardware, a
+		/// plugin's setup. It is asked for its section whenever a report is built
+		/// (<see cref="Refresh"/>), and <see cref="Retain"/> keeps its section. Registering a
+		/// source twice does nothing; it writes its section the first time itself, or leaves that
+		/// to the first report.
+		/// </summary>
+		public static void Register(IDiagnosticsSource source)
+		{
+			if (source == null) {
+				throw new ArgumentNullException(nameof(source));
+			}
+			lock (Lock) {
+				if (!_sources.Any(s => ReferenceEquals(s, source))) {
+					_sources = _sources.Append(source).ToArray();
+				}
+			}
+		}
+
+		/// <summary>
+		/// Takes a registered source out, and its section with it.
+		/// </summary>
+		public static void Unregister(IDiagnosticsSource source)
+		{
+			if (source == null) {
+				return;
+			}
+			bool registered;
+			lock (Lock) {
+				registered = _sources.Any(s => ReferenceEquals(s, source));
+				if (registered) {
+					_sources = _sources.Where(s => !ReferenceEquals(s, source)).ToArray();
+				}
+			}
+			if (registered) {
+				Remove(SectionOf(source));
+			}
+		}
+
+		/// <summary>
+		/// Asks every registered source for its section as of now. Main thread only. Called
+		/// when a report is built, before the sections are read; a source that fails says so in
+		/// its section and holds up neither the others nor the report.
+		/// </summary>
+		public static void Refresh()
+		{
+			foreach (var source in _sources) {
+				try {
+					Set(source);
+				} catch (Exception e) {
+					Logger.Error(e, "{Source:l} could not be asked for its diagnostics.", source.GetType().FullName);
+				}
+			}
+		}
+
+		// a source whose name can't be read has no section to keep or remove
+		private static string SectionOf(IDiagnosticsSource source)
+		{
+			try {
+				return source.DiagnosticsSection;
+			} catch (Exception) {
+				return null;
+			}
+		}
+
+		/// <summary>
 		/// Returns a section, or null.
 		/// </summary>
 		public static Section Get(string name) => _sections.FirstOrDefault(s => s.Name == name);
@@ -165,15 +236,17 @@ namespace VisualPinball.Unity
 
 		/// <summary>
 		/// Removes all sections but the given ones, e.g. everything about the previous table
-		/// (its plugins' sections included) when the next one starts loading.
+		/// (its plugins' sections included) when the next one starts loading. The sections of
+		/// registered sources stay: they are not about a table.
 		/// </summary>
 		public static void Retain(params string[] names)
 		{
-			RemoveWhere(s => Array.IndexOf(names, s.Name) < 0);
+			var registered = _sources.Select(SectionOf).ToArray();
+			RemoveWhere(s => Array.IndexOf(names, s.Name) < 0 && Array.IndexOf(registered, s.Name) < 0);
 		}
 
 		/// <summary>
-		/// Removes everything. Called when a session starts.
+		/// Removes everything. Called when a session starts. Registered sources stay registered.
 		/// </summary>
 		public static void Clear()
 		{

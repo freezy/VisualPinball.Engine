@@ -123,6 +123,69 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void ShouldAskRegisteredSourcesWhenAReportIsBuilt()
+		{
+			var hardware = new CountingSource("Hardware");
+			var broken = new CountingSource("Broken") { Fails = true };
+			DiagnosticsContext.Clear();
+			// the source that fails is logged as an error
+			UnityEngine.TestTools.LogAssert.ignoreFailingMessages = true;
+			try {
+				DiagnosticsContext.Register(broken);
+				DiagnosticsContext.Register(hardware);
+				DiagnosticsContext.Register(hardware);
+				DiagnosticsContext.Get("Hardware").Should().BeNull("a source writes its section itself, or the first report does");
+
+				DiagnosticsContext.Refresh();
+				DiagnosticsContext.Refresh();
+
+				hardware.Asked.Should().Be(2, "registered twice, it is asked once per report");
+				DiagnosticsContext.Get("Hardware").Get("asked").Should().Be("2");
+				DiagnosticsContext.Get("Broken").Get("error").Should().StartWith("describing failed");
+
+				// the sections of what is registered are not about a table
+				DiagnosticsContext.Set(DiagnosticsContext.Table, new DiagnosticsWriter().Add("title", "T2"), log: false);
+				DiagnosticsContext.Set(DiagnosticsContext.System, new DiagnosticsWriter().Add("os", "x"), log: false);
+				DiagnosticsContext.Retain(DiagnosticsContext.System);
+				DiagnosticsContext.Sections.Select(s => s.Name).Should().Equal(DiagnosticsContext.System, "Broken", "Hardware");
+
+				DiagnosticsContext.Unregister(hardware);
+				DiagnosticsContext.Get("Hardware").Should().BeNull();
+				DiagnosticsContext.Refresh();
+				hardware.Asked.Should().Be(2);
+				DiagnosticsContext.Retain(DiagnosticsContext.System);
+				DiagnosticsContext.Sections.Select(s => s.Name).Should().Equal(DiagnosticsContext.System, "Broken");
+
+			} finally {
+				UnityEngine.TestTools.LogAssert.ignoreFailingMessages = false;
+				DiagnosticsContext.Unregister(hardware);
+				DiagnosticsContext.Unregister(broken);
+				DiagnosticsContext.Clear();
+			}
+		}
+
+		private sealed class CountingSource : IDiagnosticsSource
+		{
+			public int Asked;
+			public bool Fails;
+
+			public CountingSource(string section)
+			{
+				DiagnosticsSection = section;
+			}
+
+			public string DiagnosticsSection { get; }
+
+			public void Describe(DiagnosticsWriter writer)
+			{
+				if (Fails) {
+					throw new InvalidOperationException("no hardware");
+				}
+				writer.Add("asked", ++Asked);
+			}
+		}
+
+		[Test]
 		public void ShouldWriteValidJson()
 		{
 			var sections = new[] {
