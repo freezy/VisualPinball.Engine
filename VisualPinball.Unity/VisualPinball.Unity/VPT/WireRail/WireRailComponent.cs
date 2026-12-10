@@ -1751,7 +1751,7 @@ namespace VisualPinball.Unity
 		[SerializeField, Min(1f)] private float _referenceBallDiameter = WireRailLayout.ReferenceBallDiameter;
 		[SerializeField, Range(2, 32)] private int _colliderSamplesPerSegment = 8;
 		[SerializeField] private bool _showColliderPreview;
-		[SerializeReference] private PhysicsMaterialAsset _physicsMaterial;
+		[SerializeField] private PhysicsMaterialAsset _physicsMaterial;
 		[SerializeField] private PhysicsMaterialAsset _terminalPhysicsMaterial;
 		[SerializeField] private bool _overwritePhysics = true;
 		[SerializeField, Min(0f)] private float _elasticity = 0.3f;

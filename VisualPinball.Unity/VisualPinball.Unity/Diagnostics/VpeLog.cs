@@ -44,6 +44,9 @@ using NLog.Layouts;
 using NLog.Targets;
 using NLog.Targets.Wrappers;
 using UnityEngine;
+#if UNITY_EDITOR
+using Unity.Scripting.LifecycleManagement;
+#endif
 using Logger = NLog.Logger;
 
 namespace VisualPinball.Unity
@@ -70,7 +73,7 @@ namespace VisualPinball.Unity
 	/// called at any time and in any order; the configuration is rebuilt each time.
 	/// </para>
 	/// </remarks>
-	public static class VpeLog
+	public static partial class VpeLog
 	{
 		/// <summary>
 		/// Event property holding the name of the thread that logged the event.
@@ -183,9 +186,16 @@ namespace VisualPinball.Unity
 					CrashHooks.Install();
 					Application.quitting -= OnQuitting;
 					Application.quitting += OnQuitting;
-					// stops the writer thread before the editor reloads the domain
-					AppDomain.CurrentDomain.DomainUnload -= OnDomainUnload;
-					AppDomain.CurrentDomain.DomainUnload += OnDomainUnload;
+					// stops the writer thread before the editor reloads the domain / ALC or the process exits
+#if UNITY_EDITOR
+					UnityEditor.AssemblyReloadEvents.beforeAssemblyReload -= OnBeforeAssemblyReload;
+					UnityEditor.AssemblyReloadEvents.beforeAssemblyReload += OnBeforeAssemblyReload;
+					UnityEditor.EditorApplication.quitting -= OnEditorQuitting;
+					UnityEditor.EditorApplication.quitting += OnEditorQuitting;
+#else
+					AppDomain.CurrentDomain.ProcessExit -= OnProcessExit;
+					AppDomain.CurrentDomain.ProcessExit += OnProcessExit;
+#endif
 					Rebuild();
 					_installed = true;
 
@@ -342,7 +352,30 @@ namespace VisualPinball.Unity
 		[ThreadStatic]
 		private static string _unnamedThreadName;
 
-		private static void OnDomainUnload(object sender, EventArgs e)
+#if UNITY_EDITOR
+		private static void OnBeforeAssemblyReload()
+		{
+			Shutdown();
+		}
+
+		[OnCodeUnloading]
+		private static void OnCodeUnloading()
+		{
+			Shutdown();
+		}
+
+		private static void OnEditorQuitting()
+		{
+			Shutdown();
+		}
+#else
+		private static void OnProcessExit(object sender, EventArgs e)
+		{
+			Shutdown();
+		}
+#endif
+
+		private static void Shutdown()
 		{
 			_queue?.Stop(TimeSpan.FromSeconds(2));
 			LogManager.Shutdown();

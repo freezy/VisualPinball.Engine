@@ -1,5 +1,5 @@
 param(
-	[string] $UnityEditor = 'C:\Program Files\Unity\Hub\Editor\6000.5.0f1\Editor',
+	[string] $UnityEditor = 'C:\Program Files\Unity\Hub\Editor\6000.7.0f1\Editor',
 	[string] $OutputPath,
 	[switch] $Test
 )

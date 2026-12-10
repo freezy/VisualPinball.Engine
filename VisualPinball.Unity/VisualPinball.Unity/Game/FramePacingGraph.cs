@@ -438,7 +438,7 @@ public class FramePacingGraph : MonoBehaviour
 	void UpdateThreadSpeedStats()
 	{
 		if (simulationThreadComponent == null) {
-			simulationThreadComponent = FindFirstObjectByType<SimulationThreadComponent>();
+			simulationThreadComponent = FindAnyObjectByType<SimulationThreadComponent>();
 		}
 
 		if (simulationThreadComponent != null) {
@@ -453,7 +453,7 @@ public class FramePacingGraph : MonoBehaviour
 		inputThreadHz = nativeInputManager?.TargetPollingHz ?? 0f;
 
 		if (!gamelogicPerformanceStatsResolved) {
-			var player = FindFirstObjectByType<Player>();
+			var player = FindAnyObjectByType<Player>();
 			if (player != null) {
 				gamelogicPerformanceStats = player.GamelogicEngine as IGamelogicPerformanceStats;
 				gamelogicPerformanceStatsResolved = true;

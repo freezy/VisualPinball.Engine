@@ -96,7 +96,7 @@ namespace VisualPinball.Unity.Test
 				var editorImport = new PackageReader(path).ImportIntoScene(name);
 				while (!editorImport.IsCompleted) yield return null;
 				editorImport.GetAwaiter().GetResult();
-				editor = Object.FindObjectsByType<TableComponent>(FindObjectsInactive.Include, FindObjectsSortMode.None)
+				editor = Object.FindObjectsByType<TableComponent>(FindObjectsInactive.Include)
 					.Single(t => t != table).gameObject;
 
 				var runtimeImport = new RuntimePackageReader(path).ImportIntoScene();
@@ -388,7 +388,7 @@ namespace VisualPinball.Unity.Test
 				var editorImport = new PackageReader(path).ImportIntoScene(name);
 				while (!editorImport.IsCompleted) yield return null;
 				editorImport.GetAwaiter().GetResult();
-				editor = Object.FindObjectsByType<TableComponent>(FindObjectsInactive.Include, FindObjectsSortMode.None)
+				editor = Object.FindObjectsByType<TableComponent>(FindObjectsInactive.Include)
 					.Single(t => t != table).gameObject;
 
 				var runtimeImport = new RuntimePackageReader(path).ImportIntoScene();

@@ -60,7 +60,7 @@ namespace VisualPinball.Unity
 				var packAsTypes = new List<(Type, string)>();
 				var dependencyTypes = new List<Type>();
 				var referencedDependencyType = typeof(IReferencedDependency);
-				var assemblies = AppDomain.CurrentDomain.GetAssemblies();
+				var assemblies = UnityEngine.Assemblies.CurrentAssemblies.GetLoadedAssemblies();
 				foreach (var assembly in assemblies) {
 					Type[] types;
 					try {

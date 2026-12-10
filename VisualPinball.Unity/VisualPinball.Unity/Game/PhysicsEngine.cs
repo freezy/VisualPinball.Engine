@@ -1397,7 +1397,7 @@ namespace VisualPinball.Unity
 			var playfield = GetComponentInChildren<PlayfieldComponent>();
 
 			// register frame pacing stats
-			var stats = FindFirstObjectByType<FramePacingGraph>();
+			var stats = FindAnyObjectByType<FramePacingGraph>();
 			if (stats) {
 				long lastBusyTotalUsec = Interlocked.Read(ref _ctx.PhysicsBusyTotalUsec);
 				InputLatencyTracker.Reset();

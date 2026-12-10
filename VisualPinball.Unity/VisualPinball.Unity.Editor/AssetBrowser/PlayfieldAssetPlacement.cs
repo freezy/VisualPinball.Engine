@@ -63,11 +63,7 @@ namespace VisualPinball.Unity.Editor
 
 		static PlayfieldAssetPlacement()
 		{
-#if UNITY_6000_5_OR_NEWER
 			DragAndDrop.AddDropHandlerV2(OnDrop);
-#else
-			DragAndDrop.AddDropHandler(OnDrop);
-#endif
 			SceneView.beforeSceneGui += BeforeSceneGui;
 			SceneView.duringSceneGui += DuringSceneGui;
 			AssemblyReloadEvents.beforeAssemblyReload += Clear;
@@ -137,7 +133,7 @@ namespace VisualPinball.Unity.Editor
 			_matrices = new Matrix4x4[prefabs.Length];
 			_offsets = new Vector3[prefabs.Length];
 			var stage = StageUtility.GetCurrentStageHandle();
-			foreach (var pf in Object.FindObjectsByType<PlayfieldComponent>(FindObjectsSortMode.None)) {
+			foreach (var pf in Object.FindObjectsByType<PlayfieldComponent>()) {
 				if (!pf.enabled || StageUtility.GetStageHandle(pf.gameObject) != stage || SceneVisibilityManager.instance.IsHidden(pf.gameObject)) {
 					continue;
 				}

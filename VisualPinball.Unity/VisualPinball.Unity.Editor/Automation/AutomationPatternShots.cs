@@ -41,7 +41,7 @@ namespace VisualPinball.Unity.Editor
 
 		private static string Folder => Automation.Folder("patterns");
 
-		private static InsertComponent SourceInsert => Object.FindObjectsByType<InsertComponent>(FindObjectsInactive.Include, FindObjectsSortMode.None).First(i => i.name == Source);
+		private static InsertComponent SourceInsert => Object.FindObjectsByType<InsertComponent>(FindObjectsInactive.Include).First(i => i.name == Source);
 
 		private static string F(float v) => v.ToString("0.#####", CultureInfo.InvariantCulture);
 

@@ -45,7 +45,7 @@ namespace VisualPinball.Unity.Editor
 			}
 			var folder = Folder;
 			var name = Automation.Input(folder, "target.txt");
-			var insert = Object.FindObjectsByType<InsertComponent>(FindObjectsInactive.Include, FindObjectsSortMode.None).First(i => i.name.Contains(name));
+			var insert = Object.FindObjectsByType<InsertComponent>(FindObjectsInactive.Include).First(i => i.name.Contains(name));
 			var light = insert.GetComponent<InsertLightComponent>();
 			var body = insert.GetComponent<MeshRenderer>().sharedMaterial;
 			var table = insert.GetComponentInParent<TableComponent>();
@@ -103,7 +103,7 @@ namespace VisualPinball.Unity.Editor
 					var toolbox = ScriptableObject.CreateInstance<ToolboxEditor>();
 					var host = AutomationShotWindow.Host(toolbox, "Toolbox", 220f, 1200f);
 					// Out of sight, the window never gets the focus it finds its table on.
-					WithTable(toolbox, Object.FindFirstObjectByType<TableComponent>());
+					WithTable(toolbox, Object.FindAnyObjectByType<TableComponent>());
 					return host;
 				}),
 			});
@@ -143,7 +143,7 @@ namespace VisualPinball.Unity.Editor
 			Undo.IncrementCurrentGroup();
 			var group = Undo.GetCurrentGroup();
 			var incandescent = InsertLampPresets.Find().First(preset => preset.LampName == "Incandescent");
-			var loose = Object.FindObjectsByType<InsertLightComponent>(FindObjectsInactive.Include, FindObjectsSortMode.None)
+			var loose = Object.FindObjectsByType<InsertLightComponent>(FindObjectsInactive.Include)
 				.Where(light => light.Lamp != incandescent.LampName)
 				.ToArray();
 			InsertLampPresets.Apply(incandescent, loose);

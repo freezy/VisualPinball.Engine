@@ -39,7 +39,7 @@ namespace VisualPinball.Unity.Editor
 
 		private static string Folder => Automation.Folder("geometry");
 
-		private static IEnumerable<InsertComponent> All => Object.FindObjectsByType<InsertComponent>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+		private static IEnumerable<InsertComponent> All => Object.FindObjectsByType<InsertComponent>(FindObjectsInactive.Include);
 
 		private static InsertShape ShapeOf(InsertComponent insert) => (InsertShape)new SerializedObject(insert).FindProperty("_shape").enumValueIndex;
 

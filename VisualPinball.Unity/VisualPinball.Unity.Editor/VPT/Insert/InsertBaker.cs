@@ -591,7 +591,7 @@ namespace VisualPinball.Unity.Editor
 				}
 			}
 			// The other inserts wearing the bake, like the prefab's other instances, take its new UVs.
-			foreach (var other in Object.FindObjectsByType<InsertComponent>(FindObjectsInactive.Include, FindObjectsSortMode.None)) {
+			foreach (var other in Object.FindObjectsByType<InsertComponent>(FindObjectsInactive.Include)) {
 				if (other != insert && other.Bake == data) {
 					other.RebuildMesh();
 				}
@@ -730,7 +730,7 @@ namespace VisualPinball.Unity.Editor
 		/// </summary>
 		private static bool WornElsewhere(Material material, InsertComponent insert, string ignoredPrefab = null)
 		{
-			foreach (var other in Object.FindObjectsByType<InsertComponent>(FindObjectsInactive.Include, FindObjectsSortMode.None)) {
+			foreach (var other in Object.FindObjectsByType<InsertComponent>(FindObjectsInactive.Include)) {
 				if (other != insert && other.TryGetComponent<MeshRenderer>(out var renderer) && renderer.sharedMaterial == material
 					&& (ignoredPrefab == null || PrefabPath(other) != ignoredPrefab)) {
 					return true;
@@ -1017,7 +1017,7 @@ namespace VisualPinball.Unity.Editor
 			}
 			var prefab = PrefabPath(insert);
 			var body = insert.GetComponent<MeshRenderer>().sharedMaterial;
-			return Object.FindObjectsByType<InsertComponent>(FindObjectsInactive.Include, FindObjectsSortMode.None)
+			return Object.FindObjectsByType<InsertComponent>(FindObjectsInactive.Include)
 				.Where(other => other != insert && IsInstanceRoot(other) && PrefabPath(other) == prefab
 					&& other.Bake == insert.Bake && other.IsBakeFresh
 					&& other.GetComponent<MeshRenderer>().sharedMaterial == body && other.CoverMaterial == insert.CoverMaterial)
@@ -1223,7 +1223,7 @@ namespace VisualPinball.Unity.Editor
 			if (source != null && source.sharedMaterial == material) {
 				return true;
 			}
-			return Object.FindObjectsByType<InsertComponent>(FindObjectsInactive.Include, FindObjectsSortMode.None)
+			return Object.FindObjectsByType<InsertComponent>(FindObjectsInactive.Include)
 				.Any(other => !inserts.Contains(other) && other.GetComponent<MeshRenderer>().sharedMaterial == material);
 		}
 
@@ -1307,7 +1307,7 @@ namespace VisualPinball.Unity.Editor
 				return Array.Empty<InsertComponent>();
 			}
 			var prefab = PrefabPath(insert);
-			return Object.FindObjectsByType<InsertComponent>(FindObjectsInactive.Include, FindObjectsSortMode.None)
+			return Object.FindObjectsByType<InsertComponent>(FindObjectsInactive.Include)
 				.Where(other => other != insert && IsInstanceRoot(other) && PrefabPath(other) == prefab && ShapeOverrides(other).Length == 0)
 				.ToArray();
 		}
@@ -1366,7 +1366,7 @@ namespace VisualPinball.Unity.Editor
 			if (worn != null) {
 				var own = worn != source.Material && Carries(worn, source) && EditorUtility.IsPersistent(worn)
 					&& !IsReadOnly(AssetDatabase.GetAssetPath(worn))
-					&& !Object.FindObjectsByType<InsertComponent>(FindObjectsInactive.Include, FindObjectsSortMode.None)
+					&& !Object.FindObjectsByType<InsertComponent>(FindObjectsInactive.Include)
 						.Any(other => !wearers.Contains(other) && other.GetComponent<MeshRenderer>().sharedMaterial == worn);
 				var material = own ? worn : Variant(worn, $"{name} {BaseName(worn)}");
 				if (own) {

@@ -39,10 +39,10 @@ namespace VisualPinball.Unity.Editor
 	{
 		public string Name => Object != null ? Object.name : "<invalid ref>";
 
-		[SerializeReference]
+		[SerializeField]
 		public AssetLibrary Library;
 
-		[SerializeReference]
+		[SerializeField]
 		public Object Object;
 
 		[SerializeField]
@@ -83,7 +83,7 @@ namespace VisualPinball.Unity.Editor
 		[SerializeField]
 		public string EnvironmentGameObjectName;
 		
-		[SerializeReference]
+		[SerializeField]
 		public Preset ThumbCameraPreset;
 
 		[SerializeField]
@@ -94,7 +94,7 @@ namespace VisualPinball.Unity.Editor
 		[SerializeField]
 		public bool UnpackPrefab;
 
-		[SerializeReference]
+		[SerializeField]
 		public AssetQuality Quality = AssetQuality.Measured;
 
 		[NonSerialized]

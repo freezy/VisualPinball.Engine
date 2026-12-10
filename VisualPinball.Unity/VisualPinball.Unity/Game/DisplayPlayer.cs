@@ -38,7 +38,7 @@ namespace VisualPinball.Unity
 			_gamelogicEngine.OnDisplayClear += HandleDisplayClear;
 			_gamelogicEngine.OnDisplayUpdateFrame += HandleDisplayUpdateFrame;
 
-			var displays = UnityEngine.Object.FindObjectsOfType<DisplayComponent>();
+			var displays = UnityEngine.Object.FindObjectsByType<DisplayComponent>();
 			foreach (var display in displays) {
 				Logger.Debug("Display {DisplayId} connected.", display.Id);
 

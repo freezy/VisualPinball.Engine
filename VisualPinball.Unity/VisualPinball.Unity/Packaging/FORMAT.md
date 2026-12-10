@@ -73,7 +73,7 @@ parses; **a file without a manifest is not a valid .vpe package** and must be re
 ```json
 {
   "formatVersion": 3,
-  "writtenBy": "VPE 0.16.0 (Unity 6000.5.0f1)",
+  "writtenBy": "VPE 0.16.0 (Unity 6000.7.0f1)",
   "rootNodeId": "9f2c6c1e6a414b1f8d3a2b7c5e4f0a91",
   "schemas": { "items": 7, "itemsReader": 7, "materials": 3, "inserts": 4, "lights": 2, "sounds": 1, "rolling": 1 },
   "componentTypes": [ "Flipper", "KickerCoil", "Surface", "…" ]

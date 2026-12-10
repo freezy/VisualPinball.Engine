@@ -18,7 +18,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Reflection;
 using NLog;
 using UnityEditor;
 using UnityEditor.Formats.Fbx.Exporter;
@@ -919,22 +918,9 @@ namespace VisualPinball.Unity.Editor
 
 	public class FxbExporter
 	{
-		private readonly MethodInfo _exportObject;
-		private readonly object _optionsValue;
-		
-		private static readonly Logger Logger = LogManager.GetCurrentClassLogger();
+		private static readonly ExportModelOptions BinaryOptions = new() { ExportFormat = ExportFormat.Binary };
 
-		public FxbExporter()
-		{
-			// thanks unity for not letting me pass the options to ModelExporter.ExportObject().
-			var modelExporter = typeof(ModelExporter);
-			var optionsProp = modelExporter.GetProperty("DefaultOptions", BindingFlags.Static | BindingFlags.NonPublic);
-			_optionsValue = optionsProp!.GetValue(null, null);
-			var optionsType = _optionsValue.GetType();
-			var exportFormatField = optionsType.BaseType!.GetField("exportFormat", BindingFlags.Instance | BindingFlags.NonPublic);
-			exportFormatField!.SetValue(_optionsValue, 1); // set to binary
-			_exportObject = modelExporter.GetMethod("ExportObjects", BindingFlags.NonPublic | BindingFlags.Static);
-		}
+		private static readonly Logger Logger = LogManager.GetCurrentClassLogger();
 
 		public void Export(GameObject go, string path, bool includeChildren = true)
 		{
@@ -961,8 +947,7 @@ namespace VisualPinball.Unity.Editor
 				}
 			}
 			
-			// export via reflection, because we need binary.
-			_exportObject!.Invoke(null, new[] { path, new Object[] {objectToExport}, _optionsValue, null });
+			ModelExporter.ExportObject(path, objectToExport, BinaryOptions);
 
 			if (!includeChildren) {
 				Object.DestroyImmediate(objectToExport);

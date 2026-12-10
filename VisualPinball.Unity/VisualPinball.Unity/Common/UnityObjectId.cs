@@ -29,14 +29,10 @@ namespace VisualPinball.Unity
 	{
 		public static int Get(UnityEngine.Object obj)
 		{
-#if UNITY_6000_5_OR_NEWER
 			// EntityId supersedes the deprecated instance id and, like it, stays stable for the
 			// lifetime of the object, domain reloads included. Fold it into an int deterministically.
 			var raw = UnityEngine.EntityId.ToULong(obj.GetEntityId());
 			return (int)(raw ^ (raw >> 32));
-#else
-			return obj.GetInstanceID();
-#endif
 		}
 	}
 }

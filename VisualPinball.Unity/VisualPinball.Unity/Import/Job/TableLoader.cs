@@ -203,8 +203,10 @@ namespace VisualPinball.Unity
 
 		public void Dispose()
 		{
-			foreach (var ptr in ItemObj.Where(ptr => ptr.ToInt32() > 0)) {
-				((GCHandle)ptr).Free();
+			foreach (var ptr in ItemObj) {
+				if (ptr != IntPtr.Zero) {
+					((GCHandle)ptr).Free();
+				}
 			}
 			Data.Dispose();
 			DataLength.Dispose();

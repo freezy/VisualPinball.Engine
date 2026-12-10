@@ -41,8 +41,7 @@ namespace VisualPinball.Unity.Editor
 			foreach (var inspector in Open) {
 				inspector.StopPreview();
 			}
-			foreach (var slingshot in Object.FindObjectsByType<RubberSlingshotComponent>(
-				FindObjectsInactive.Include, FindObjectsSortMode.None)) {
+			foreach (var slingshot in Object.FindObjectsByType<RubberSlingshotComponent>(FindObjectsInactive.Include)) {
 				slingshot.EndPreview();
 			}
 		}

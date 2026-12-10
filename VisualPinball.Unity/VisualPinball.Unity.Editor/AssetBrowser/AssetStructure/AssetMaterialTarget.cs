@@ -32,7 +32,7 @@ namespace VisualPinball.Unity.Editor
 		/// <summary>
 		/// Reference to the object that is targeted by this material variation.
 		/// </summary>
-		[SerializeReference]
+		[SerializeField]
 		public Object Object;
 
 		/// <summary>

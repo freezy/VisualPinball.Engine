@@ -1,7 +1,7 @@
 #requires -Version 7.0
 param(
 	[Parameter(Mandatory = $true)][string] $OutputDirectory,
-	[string] $UnityEditor = 'C:\Program Files\Unity\Hub\Editor\6000.5.0f1\Editor\Unity.exe'
+	[string] $UnityEditor = 'C:\Program Files\Unity\Hub\Editor\6000.7.0f1\Editor\Unity.exe'
 )
 $ErrorActionPreference = 'Stop'
 $nativeRoot = $PSScriptRoot

@@ -249,7 +249,7 @@ namespace VisualPinball.Unity.Test
 				var import = new PackageReader(package).ImportIntoScene(name);
 				while (!import.IsCompleted) yield return null;
 				import.GetAwaiter().GetResult();
-				imported = Object.FindObjectsByType<TableComponent>(FindObjectsInactive.Include, FindObjectsSortMode.None)
+				imported = Object.FindObjectsByType<TableComponent>(FindObjectsInactive.Include)
 					.Single(t => t != table && t.gameObject != runtime).gameObject;
 				Assert.That(imported.name, Is.EqualTo(source.name));
 				AssertRestored(imported, "editor");
@@ -322,7 +322,7 @@ namespace VisualPinball.Unity.Test
 				var import = new PackageReader(package).ImportIntoScene(name);
 				while (!import.IsCompleted) yield return null;
 				import.GetAwaiter().GetResult();
-				imported = Object.FindObjectsByType<TableComponent>(FindObjectsInactive.Include, FindObjectsSortMode.None)
+				imported = Object.FindObjectsByType<TableComponent>(FindObjectsInactive.Include)
 					.Single(table => table.gameObject != source).gameObject;
 
 				var bumper = imported.GetComponentsInChildren<Transform>(true).Single(t => t.name == "Bumper 1").gameObject;

@@ -13,11 +13,11 @@ In order to start creating or modifying tables with VPE, the first thing you'll 
 
 Unity uses an application called *Unity Hub* to update itself, create new projects and provide quick access to them. The install process is straight-forward and documented [here](https://docs.unity3d.com/Manual/GettingStartedInstallingHub.html) if you run into troubles.
 
-VPE's packages need **Unity 6.5**, version 6000.5.0f1 or newer.
+VPE's packages need **Unity 6.7**, version 6000.7.0f1 or newer.
 
 You can leave all the other options unchecked during install.
 
-Once Unity is downloaded and installed, you're ready to create a new VPE project. Click on *New Project*, be sure to have selected the 6.5 version at the top, and you'll see the following choices:
+Once Unity is downloaded and installed, you're ready to create a new VPE project. Click on *New Project*, be sure to have selected the 6.7 version at the top, and you'll see the following choices:
 
 ![New Unity Project](unity-create-new-project.png)
 
@@ -55,7 +55,7 @@ To do that, go to *Edit -> Project Settings*, and select the *Package Manager* p
 - Scope(s): `org.visualpinball`
 - Scope(s): `com.bartofzo`
 
-Also check *Enable Pre-release Packages* (and confirm), as well as *Show dependencies*. Your settings page should now look like this:
+Also check *Enable Pre-release Packages* (and confirm), as well as *Show dependencies*. In Unity 6.7, Unity's default Package Manager security policy blocks validly signed packages from external organizations, so under *Package Manager -> Security -> Advanced* select *Valid Signatures* and click *Apply*, then choose *Install Anyway* if Unity prompts when installing VPE. Your settings page should now look like this:
 
 <img alt="Scoped Registry" width="916" src="unity-scoped-registry.png" />
 
