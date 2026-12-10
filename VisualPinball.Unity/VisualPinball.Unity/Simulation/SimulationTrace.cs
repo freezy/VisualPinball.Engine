@@ -508,18 +508,21 @@ namespace VisualPinball.Unity.Simulation
 		/// <summary>
 		/// Stops recording without writing or freeing anything, for the case where
 		/// the simulation thread could not be joined and may still touch the buffers.
-		/// The buffers are leaked; the next <see cref="Begin"/> allocates new ones.
+		/// The next <see cref="Begin"/> allocates new ones.
 		/// </summary>
-		internal static void Abandon()
+		/// <returns>What frees the buffers, to call once the simulation thread has exited, or null when
+		/// nothing was recorded. Never called, the buffers are leaked.</returns>
+		internal static Action Abandon()
 		{
 			var session = _session;
 			if (!_recording || session == null) {
-				return;
+				return null;
 			}
 			_recording = false;
 			_session = null;
 			session.Ended = true;
 			session.Timer?.Dispose();
+			return session.Free;
 		}
 
 		/// <summary>Keeps the newest <see cref="KeptSessions"/> sessions in the folder.</summary>
