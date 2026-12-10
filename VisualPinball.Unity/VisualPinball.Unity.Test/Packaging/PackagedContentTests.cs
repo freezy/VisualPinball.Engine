@@ -104,6 +104,52 @@ namespace VisualPinball.Unity.Test.Packaging
 		}
 
 		[Test]
+		public void ReadsWhichTableAndWhichVersionOfItThePackageHolds()
+		{
+			var package = Path.Combine(_root, "identity.vpe");
+			using (var archive = new System.IO.Compression.ZipArchive(File.Create(package), System.IO.Compression.ZipArchiveMode.Create)) {
+				using (var writer = new StreamWriter(archive.CreateEntry("table/table.json").Open())) {
+					writer.Write(@"{ ""version"": "" v1.2.0-alpha3 "", ""tableName"": ""Identity fixture"", ""releaseDate"": ""2026-12-01"", ""exportDate"": ""2026-11-25T12:06:48Z"" }");
+				}
+				using (var writer = new StreamWriter(archive.CreateEntry("table/provenance.json").Open())) {
+					writer.Write(@"{ ""schemaVersion"": 1, ""tableId"": ""0f8fad5b-d9cb-469f-a165-70867728950e"", ""kind"": ""native"", ""sources"": [], ""credits"": [] }");
+				}
+			}
+
+			Assert.That(VpeTableMetadataReader.TryRead(package, out var metadata), Is.True);
+			Assert.That(metadata.TableId, Is.EqualTo("0f8fad5b-d9cb-469f-a165-70867728950e"));
+			Assert.That(metadata.Version, Is.EqualTo("v1.2.0-alpha3"));
+			Assert.That(metadata.ReleaseDate, Is.EqualTo("2026-12-01"));
+			Assert.That(metadata.ExportDate, Is.EqualTo(new DateTime(2026, 11, 25, 12, 6, 48, DateTimeKind.Utc)));
+			Assert.That(metadata.ExportDate.Value.Kind, Is.EqualTo(DateTimeKind.Utc));
+		}
+
+		[TestCase(null)]
+		[TestCase(@"{ ""schemaVersion"": 1, ""tableId"": ""not-an-id"", ""kind"": ""native"", ""sources"": [], ""credits"": [] }")]
+		[TestCase(@"{ ""schemaVersion"": 1, ""kind"": ""native"", ""sources"": [], ""credits"": [] }")]
+		[TestCase("not json")]
+		public void ReadsMetadataOfAPackageWithoutATableId(string provenance)
+		{
+			var package = Path.Combine(_root, "no-identity.vpe");
+			using (var archive = new System.IO.Compression.ZipArchive(File.Create(package), System.IO.Compression.ZipArchiveMode.Create)) {
+				using (var writer = new StreamWriter(archive.CreateEntry("table/table.json").Open())) {
+					writer.Write(@"{ ""version"": ""1.0.0"", ""tableName"": ""No identity"", ""releaseDate"": """", ""exportDate"": ""yesterday"" }");
+				}
+				if (provenance != null) {
+					using var writer = new StreamWriter(archive.CreateEntry("table/provenance.json").Open());
+					writer.Write(provenance);
+				}
+			}
+
+			Assert.That(VpeTableMetadataReader.TryRead(package, out var metadata), Is.True);
+			Assert.That(metadata.Title, Is.EqualTo("No identity"));
+			Assert.That(metadata.TableId, Is.Null);
+			Assert.That(metadata.Version, Is.EqualTo("1.0.0"));
+			Assert.That(metadata.ReleaseDate, Is.Null);
+			Assert.That(metadata.ExportDate, Is.Null);
+		}
+
+		[Test]
 		public async Task RoundTripsNestedTreeInEditorAndRuntimeResolver()
 		{
 			var source = CreateFixture();

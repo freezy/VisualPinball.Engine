@@ -17,6 +17,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -36,6 +37,27 @@ namespace VisualPinball.Unity
 		public string Abbreviation { get; set; }
 		public string Manufacturer { get; set; }
 		public int? OriginalReleaseYear { get; set; }
+
+		/// <summary>
+		/// The table's id from <c>table/provenance.json</c>: the same in every version and export of a table,
+		/// whatever its file is called, so two packages with the same id are the same table. Null when the package
+		/// has no provenance with a usable id; such a package doesn't load.
+		/// </summary>
+		///
+		/// <remarks>
+		/// It is read, not verified against the provenance's hashes: loading the table does that.
+		/// </remarks>
+		public string TableId { get; set; }
+
+		/// <summary>The table's version as its author wrote it (see <see cref="TableMetadata.Version"/>), or null.</summary>
+		public string Version { get; set; }
+
+		/// <summary>The table's release date as its author wrote it, or null when there is none.</summary>
+		public string ReleaseDate { get; set; }
+
+		/// <summary>When the package was written (UTC), or null in packages from before that was recorded.</summary>
+		public DateTime? ExportDate { get; set; }
+
 		public IReadOnlyList<string> PrimaryAuthors { get; set; } = Array.Empty<string>();
 		/// <summary>Primary credits followed by secondary credits, in package order.</summary>
 		public IReadOnlyList<VpeTableAuthorCredit> AuthorCredits { get; internal set; } = Array.Empty<VpeTableAuthorCredit>();
@@ -71,6 +93,7 @@ namespace VisualPinball.Unity
 
 		private const string TableMetadataEntryPath = "table/table.json";
 		private const string ScreenshotBoundsEntryPath = "screenshots/table-bounds.json";
+		private const string ProvenanceEntryPath = "table/provenance.json";
 		private const int DefaultMaxDegreeOfParallelism = 6;
 		private static readonly ConcurrentDictionary<string, CacheEntry> Cache = new(StringComparer.OrdinalIgnoreCase);
 
@@ -123,6 +146,11 @@ namespace VisualPinball.Unity
 					Abbreviation = tableMetadata.Abbreviation?.Trim(),
 					Manufacturer = tableMetadata.Manufacturer?.Trim(),
 					OriginalReleaseYear = tableMetadata.OriginalReleaseYear > 0 ? tableMetadata.OriginalReleaseYear : null,
+					// Same open: which table this is, so a browser can tell a table's versions and copies from other tables.
+					TableId = TryReadTableId(zip),
+					Version = NullIfBlank(tableMetadata.Version),
+					ReleaseDate = NullIfBlank(tableMetadata.ReleaseDate),
+					ExportDate = ParseExportDate(tableMetadata.ExportDate),
 					PrimaryAuthors = primaryAuthors,
 					AuthorCredits = ReadAuthorCredits(tableMetadata.PrimaryAuthors)
 						.Concat(ReadAuthorCredits(tableMetadata.SecondaryAuthors))
@@ -252,6 +280,31 @@ namespace VisualPinball.Unity
 			}
 			return null;
 		}
+
+		// Reads the table's id from table/provenance.json in the already-open zip. Null when the entry is missing or
+		// isn't a provenance record with an id: the table then has no identity for a browser, and loading it says
+		// what is wrong with the file.
+		private static string TryReadTableId(ZipArchive zip)
+		{
+			var entry = zip.GetEntry(ProvenanceEntryPath);
+			if (entry == null) {
+				return null;
+			}
+			try {
+				using var stream = entry.Open();
+				var provenance = VpeIntegrity.Parse<TableProvenance>(VpeIntegrity.ReadBounded(stream, TableProvenance.MaxBytes), TableProvenance.MaxBytes);
+				return Guid.TryParseExact(provenance.TableId, "D", out var id) && id != Guid.Empty ? id.ToString("D") : null;
+			} catch (Exception e) {
+				Logger.Debug(e, "Cannot read the provenance of a table package.");
+				return null;
+			}
+		}
+
+		private static string NullIfBlank(string value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+		private static DateTime? ParseExportDate(string value)
+			=> DateTime.TryParseExact(value, TableMetadata.ExportDateFormat, CultureInfo.InvariantCulture,
+				DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var date) ? date : null;
 
 		// Mirrors the cropWidth/cropHeight fields of the bounds sidecar written by
 		// PackageScreenshotGenerator.ScreenshotBounds (only the fields we need here).
