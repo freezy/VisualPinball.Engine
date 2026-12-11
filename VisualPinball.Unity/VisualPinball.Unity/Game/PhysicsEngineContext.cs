@@ -71,12 +71,13 @@ namespace VisualPinball.Unity
 		public bool KinematicOctreeDirty = true;
 
 		/// <summary>
-		/// Persistent physics cycle struct, holding the contacts and dynamic broad-phase buffers.
+		/// Persistent physics cycle struct, holding the contacts, dynamic broad-phase, and rolling candidate scratch buffers.
 		/// </summary>
 		/// <remarks>
 		/// Created once in <see cref="PhysicsEngine.Start"/> with
 		/// <c>Allocator.Persistent</c>. Avoids per-tick allocation of
-		/// the internal <c>NativeList&lt;ContactBufferElement&gt;</c>.
+		/// the internal <c>NativeList&lt;ContactBufferElement&gt;</c> and
+		/// <c>NativeList&lt;RollingCandidate&gt;</c>.
 		/// </remarks>
 		public PhysicsCycle PhysicsCycle;
 		public bool SimulationNativeResourcesCreated;

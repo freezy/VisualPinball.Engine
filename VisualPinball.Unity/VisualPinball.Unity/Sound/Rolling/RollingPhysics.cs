@@ -20,6 +20,7 @@ using System;
 using Unity.Collections;
 using Unity.Mathematics;
 using VisualPinball.Engine.Common;
+using VisualPinball.Unity.Collections;
 
 namespace VisualPinball.Unity
 {
@@ -116,6 +117,8 @@ namespace VisualPinball.Unity
 	{
 		internal const double HistorySeconds = 0.01;
 		internal const double SeamSeconds = 0.02;
+		// Matches FixedList4096Bytes<RollingCandidate>.Capacity (4092 / 28) so Step 1 preserves exact overflow semantics without allocating.
+		internal const int MaxCandidates = 146;
 
 		internal static bool IsSupport(float3 normal, float3 gravity, float distance, float normalVelocity)
 		{
@@ -124,25 +127,27 @@ namespace VisualPinball.Unity
 				&& math.dot(math.normalizesafe(normal), -math.normalizesafe(gravity)) > 0.1f;
 		}
 
-		internal static void Observe(ref PhysicsState state, ref NativeList<ContactBufferElement> contacts, float step, double time)
+		internal static void Observe(ref PhysicsState state, ref NativeList<ContactBufferElement> contacts, ref NativeList<RollingCandidate> candidates, float step, double time)
 		{
 			if (!state.Rolling.IsCreated) return;
 			using var balls = state.Balls.GetEnumerator();
 			while (balls.MoveNext()) {
 				ref var ball = ref balls.Current.Value;
-				if (!state.Rolling.Balls.TryGetValue(ball.Id, out var rolling)) continue;
+				// Single-pass zero-copy lookup (avoids ContainsKey's internal TValue copy). Never mutate state.Rolling.Balls while holding this ref.
+				if (!state.Rolling.Balls.TryGetEntryIndex(ball.Id, out var rollingEntryIndex)) continue;
+				ref var rolling = ref state.Rolling.Balls.GetValueByEntryIndex(rollingEntryIndex);
 				rolling.Position = ball.Position;
 				rolling.Frozen = ball.IsFrozen;
 				if (ball.IsFrozen) {
 					rolling.Supported = rolling.ReservedSupport = false; rolling.SupportItemId = 0;
 					rolling.Surface = rolling.ReservedSurface = 0; rolling.Speed = 0; rolling.Velocity = default; rolling.History.Clear();
-					state.Rolling.Balls[ball.Id] = rolling; continue;
+					continue;
 				}
-				var candidates = new FixedList4096Bytes<RollingCandidate>();
+				candidates.Clear();
 				for (var i = 0; i < contacts.Length; i++) {
-					var contact = contacts[i];
+					ref var contact = ref contacts.GetElementAsRef(i);
 					if (contact.BallId != ball.Id || contact.IsDuplicate || contact.CollEvent.ColliderId < 0 || !contact.CollEvent.IsContact) continue;
-					var evt = contact.CollEvent;
+					ref var evt = ref contact.CollEvent;
 					ref var colliders = ref (evt.IsKinematic ? ref state.KinematicColliders : ref state.Colliders);
 					ref var header = ref state.GetColliderHeader(ref colliders, evt.ColliderId);
 					if (state.DisabledCollisionItems.Contains(header.ItemId)) continue;
@@ -169,11 +174,10 @@ namespace VisualPinball.Unity
 					var speed = math.length(velocity - normal * math.dot(velocity, normal));
 					var index = -1;
 					for (var c = 0; c < candidates.Length; c++) if (candidates[c].Surface == header.RollingSurfaceId) { index = c; break; }
-					if (index >= 0) { var candidate = candidates[index]; candidate.Weight += weight; candidates[index] = candidate; }
-					else if (candidates.Length < candidates.Capacity) candidates.Add(new RollingCandidate { Surface = header.RollingSurfaceId, ItemId = header.ItemId, Weight = weight, Speed = speed, Velocity = velocity });
+					if (index >= 0) candidates.GetElementAsRef(index).Weight += weight;
+					else if (candidates.Length < MaxCandidates) candidates.Add(new RollingCandidate { Surface = header.RollingSurfaceId, ItemId = header.ItemId, Weight = weight, Speed = speed, Velocity = velocity });
 				}
 				Reduce(ref rolling, ref candidates, time, ref state.Rolling.Transitions);
-				state.Rolling.Balls[ball.Id] = rolling;
 			}
 		}
 
@@ -192,7 +196,7 @@ namespace VisualPinball.Unity
 			return velocity;
 		}
 
-		internal static void Reduce(ref RollingBallState ball, ref FixedList4096Bytes<RollingCandidate> candidates, double time, ref RollingTransitionRing transitions)
+		internal static void Reduce(ref RollingBallState ball, ref NativeList<RollingCandidate> candidates, double time, ref RollingTransitionRing transitions)
 		{
 			// A time window, not an update count: frame rates and substep counts cannot change the boundary behavior.
 			for (var i = ball.History.Length - 1; i >= 0; i--) if (time - ball.History[i].Time >= HistorySeconds) ball.History.RemoveAt(i);

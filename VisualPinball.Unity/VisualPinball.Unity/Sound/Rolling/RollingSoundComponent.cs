@@ -126,7 +126,7 @@ namespace VisualPinball.Unity
 			_lostTransitions = native.Transitions.Cursors[2] != _overflow;
 			_overflow = native.Transitions.Cursors[2]; TransitionOverflows = _overflow;
 			using (var balls = native.Balls.GetEnumerator()) while (balls.MoveNext()) {
-				var ball = balls.Current.Value;
+				ref var ball = ref balls.Current.Value;
 				_staged.Add(new Control { Ball = ball.BallId, Generation = ball.Generation, Frozen = ball.Frozen, Supported = ball.Supported, SupportItemId = ball.SupportItemId, Surface = ball.Surface, Reserved = ball.ReservedSurface, Speed = ball.Speed, Velocity = ball.Velocity, Position = ball.Position });
 			}
 			while (native.Transitions.TryPop(watermark, out var transition)) _transitions.Add(transition);

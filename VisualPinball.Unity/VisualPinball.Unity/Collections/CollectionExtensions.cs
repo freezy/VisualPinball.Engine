@@ -85,6 +85,65 @@ namespace VisualPinball.Unity.Collections
 
 		#region Own stuff
 
+		/// <summary>
+		/// Looks up <paramref name="key"/> without copying <typeparamref name="TValue"/> and outputs its
+		/// internal entry index when present. Never reuse <paramref name="entryIndex"/> across map mutations.
+		/// </summary>
+		public static bool TryGetEntryIndex<TKey, TValue>(this NativeParallelHashMap<TKey, TValue> map, TKey key, out int entryIndex)
+			where TKey : unmanaged, IEquatable<TKey>
+			where TValue : unmanaged
+		{
+#if ENABLE_UNITY_COLLECTIONS_CHECKS
+			AtomicSafetyHandle.CheckReadAndThrow(map.m_Safety);
+#endif
+			var data = map.m_HashMapData.m_Buffer;
+			if (data == null || data->allocatedIndexLength <= 0 || data->keyCapacity <= 0)
+			{
+				entryIndex = -1;
+				return false;
+			}
+
+			var buckets = (int*)data->buckets;
+			var bucket = key.GetHashCode() & data->bucketCapacityMask;
+			var entryIdx = buckets[bucket];
+
+			var nextPtrs = (int*)data->next;
+			while (entryIdx >= 0 && entryIdx < data->keyCapacity)
+			{
+				if (UnsafeUtility.ReadArrayElement<TKey>(data->keys, entryIdx).Equals(key))
+				{
+					entryIndex = entryIdx;
+					return true;
+				}
+				entryIdx = nextPtrs[entryIdx];
+			}
+
+			entryIndex = -1;
+			return false;
+		}
+
+		/// <summary>
+		/// Returns a direct reference to the value stored at an entry index obtained from
+		/// <see cref="TryGetEntryIndex{TKey,TValue}"/>. Does not copy the value.
+		/// Never hold the index or returned reference across map mutations.
+		/// </summary>
+		public static ref TValue GetValueByEntryIndex<TKey, TValue>(this NativeParallelHashMap<TKey, TValue> map, int entryIndex)
+			where TKey : unmanaged, IEquatable<TKey>
+			where TValue : unmanaged
+		{
+#if ENABLE_UNITY_COLLECTIONS_CHECKS
+			AtomicSafetyHandle.CheckWriteAndThrow(map.m_Safety);
+#endif
+			var data = map.m_HashMapData.m_Buffer;
+#if ENABLE_UNITY_COLLECTIONS_CHECKS
+			if (data == null || entryIndex < 0 || entryIndex >= data->keyCapacity)
+			{
+				throw new IndexOutOfRangeException();
+			}
+#endif
+			return ref UnsafeUtility.ArrayElementAsRef<TValue>(data->values, entryIndex);
+		}
+
 		public static ref T GetElementAsRef<T>(this NativeArray<T> array, int index) where T : unmanaged
 		{
 			return ref UnsafeUtility.ArrayElementAsRef<T>(array.GetUnsafePtr(), index);
