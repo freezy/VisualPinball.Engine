@@ -552,33 +552,24 @@ namespace VisualPinball.Unity
 			set { _usePlayfieldNormals = value; RebuildMesh(); }
 		}
 
-		internal bool UsesPackagedMesh => _usesPackagedMesh;
-		private bool IsRuntimePlaying => Application.IsPlaying(gameObject);
+		private MeshRenderer _cachedRenderer;
+		private LightComponent _parentLight;
+		private readonly List<Material> _slotMaterials = new();
+		private MeshRenderer CachedRenderer => _cachedRenderer != null ? _cachedRenderer : (_cachedRenderer = GetComponent<MeshRenderer>());
+
+		private static readonly int CoverNormalMapId = Shader.PropertyToID("_CoverNormalMap");
+		private static readonly int CoverNormalMapStId = Shader.PropertyToID("_CoverNormalMap_ST");
+		private static readonly int PlayfieldNormalStrengthId = Shader.PropertyToID("_PlayfieldNormalStrength");
+		private static readonly int NormalMapId = Shader.PropertyToID("_NormalMap");
+		private static readonly int NormalScaleId = Shader.PropertyToID("_NormalScale");
+		private static readonly int BaseColorMapId = Shader.PropertyToID("_BaseColorMap");
+		private static readonly int UvBaseId = Shader.PropertyToID("_UVBase");
+		private static readonly int NormalMapSpaceId = Shader.PropertyToID("_NormalMapSpace");
+
 #if UNITY_EDITOR
 		internal int EditorCoverIndex = -1;
 #endif
-
-		private MeshRenderer _cachedRenderer;
-		private MeshFilter _cachedMeshFilter;
-		private LightComponent _parentLight;
-		private MeshRenderer CachedRenderer => _cachedRenderer != null ? _cachedRenderer : (_cachedRenderer = GetComponent<MeshRenderer>());
-		private MeshFilter CachedMeshFilter => _cachedMeshFilter != null ? _cachedMeshFilter : (_cachedMeshFilter = GetComponent<MeshFilter>());
-
-		private Material _sourceBodyMaterial;
-		private Material _runtimeBodyMaterial;
-		private Material _sourceCoverMaterial;
-		private Material _runtimeCoverMaterial;
-#if UNITY_EDITOR
-		private int _sourceBodyDirtyCount = -1;
-		private int _sourceCoverDirtyCount = -1;
-		private string _sourceBodyAssetPath;
-		private string _sourceCoverAssetPath;
-		private int _sourceBodyPathRevision = -1;
-		private int _sourceCoverPathRevision = -1;
-#endif
-		private readonly List<Material> _slotMaterials = new();
-		private Material[] _slotArray1;
-		private Material[] _slotArray2;
+		internal bool UsesPackagedMesh => _usesPackagedMesh;
 
 		private MeshRenderer _autoCoverPlayfield;
 		private Mesh _coverSourceMesh;
@@ -592,6 +583,7 @@ namespace VisualPinball.Unity
 		private MaterialPropertyBlock _coverProperties;
 		private bool _coverMapped;
 		private bool _coverPropertiesApplied;
+		private bool _coverBlockPendingClear;
 		private bool _coverSlotRead;
 		private bool _coverWriteStateValid;
 		private bool _appliedCoverProjection;
@@ -600,420 +592,27 @@ namespace VisualPinball.Unity
 		private float _appliedCoverThickness;
 		private Material _appliedCoverMaterial;
 
-		private static readonly Dictionary<Material, Material> _runtimeCloneSources = new();
-
-		internal static void ClearRuntimeCloneSources() => _runtimeCloneSources.Clear();
-
-		internal static Material UnwrapSourceMaterial(Material material)
+		private void NotifyInsertLightMaterialsChanged(bool queueDirty = true)
 		{
-			if (material != null && _runtimeCloneSources.TryGetValue(material, out var source) && source != null) {
-				return source;
-			}
-			return material;
-		}
-
-		internal bool HasRuntimeBodyMaterial => _runtimeBodyMaterial != null;
-		internal bool HasRuntimeCoverMaterial => _runtimeCoverMaterial != null;
-		internal bool HasAnyRuntimeMaterial => _runtimeBodyMaterial != null || _runtimeCoverMaterial != null;
-		internal Material GetRuntimeBodyMaterialIfOwned() => _runtimeBodyMaterial;
-		internal Material GetRuntimeCoverMaterialIfOwned() => _runtimeCoverMaterial;
-
-		internal Material SourceBodyMaterial {
-			get {
-				var renderer = CachedRenderer;
-				if (renderer == null) {
-					return null;
-				}
-				renderer.GetSharedMaterials(_slotMaterials);
-				if (_slotMaterials.Count == 0) {
-					return null;
-				}
-				var current = _slotMaterials[0];
-				if (current != null && current == _runtimeBodyMaterial) {
-					return _sourceBodyMaterial;
-				}
-				return LightComponent.UnwrapSourceMaterial(current);
+			if (TryGetComponent<InsertLightComponent>(out var light) && light.isActiveAndEnabled) {
+				light.NotifyMaterialsChanged(queueDirty);
 			}
 		}
 
-		internal Material SourceCoverMaterial {
-			get {
-				var renderer = CachedRenderer;
-				if (renderer == null) {
-					return null;
-				}
-				renderer.GetSharedMaterials(_slotMaterials);
-				if (_slotMaterials.Count < 2) {
-					return null;
-				}
-				var current = _slotMaterials[1];
-				if (current != null && current == _runtimeCoverMaterial) {
-					return _sourceCoverMaterial;
-				}
-				return UnwrapSourceMaterial(current);
-			}
-		}
-
-		internal Material GetOrCreateRuntimeBodyMaterial(MeshRenderer renderer)
+		private void NotifyInsertLightCoverBlockCleared(bool queueDirty = true)
 		{
-			if (renderer == null) {
-				return null;
+			if (TryGetComponent<InsertLightComponent>(out var light) && light.isActiveAndEnabled) {
+				light.NotifyCoverPropertyBlockCleared(queueDirty);
 			}
-			renderer.GetSharedMaterials(_slotMaterials);
-			if (_slotMaterials.Count == 0 || _slotMaterials[0] == null) {
-				DestroyRuntimeMaterial(ref _runtimeBodyMaterial);
-				_sourceBodyMaterial = null;
-				return null;
-			}
-			var current = _slotMaterials[0];
-			if (_runtimeBodyMaterial != null && current == _runtimeBodyMaterial) {
-				ClearAllPropertyBlocks(renderer, _slotMaterials.Count);
-				return _runtimeBodyMaterial;
-			}
-			// Never allocate a new runtime clone on an inactive GameObject (Unity skips OnDestroy
-			// on never-activated GameObjects); OnEnable acquires it once the insert becomes active.
-			if (!gameObject.activeInHierarchy) {
-				DestroyRuntimeMaterial(ref _runtimeBodyMaterial);
-				_sourceBodyMaterial = null;
-				return null;
-			}
-			if (LightComponent.TryUnwrapOwnedClone(current, out _, out var cloneRenderer, out var parentSource)) {
-				if (ReferenceEquals(cloneRenderer, renderer)) {
-					LightComponent.ReleaseOwnedCloneForRenderer(current, renderer);
-				}
-				current = parentSource;
-			} else {
-				current = UnwrapSourceMaterial(current);
-			}
-			if (current == null) {
-				DestroyRuntimeMaterial(ref _runtimeBodyMaterial);
-				_sourceBodyMaterial = null;
-				return null;
-			}
-			DestroyRuntimeMaterial(ref _runtimeBodyMaterial);
-			_sourceBodyMaterial = current;
-			_runtimeBodyMaterial = CreateRuntimeClone(current);
-#if UNITY_EDITOR
-			_sourceBodyDirtyCount = UnityEditor.EditorUtility.GetDirtyCount(_sourceBodyMaterial);
-			_sourceBodyAssetPath = UnityEditor.AssetDatabase.GetAssetPath(_sourceBodyMaterial);
-			_sourceBodyPathRevision = InsertLightManager.GetMaterialPathRevision(_sourceBodyAssetPath);
-			InsertLightManager.RegisterEditorCover(this);
-#endif
-			_slotMaterials[0] = _runtimeBodyMaterial;
-			AssignSharedMaterials(renderer, _slotMaterials);
-			ClearAllPropertyBlocks(renderer, _slotMaterials.Count);
-			return _runtimeBodyMaterial;
-		}
-
-		internal Material GetOrCreateRuntimeCoverMaterial(MeshRenderer renderer)
-		{
-			if (renderer == null) {
-				return null;
-			}
-			renderer.GetSharedMaterials(_slotMaterials);
-			if (_slotMaterials.Count < 2 || _slotMaterials[1] == null) {
-				DestroyRuntimeMaterial(ref _runtimeCoverMaterial);
-				_sourceCoverMaterial = null;
-				return null;
-			}
-			var current = _slotMaterials[1];
-			if (_runtimeCoverMaterial != null && current == _runtimeCoverMaterial) {
-				ClearAllPropertyBlocks(renderer, _slotMaterials.Count);
-				return _runtimeCoverMaterial;
-			}
-			// Never allocate a new cover clone on an inactive GameObject; OnEnable updates cover on activation.
-			if (!gameObject.activeInHierarchy) {
-				DestroyRuntimeMaterial(ref _runtimeCoverMaterial);
-				_sourceCoverMaterial = null;
-				return null;
-			}
-			current = UnwrapSourceMaterial(current);
-			if (current == null) {
-				DestroyRuntimeMaterial(ref _runtimeCoverMaterial);
-				_sourceCoverMaterial = null;
-				return null;
-			}
-			DestroyRuntimeMaterial(ref _runtimeCoverMaterial);
-			_sourceCoverMaterial = current;
-			_runtimeCoverMaterial = CreateRuntimeClone(current);
-#if UNITY_EDITOR
-			_sourceCoverDirtyCount = UnityEditor.EditorUtility.GetDirtyCount(_sourceCoverMaterial);
-			_sourceCoverAssetPath = UnityEditor.AssetDatabase.GetAssetPath(_sourceCoverMaterial);
-			_sourceCoverPathRevision = InsertLightManager.GetMaterialPathRevision(_sourceCoverAssetPath);
-			InsertLightManager.RegisterEditorCover(this);
-#endif
-			_slotMaterials[1] = _runtimeCoverMaterial;
-			AssignSharedMaterials(renderer, _slotMaterials);
-			ClearAllPropertyBlocks(renderer, _slotMaterials.Count);
-			_coverWriteStateValid = false;
-			_coverPropertiesApplied = false;
-			_coverThicknessApplied = false;
-			return _runtimeCoverMaterial;
 		}
 
 		internal void ReinitializeForPlayModeEntry()
 		{
-			if (!IsRuntimePlaying) {
-				return;
-			}
 			_parentLight = GetComponentInParent<LightComponent>(true);
-			var renderer = CachedRenderer;
-			if (renderer != null) {
-				renderer.GetSharedMaterials(_slotMaterials);
-				ClearAllPropertyBlocks(renderer, _slotMaterials.Count);
-			}
 			_coverWriteStateValid = false;
 			_coverPropertiesApplied = false;
 			_coverThicknessApplied = false;
 			UpdateCover(true);
-		}
-
-		internal void SyncExternalBodySlotSwap(Material currentSlotBody)
-		{
-			if (_runtimeBodyMaterial != null && currentSlotBody == _runtimeBodyMaterial) {
-				return;
-			}
-			DestroyRuntimeMaterial(ref _runtimeBodyMaterial);
-			_sourceBodyMaterial = LightComponent.UnwrapSourceMaterial(currentSlotBody);
-		}
-
-		internal void SyncExternalCoverSlotSwap(Material currentSlotCover)
-		{
-			if (_runtimeCoverMaterial != null && currentSlotCover == _runtimeCoverMaterial) {
-				return;
-			}
-			DestroyRuntimeMaterial(ref _runtimeCoverMaterial);
-			var unwrappedCover = UnwrapSourceMaterial(currentSlotCover);
-			_sourceCoverMaterial = unwrappedCover;
-			_coverMaterial = unwrappedCover;
-			_coverSlotRead = true;
-			_coverWriteStateValid = false;
-			_coverPropertiesApplied = false;
-			_coverThicknessApplied = false;
-			if (isActiveAndEnabled && unwrappedCover != null) {
-				UpdateCover(true);
-			}
-		}
-
-		internal void ResetRuntimeBodyToSource()
-		{
-			if (_runtimeBodyMaterial == null || _sourceBodyMaterial == null) {
-				return;
-			}
-			var renderer = CachedRenderer;
-			if (renderer != null) {
-				renderer.GetSharedMaterials(_slotMaterials);
-				if (_slotMaterials.Count > 0 && _slotMaterials[0] == _runtimeBodyMaterial) {
-					_runtimeBodyMaterial.CopyPropertiesFromMaterial(_sourceBodyMaterial);
-				}
-			}
-		}
-
-		internal void ResetRuntimeHybridLampStateToSource(int levelId, int colorId)
-		{
-			if (_runtimeBodyMaterial == null || _sourceBodyMaterial == null) {
-				return;
-			}
-			var renderer = CachedRenderer;
-			if (renderer != null) {
-				renderer.GetSharedMaterials(_slotMaterials);
-				if (_slotMaterials.Count > 0 && _slotMaterials[0] == _runtimeBodyMaterial) {
-					if (_sourceBodyMaterial.HasProperty(levelId)) {
-						_runtimeBodyMaterial.SetFloat(levelId, _sourceBodyMaterial.GetFloat(levelId));
-					}
-					if (_sourceBodyMaterial.HasProperty(colorId)) {
-						_runtimeBodyMaterial.SetVector(colorId, _sourceBodyMaterial.GetVector(colorId));
-					}
-				}
-			}
-		}
-
-		internal void ReleaseRuntimeMaterials(bool restoreSharedMaterials)
-		{
-			var renderer = _cachedRenderer != null ? _cachedRenderer : GetComponent<MeshRenderer>();
-			if (restoreSharedMaterials && renderer != null && (_runtimeBodyMaterial != null || _runtimeCoverMaterial != null)) {
-				renderer.GetSharedMaterials(_slotMaterials);
-				var changed = false;
-				if (_runtimeBodyMaterial != null && _slotMaterials.Count > 0 && _slotMaterials[0] == _runtimeBodyMaterial) {
-					_slotMaterials[0] = _sourceBodyMaterial;
-					changed = true;
-				}
-				if (_runtimeCoverMaterial != null && _slotMaterials.Count > 1 && _slotMaterials[1] == _runtimeCoverMaterial) {
-					_slotMaterials[1] = _sourceCoverMaterial;
-					changed = true;
-				}
-				if (changed) {
-					AssignSharedMaterials(renderer, _slotMaterials);
-				}
-			}
-			DestroyRuntimeMaterial(ref _runtimeBodyMaterial);
-			DestroyRuntimeMaterial(ref _runtimeCoverMaterial);
-			_sourceBodyMaterial = null;
-			_sourceCoverMaterial = null;
-			_coverWriteStateValid = false;
-			_coverPropertiesApplied = false;
-			_coverThicknessApplied = false;
-#if UNITY_EDITOR
-			if (!isActiveAndEnabled) {
-				InsertLightManager.UnregisterEditorCover(this);
-			}
-#endif
-		}
-
-#if UNITY_EDITOR
-		internal bool SyncEditorSourceMaterialsIfDirty()
-		{
-			var synced = false;
-			if (_sourceBodyMaterial != null && _runtimeBodyMaterial != null) {
-				var dirtyCount = UnityEditor.EditorUtility.GetDirtyCount(_sourceBodyMaterial);
-				var pathRevision = InsertLightManager.GetMaterialPathRevision(_sourceBodyAssetPath);
-				if (pathRevision != _sourceBodyPathRevision || dirtyCount != _sourceBodyDirtyCount) {
-					_sourceBodyDirtyCount = dirtyCount;
-					_sourceBodyPathRevision = pathRevision;
-					synced |= SyncRuntimeMaterialFromEditorSource(_sourceBodyMaterial);
-				}
-			}
-			if (_sourceCoverMaterial != null && _runtimeCoverMaterial != null) {
-				var dirtyCount = UnityEditor.EditorUtility.GetDirtyCount(_sourceCoverMaterial);
-				var pathRevision = InsertLightManager.GetMaterialPathRevision(_sourceCoverAssetPath);
-				if (pathRevision != _sourceCoverPathRevision || dirtyCount != _sourceCoverDirtyCount) {
-					_sourceCoverDirtyCount = dirtyCount;
-					_sourceCoverPathRevision = pathRevision;
-					synced |= SyncRuntimeMaterialFromEditorSource(_sourceCoverMaterial);
-				}
-			}
-			if (synced) {
-				NotifyInsertLightMaterialsChanged();
-				ReapplyParentLightIfNeeded(forceRefreshSource: true);
-			}
-			return synced;
-		}
-
-		internal bool SyncRuntimeMaterialFromEditorSource(Material sourceMaterial)
-		{
-			var synced = false;
-			var renderer = CachedRenderer;
-			if (sourceMaterial != null && sourceMaterial == _sourceBodyMaterial && _runtimeBodyMaterial != null) {
-				_sourceBodyDirtyCount = UnityEditor.EditorUtility.GetDirtyCount(_sourceBodyMaterial);
-				_sourceBodyPathRevision = InsertLightManager.GetMaterialPathRevision(_sourceBodyAssetPath);
-				var stillOwnsSlot = false;
-				if (renderer != null) {
-					renderer.GetSharedMaterials(_slotMaterials);
-					stillOwnsSlot = _slotMaterials.Count > 0 && _slotMaterials[0] == _runtimeBodyMaterial;
-				}
-				if (!stillOwnsSlot) {
-					DestroyRuntimeMaterial(ref _runtimeBodyMaterial);
-					_sourceBodyMaterial = null;
-					return false;
-				}
-				TryGetComponent<InsertLightComponent>(out var light);
-				if (_runtimeBodyMaterial.shader != _sourceBodyMaterial.shader) {
-					DestroyRuntimeMaterial(ref _runtimeBodyMaterial);
-					_runtimeBodyMaterial = CreateRuntimeClone(_sourceBodyMaterial);
-					_slotMaterials[0] = _runtimeBodyMaterial;
-					AssignSharedMaterials(renderer, _slotMaterials);
-				} else {
-					_runtimeBodyMaterial.CopyPropertiesFromMaterial(_sourceBodyMaterial);
-				}
-				light?.RestoreRuntimeBulbOverrides(_runtimeBodyMaterial, _sourceBodyMaterial);
-				synced = true;
-			}
-			if (sourceMaterial != null && sourceMaterial == _sourceCoverMaterial && _runtimeCoverMaterial != null) {
-				_sourceCoverDirtyCount = UnityEditor.EditorUtility.GetDirtyCount(_sourceCoverMaterial);
-				_sourceCoverPathRevision = InsertLightManager.GetMaterialPathRevision(_sourceCoverAssetPath);
-				var stillOwnsSlot = false;
-				if (renderer != null) {
-					renderer.GetSharedMaterials(_slotMaterials);
-					stillOwnsSlot = _slotMaterials.Count > 1 && _slotMaterials[1] == _runtimeCoverMaterial;
-				}
-				if (!stillOwnsSlot) {
-					DestroyRuntimeMaterial(ref _runtimeCoverMaterial);
-					_sourceCoverMaterial = null;
-					return false;
-				}
-				if (_runtimeCoverMaterial.shader != _sourceCoverMaterial.shader) {
-					DestroyRuntimeMaterial(ref _runtimeCoverMaterial);
-					_runtimeCoverMaterial = CreateRuntimeClone(_sourceCoverMaterial);
-					_slotMaterials[1] = _runtimeCoverMaterial;
-					AssignSharedMaterials(renderer, _slotMaterials);
-				} else {
-					_runtimeCoverMaterial.CopyPropertiesFromMaterial(_sourceCoverMaterial);
-				}
-				_coverWriteStateValid = false;
-				_coverPropertiesApplied = false;
-				_coverThicknessApplied = false;
-				UpdateCover(true);
-				synced = true;
-			}
-			return synced;
-		}
-#endif
-
-		internal static void ClearAllPropertyBlocks(Renderer renderer, int slotCount)
-		{
-			if (renderer == null || !renderer.HasPropertyBlock()) {
-				return;
-			}
-			renderer.SetPropertyBlock(null);
-			for (var i = 0; i < slotCount; i++) {
-				renderer.SetPropertyBlock(null, i);
-			}
-		}
-
-		private static Material CreateRuntimeClone(Material source)
-		{
-			var unwrapped = LightComponent.UnwrapSourceMaterial(source);
-			var clone = new Material(unwrapped) {
-				name = unwrapped.name + " (Runtime)",
-				hideFlags = HideFlags.DontSave,
-			};
-			_runtimeCloneSources[clone] = unwrapped;
-			return clone;
-		}
-
-		private static void DestroyRuntimeMaterial(ref Material material)
-		{
-			if (material == null) {
-				return;
-			}
-			var toDestroy = material;
-			material = null;
-			_runtimeCloneSources.Remove(toDestroy);
-			if (Application.isPlaying) {
-				Destroy(toDestroy);
-			} else {
-				DestroyImmediate(toDestroy);
-			}
-		}
-
-		private void AssignSharedMaterials(MeshRenderer renderer, List<Material> slots)
-		{
-			if (slots.Count == 1) {
-				_slotArray1 ??= new Material[1];
-				_slotArray1[0] = slots[0];
-				renderer.sharedMaterials = _slotArray1;
-			} else if (slots.Count == 2) {
-				_slotArray2 ??= new Material[2];
-				_slotArray2[0] = slots[0];
-				_slotArray2[1] = slots[1];
-				renderer.sharedMaterials = _slotArray2;
-			} else {
-				renderer.sharedMaterials = slots.ToArray();
-			}
-		}
-
-		private void NotifyInsertLightMaterialsChanged()
-		{
-			if (TryGetComponent<InsertLightComponent>(out var light)) {
-				light.NotifyMaterialsChanged();
-			}
-		}
-
-		private void NotifyInsertLightCoverBlockCleared()
-		{
-			if (TryGetComponent<InsertLightComponent>(out var light)) {
-				light.NotifyCoverPropertyBlockCleared();
-			}
 		}
 
 		/// <summary>
@@ -1024,20 +623,14 @@ namespace VisualPinball.Unity
 		/// </summary>
 		public void SetCoverMaterial(Material material)
 		{
-			var unwrapped = material != null && material == _runtimeCoverMaterial
-				? _sourceCoverMaterial
-				: UnwrapSourceMaterial(material);
-			DestroyRuntimeMaterial(ref _runtimeCoverMaterial);
-			_sourceCoverMaterial = unwrapped;
-			_coverMaterial = unwrapped;
-			_coverWriteStateValid = false;
-			_coverPropertiesApplied = false;
-			_coverThicknessApplied = false;
+			_coverMaterial = material;
 			var renderer = CachedRenderer;
 			var body = renderer.sharedMaterial;
-			renderer.sharedMaterials = unwrapped != null ? new[] { body, unwrapped } : new[] { body };
+			renderer.sharedMaterials = material != null ? new[] { body, material } : new[] { body };
+			_coverWriteStateValid = false;
+			_coverThicknessApplied = false;
+			NotifyInsertLightMaterialsChanged(queueDirty: false);
 			RebuildMesh();
-			NotifyInsertLightMaterialsChanged();
 		}
 
 		/// <summary>
@@ -1050,7 +643,7 @@ namespace VisualPinball.Unity
 		public Material UnbakedMaterial
 		{
 			get {
-				var worn = SourceBodyMaterial;
+				var worn = GetComponent<MeshRenderer>().sharedMaterial;
 				return _bake != null && worn == _bake.Material ? _unbakedMaterial : worn;
 			}
 		}
@@ -1118,41 +711,32 @@ namespace VisualPinball.Unity
 				// renderer arrives without one.
 				var renderer = CachedRenderer;
 				renderer.GetSharedMaterials(_slotMaterials);
+				var prevCover = _coverMaterial;
 				if (_coverSlotRead || _slotMaterials.Count > 1) {
-					var slotCover = _slotMaterials.Count > 1 ? _slotMaterials[1] : null;
-					_coverMaterial = slotCover != null && slotCover == _runtimeCoverMaterial ? _sourceCoverMaterial : slotCover;
+					_coverMaterial = _slotMaterials.Count > 1 ? _slotMaterials[1] : null;
 				}
 				_coverSlotRead = true;
-				_coverThicknessApplied = false;
+				var slotsChanged = _coverMaterial != prevCover;
 				if (_coverMaterial != null) {
 					_coverFirstVertex = mesh.vertexCount;
 					InsertMeshGenerator.AddCover(outline, mesh);
 					_coverMapped = false;
-					var expectedCoverSlot = _runtimeCoverMaterial != null && _sourceCoverMaterial == _coverMaterial
-						? _runtimeCoverMaterial
-						: _coverMaterial;
-					if (_slotMaterials.Count != 2 || _slotMaterials[1] != expectedCoverSlot) {
-						if (_runtimeCoverMaterial != null && _sourceCoverMaterial != _coverMaterial) {
-							DestroyRuntimeMaterial(ref _runtimeCoverMaterial);
-							_sourceCoverMaterial = _coverMaterial;
-						}
-						var bodySlot = _slotMaterials.Count > 0 ? _slotMaterials[0] : null;
-						_slotMaterials.Clear();
-						_slotMaterials.Add(bodySlot);
-						_slotMaterials.Add(expectedCoverSlot);
-						AssignSharedMaterials(renderer, _slotMaterials);
+					if (_slotMaterials.Count != 2 || _slotMaterials[1] != _coverMaterial) {
+						renderer.sharedMaterials = new[] { renderer.sharedMaterial, _coverMaterial };
+						slotsChanged = true;
+					}
+					if (slotsChanged) {
+						NotifyInsertLightMaterialsChanged(queueDirty: false);
 					}
 					UpdateCover(true);
 				} else if (_slotMaterials.Count > 1) {
-					DestroyRuntimeMaterial(ref _runtimeCoverMaterial);
-					_sourceCoverMaterial = null;
-					var bodySlot = _slotMaterials[0];
-					_slotMaterials.Clear();
-					_slotMaterials.Add(bodySlot);
-					AssignSharedMaterials(renderer, _slotMaterials);
+					renderer.sharedMaterials = new[] { renderer.sharedMaterial };
+					NotifyInsertLightMaterialsChanged(queueDirty: false);
+				} else if (slotsChanged) {
+					NotifyInsertLightMaterialsChanged(queueDirty: false);
 				}
+				_slotMaterials.Clear();
 				UpdateBakePreview(renderer);
-				NotifyInsertLightMaterialsChanged();
 #if UNITY_EDITOR
 				_gizmoEdges = IsShowingGeometry ? layout.PreviewEdges : null;
 #endif
@@ -1244,35 +828,34 @@ namespace VisualPinball.Unity
 		/// </remarks>
 		public void SetBake(InsertBakeData bake)
 		{
-			var renderer = CachedRenderer;
-			var rawSlot0 = renderer != null ? renderer.sharedMaterial : null;
-			var currentBody = SourceBodyMaterial;
-			var parentLight = IsRuntimePlaying ? GetComponentInParent<LightComponent>(true) : null;
+			var renderer = GetComponent<MeshRenderer>();
 			if (bake == null) {
-				if (_bake != null && currentBody == _bake.Material) {
-					LightComponent.ReleaseOwnedCloneForRenderer(rawSlot0, renderer);
-					parentLight?.ReleaseOwnedRuntimeMaterialForRenderer(renderer);
-					DestroyRuntimeMaterial(ref _runtimeBodyMaterial);
-					_sourceBodyMaterial = _unbakedMaterial;
+				if (_bake != null && renderer.sharedMaterial == _bake.Material) {
 					renderer.sharedMaterial = _unbakedMaterial;
 				}
 				_unbakedMaterial = null;
 			} else {
 				if (_bake == null) {
-					_unbakedMaterial = currentBody;
+					_unbakedMaterial = renderer.sharedMaterial;
 				}
 				if (bake.Material != null) {
-					LightComponent.ReleaseOwnedCloneForRenderer(rawSlot0, renderer);
-					parentLight?.ReleaseOwnedRuntimeMaterialForRenderer(renderer);
-					DestroyRuntimeMaterial(ref _runtimeBodyMaterial);
-					_sourceBodyMaterial = bake.Material;
 					renderer.sharedMaterial = bake.Material;
 				}
 			}
 			_bake = bake;
+			NotifyInsertLightMaterialsChanged(queueDirty: false);
 			RebuildMesh();
-			if (parentLight != null) {
-				parentLight.ReapplyToRenderer(renderer, forceRefreshSource: true);
+			if (Application.IsPlaying(gameObject)) {
+				var parentLight = _parentLight != null ? _parentLight : GetComponentInParent<LightComponent>(true);
+				_parentLight = parentLight;
+				if (parentLight != null) {
+					parentLight.ReapplyToRenderer(CachedRenderer);
+				} else {
+					LightComponent.ReconcileRetainedOverrides(CachedRenderer, 0, useSlotBlock: true, CachedRenderer.sharedMaterial, restoreAll: true);
+				}
+			}
+			if (TryGetComponent<InsertLightComponent>(out var light) && light.isActiveAndEnabled) {
+				light.MarkDirty();
 			}
 		}
 
@@ -1624,42 +1207,32 @@ namespace VisualPinball.Unity
 			ClaimId();
 			InsertLightManager.RegisterEditorCover(this);
 #endif
-			if (IsRuntimePlaying) {
-				var rawSlot0 = CachedRenderer != null ? CachedRenderer.sharedMaterial : null;
-				LightComponent.ReleaseOwnedCloneForRenderer(rawSlot0, CachedRenderer);
-				_parentLight = GetComponentInParent<LightComponent>(true);
-				_parentLight?.ReleaseOwnedRuntimeMaterialForRenderer(CachedRenderer);
-			}
+			_parentLight = GetComponentInParent<LightComponent>(true);
 			if (_usesPackagedMesh) {
 				UsePackagedMesh();
-				ReapplyParentLightIfNeeded();
-				return;
-			}
-			var mesh = CachedMeshFilter.sharedMesh;
-			// Restore nonserialized state once, but retain the generated mesh when
-			// an already initialized insert is simply disabled and enabled again.
-			if (Outline == null || mesh == null || mesh.name != MeshName) {
-				RebuildMesh();
-#if UNITY_EDITOR
-				_rebuildPending = false;
-#endif
 			} else {
-				UpdateCover(true);
-				NotifyInsertLightMaterialsChanged();
+				var mesh = GetComponent<MeshFilter>().sharedMesh;
+				// Restore nonserialized state once, but retain the generated mesh when
+				// an already initialized insert is simply disabled and enabled again.
+				if (Outline == null || mesh == null || mesh.name != MeshName) {
+					RebuildMesh();
+#if UNITY_EDITOR
+					_rebuildPending = false;
+#endif
+				} else {
+					UpdateCover(true);
+				}
 			}
-			ReapplyParentLightIfNeeded();
+			if (Application.IsPlaying(gameObject) && _parentLight != null) {
+				_parentLight.ReapplyToRenderer(CachedRenderer);
+			}
 		}
 
-		private void ReapplyParentLightIfNeeded(bool forceRefreshSource = false)
+		private void OnDisable()
 		{
-			if (!IsRuntimePlaying) {
-				return;
-			}
-			var parentLight = GetComponentInParent<LightComponent>(true);
-			_parentLight = parentLight;
-			if (parentLight != null) {
-				parentLight.ReapplyToRenderer(CachedRenderer, forceRefreshSource);
-			}
+#if UNITY_EDITOR
+			InsertLightManager.UnregisterEditorCover(this);
+#endif
 		}
 
 		private void OnTransformParentChanged()
@@ -1667,10 +1240,10 @@ namespace VisualPinball.Unity
 			if (!_usesPackagedMesh && _coverMaterial != null && _usePlayfieldNormals && isActiveAndEnabled) {
 				UpdateCover(true);
 			}
-			if (IsRuntimePlaying) {
+			if (Application.IsPlaying(gameObject)) {
 				var currentParent = GetComponentInParent<LightComponent>(true);
 				if (_parentLight != null && _parentLight != currentParent) {
-					_parentLight.DetachChildRenderer(CachedRenderer);
+					_parentLight.DetachRenderer(CachedRenderer);
 				}
 				_parentLight = currentParent;
 				if (isActiveAndEnabled && currentParent != null) {
@@ -1686,43 +1259,35 @@ namespace VisualPinball.Unity
 			if (renderer != null) {
 				renderer.GetSharedMaterials(_slotMaterials);
 				var slotCover = _slotMaterials.Count > 1 ? _slotMaterials[1] : null;
-				var cloneOwnsSlot = _runtimeCoverMaterial != null && slotCover == _runtimeCoverMaterial;
-				var cloneDisplaced = _runtimeCoverMaterial != null && slotCover != _runtimeCoverMaterial;
-				if (cloneDisplaced || (!cloneOwnsSlot && slotCover != _coverMaterial)) {
-					SyncExternalCoverSlotSwap(slotCover);
-					NotifyInsertLightMaterialsChanged();
+				_slotMaterials.Clear();
+				if (slotCover != _coverMaterial) {
+					_coverMaterial = slotCover;
+					_coverSlotRead = true;
+					_coverWriteStateValid = false;
+					_coverThicknessApplied = false;
+					NotifyInsertLightMaterialsChanged(queueDirty: false);
+					UpdateCover(true);
+					if (TryGetComponent<InsertLightComponent>(out var light) && light.isActiveAndEnabled) {
+						light.MarkDirty();
+					}
 					return;
 				}
 			}
 			UpdateCover(false);
 		}
 
-		private void OnDisable()
-		{
-			// Only retain runtime clones while an active InsertLightComponent is still driving this
-			// active runtime object; cover-only inserts and deactivating objects release immediately.
-			var keepForActiveLight = gameObject.activeInHierarchy && IsRuntimePlaying
-				&& TryGetComponent<InsertLightComponent>(out var light) && light.isActiveAndEnabled;
-			if (!keepForActiveLight) {
-#if UNITY_EDITOR
-				InsertLightManager.UnregisterEditorCover(this);
-#endif
-				ReleaseRuntimeMaterials(restoreSharedMaterials: true);
-				if (gameObject.activeInHierarchy && IsRuntimePlaying) {
-					ReapplyParentLightIfNeeded();
-				}
-			}
-		}
-
 		private void UsePackagedMesh()
 		{
 			var renderer = CachedRenderer;
 			renderer.GetSharedMaterials(_slotMaterials);
-			var slotCover = _slotMaterials.Count > 1 ? _slotMaterials[1] : null;
-			_coverMaterial = slotCover != null && slotCover == _runtimeCoverMaterial ? _sourceCoverMaterial : slotCover;
+			_coverMaterial = _slotMaterials.Count > 1 ? _slotMaterials[1] : null;
+			_slotMaterials.Clear();
 			_coverSlotRead = true;
+			NotifyInsertLightMaterialsChanged(queueDirty: false);
 			UpdateCover(true);
-			NotifyInsertLightMaterialsChanged();
+			if (TryGetComponent<InsertLightComponent>(out var light) && light.isActiveAndEnabled) {
+				light.MarkDirty();
+			}
 		}
 
 		public byte[] Pack() => InsertPackable.Pack(this);
@@ -1890,7 +1455,6 @@ namespace VisualPinball.Unity
 				Ids.Remove(_id);
 			}
 #endif
-			ReleaseRuntimeMaterials(restoreSharedMaterials: true);
 			// An inactive insert may not have reclaimed its mesh after a domain reload.
 			if (_generatedMesh == null && !_usesPackagedMesh) {
 				var filter = GetComponent<MeshFilter>();
@@ -1899,21 +1463,12 @@ namespace VisualPinball.Unity
 			ReleaseGeneratedMesh();
 		}
 
-		private static readonly int CoverNormalMapId = Shader.PropertyToID("_CoverNormalMap");
-		private static readonly int CoverNormalMapStId = Shader.PropertyToID("_CoverNormalMap_ST");
-		private static readonly int PlayfieldNormalStrengthId = Shader.PropertyToID("_PlayfieldNormalStrength");
-		private static readonly int NormalMapId = Shader.PropertyToID("_NormalMap");
-		private static readonly int BaseColorMapId = Shader.PropertyToID("_BaseColorMap");
-		private static readonly int NormalScaleId = Shader.PropertyToID("_NormalScale");
-		private static readonly int UvBaseId = Shader.PropertyToID("_UVBase");
-		private static readonly int NormalMapSpaceId = Shader.PropertyToID("_NormalMapSpace");
-
 		internal void UpdateCover(bool force)
 		{
 			CoverWarning = null;
 			if (_coverMaterial == null) { return; }
 			var renderer = CachedRenderer;
-			var mesh = CachedMeshFilter.sharedMesh;
+			var mesh = GetComponent<MeshFilter>().sharedMesh;
 			if (mesh == null || mesh.subMeshCount < 2) { return; }
 			if (!_usePlayfieldNormals) {
 				ClearCoverProjection(renderer, mesh, force);
@@ -1990,31 +1545,18 @@ namespace VisualPinball.Unity
 				&& _appliedCoverThickness == thickness) {
 				return;
 			}
-			if (IsRuntimePlaying) {
-				var runtimeCover = GetOrCreateRuntimeCoverMaterial(renderer);
-				if (runtimeCover == null) {
-					return;
-				}
-				runtimeCover.SetTexture(CoverNormalMapId, texture);
-				// Source tiling is already applied to the projected UVs.
-				runtimeCover.SetVector(CoverNormalMapStId, new Vector4(1f, 1f, 0f, 0f));
-				runtimeCover.SetFloat(PlayfieldNormalStrengthId, normalStrength);
-				if (runtimeCover.HasProperty(CoverThicknessId)) {
-					runtimeCover.SetFloat(CoverThicknessId, thickness);
-				}
-			} else {
-				_coverProperties ??= new MaterialPropertyBlock();
-				renderer.GetPropertyBlock(_coverProperties, 1);
-				_coverProperties.SetTexture(CoverNormalMapId, texture);
-				// Source tiling is already applied to the projected UVs.
-				_coverProperties.SetVector(CoverNormalMapStId, new Vector4(1f, 1f, 0f, 0f));
-				_coverProperties.SetFloat(PlayfieldNormalStrengthId, normalStrength);
-				_coverProperties.SetFloat(CoverThicknessId, thickness);
-				if (TryGetComponent<InsertLightComponent>(out var light) && light.isActiveAndEnabled) {
-					light.PopulateCoverPropertyBlockIfDirty(_coverProperties);
-				}
-				renderer.SetPropertyBlock(_coverProperties, 1);
+			_coverBlockPendingClear = false;
+			_coverProperties ??= new MaterialPropertyBlock();
+			renderer.GetPropertyBlock(_coverProperties, 1);
+			_coverProperties.SetTexture(CoverNormalMapId, texture);
+			// Source tiling is already applied to the projected UVs.
+			_coverProperties.SetVector(CoverNormalMapStId, new Vector4(1f, 1f, 0f, 0f));
+			_coverProperties.SetFloat(PlayfieldNormalStrengthId, normalStrength);
+			_coverProperties.SetFloat(CoverThicknessId, thickness);
+			if (TryGetComponent<InsertLightComponent>(out var light) && light.isActiveAndEnabled) {
+				light.PopulateCoverPropertyBlockIfDirty(_coverProperties);
 			}
+			renderer.SetPropertyBlock(_coverProperties, 1);
 			InsertLightManager.CoverWriteCount++;
 			_appliedCoverMaterial = _coverMaterial;
 			_appliedCoverNormalMap = texture;
@@ -2051,40 +1593,36 @@ namespace VisualPinball.Unity
 		}
 
 		/// <summary>
-		/// Writes the slab's thickness into the cover's runtime material or property block, once
+		/// Writes the slab's thickness into the cover's property block, once
 		/// after the block was cleared or the geometry changed: the cover
 		/// refracts what shows through it as through a slab that deep.
 		/// </summary>
 		private void ApplyCoverThickness(MeshRenderer renderer)
 		{
 			if (_coverMaterial == null || !_coverMaterial.HasProperty(CoverThicknessId)) {
-				if (!IsRuntimePlaying && TryGetComponent<InsertLightComponent>(out var pendingLight)
-					&& pendingLight.isActiveAndEnabled && pendingLight.NeedsCoverTintInEditMode) {
-					pendingLight.Apply();
-				}
 				return;
 			}
 			var thickness = CoverThickness;
-			if (_coverThicknessApplied && _appliedCoverMaterial == _coverMaterial && _appliedCoverThickness == thickness) {
+			if (_coverThicknessApplied && _coverWriteStateValid && !_appliedCoverProjection
+				&& _appliedCoverMaterial == _coverMaterial && _appliedCoverThickness == thickness) {
 				return;
 			}
-			if (IsRuntimePlaying) {
-				var runtimeCover = GetOrCreateRuntimeCoverMaterial(renderer);
-				if (runtimeCover == null) {
-					return;
-				}
-				runtimeCover.SetFloat(CoverThicknessId, thickness);
+			_coverProperties ??= new MaterialPropertyBlock();
+			if (_coverBlockPendingClear) {
+				_coverProperties.Clear();
+				_coverBlockPendingClear = false;
 			} else {
-				_coverProperties ??= new MaterialPropertyBlock();
 				renderer.GetPropertyBlock(_coverProperties, 1);
-				_coverProperties.SetFloat(CoverThicknessId, thickness);
-				if (TryGetComponent<InsertLightComponent>(out var light) && light.isActiveAndEnabled) {
-					light.PopulateCoverPropertyBlockIfDirty(_coverProperties);
-				}
-				renderer.SetPropertyBlock(_coverProperties, 1);
 			}
+			_coverProperties.SetFloat(CoverThicknessId, thickness);
+			if (TryGetComponent<InsertLightComponent>(out var light) && light.isActiveAndEnabled) {
+				light.PopulateCoverPropertyBlockIfDirty(_coverProperties);
+			}
+			renderer.SetPropertyBlock(_coverProperties, 1);
 			InsertLightManager.CoverWriteCount++;
 			_appliedCoverMaterial = _coverMaterial;
+			_appliedCoverNormalMap = null;
+			_appliedCoverNormalStrength = 0f;
 			_appliedCoverThickness = thickness;
 			_appliedCoverProjection = false;
 			_coverWriteStateValid = true;
@@ -2094,22 +1632,15 @@ namespace VisualPinball.Unity
 		private void ClearCoverProjection(MeshRenderer renderer, Mesh mesh, bool force)
 		{
 			if (_coverPropertiesApplied || force) {
-				if (IsRuntimePlaying) {
-					if (_runtimeCoverMaterial != null && _sourceCoverMaterial != null) {
-						if (_sourceCoverMaterial.HasProperty(CoverNormalMapId)) {
-							_runtimeCoverMaterial.SetTexture(CoverNormalMapId, _sourceCoverMaterial.GetTexture(CoverNormalMapId));
-							_runtimeCoverMaterial.SetTextureScale(CoverNormalMapId, _sourceCoverMaterial.GetTextureScale(CoverNormalMapId));
-							_runtimeCoverMaterial.SetTextureOffset(CoverNormalMapId, _sourceCoverMaterial.GetTextureOffset(CoverNormalMapId));
-						}
-						if (_sourceCoverMaterial.HasProperty(PlayfieldNormalStrengthId)) {
-							_runtimeCoverMaterial.SetFloat(PlayfieldNormalStrengthId, _sourceCoverMaterial.GetFloat(PlayfieldNormalStrengthId));
-						}
-						InsertLightManager.CoverWriteCount++;
-					}
-					ClearAllPropertyBlocks(renderer, 2);
+				var willApplyThickness = _coverMaterial != null && _coverMaterial.HasProperty(CoverThicknessId);
+				if (willApplyThickness) {
+					// Compose projection removal, thickness, and tint into a single slot 1 write in ApplyCoverThickness.
+					_coverBlockPendingClear = true;
+					NotifyInsertLightCoverBlockCleared(queueDirty: false);
 				} else {
 					renderer.SetPropertyBlock(null, 1);
-					NotifyInsertLightCoverBlockCleared();
+					InsertLightManager.CoverWriteCount++;
+					NotifyInsertLightCoverBlockCleared(queueDirty: true);
 				}
 				_coverPropertiesApplied = false;
 				_coverThicknessApplied = false;
