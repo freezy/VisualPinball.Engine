@@ -997,11 +997,11 @@ namespace VisualPinball.Unity.Test
 			}
 
 			[MethodImpl(MethodImplOptions.NoInlining)]
-			private static void InitEnv(ref PhysicsEnv env)
+			private static void InitEnv(ref PhysicsStepEnv env)
 			{
 				var playfieldObject = new GameObject("rolling test playfield");
 				try {
-					env = new PhysicsEnv(0, playfieldObject.AddComponent<PlayfieldComponent>(), 1);
+					env = new PhysicsEnv(0, playfieldObject.AddComponent<PlayfieldComponent>(), 1).ToStepEnv();
 				} finally {
 					Object.DestroyImmediate(playfieldObject);
 				}
