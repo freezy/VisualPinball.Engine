@@ -6,7 +6,6 @@
 // the Free Software Foundation, either version 3 of the License, or
 // (at your option) any later version.
 
-using NativeTrees;
 using NUnit.Framework;
 using Unity.Collections;
 using Unity.Mathematics;
@@ -18,79 +17,73 @@ namespace VisualPinball.Unity.Test
 	public class SpringHingeIntegrationTests
 	{
 		[Test]
-		public void DynamicBroadPhaseRefitsAfterAStationaryBallIsAccelerated()
+		public void DynamicBroadPhaseDetectsOverlapAfterAStationaryBallIsAccelerated()
 		{
-			var balls = new NativeParallelHashMap<int, BallState>(2, Allocator.Temp);
-			var overlaps = new NativeParallelHashSet<int>(2, Allocator.Temp);
-			NativeTrees.AABB bounds = new Aabb(new float3(-100f), new float3(100f));
-			var octree = new NativeOctree<int>(bounds, 16, 4, Allocator.Temp);
+			var balls = new NativeParallelHashMap<int, BallState>(2, Allocator.Persistent);
+			var ballBounds = new NativeList<BallBroadPhaseBounds>(2, Allocator.Persistent);
+			var overlaps = new NativeList<int>(2, Allocator.Persistent);
 			try {
 				balls.Add(1, CreateBall(1, float3.zero, float3.zero));
 				balls.Add(2, CreateBall(2, new float3(20f, 0f, 0f), float3.zero));
-				PhysicsDynamicBroadPhase.RebuildOctree(ref octree, ref balls, 0.5f);
+				PhysicsDynamicBroadPhase.Prepare(ref balls, 0.5f, ref ballBounds);
 
 				var other = balls[2];
-				PhysicsDynamicBroadPhase.FindOverlaps(in octree, in other, ref overlaps, ref balls, 0.5f);
+				PhysicsDynamicBroadPhase.FindOverlaps(in ballBounds, in other, 0.5f, ref overlaps);
 				Assert.That(overlaps.Contains(1), Is.False);
 
 				ref var accelerated = ref balls.GetValueByRef(1);
 				accelerated.Velocity = new float3(40f, 0f, 0f);
-				Assert.That(PhysicsDynamicBroadPhase.RebuildIfMotionEscapes(ref octree,
-					ref balls, 0.5f), Is.True);
+				PhysicsDynamicBroadPhase.Prepare(ref balls, 0.5f, ref ballBounds);
 
-				PhysicsDynamicBroadPhase.FindOverlaps(in octree, in other, ref overlaps, ref balls, 0.5f);
+				PhysicsDynamicBroadPhase.FindOverlaps(in ballBounds, in other, 0.5f, ref overlaps);
 				Assert.That(overlaps.Contains(1), Is.True,
-					"the second ball must query the accelerated ball's refitted swept bounds");
+					"the second ball must query the accelerated ball's updated swept bounds");
 			} finally {
-				octree.Dispose();
 				overlaps.Dispose();
+				ballBounds.Dispose();
 				balls.Dispose();
 			}
 		}
 
 		[Test]
-		public void DynamicBroadPhaseDoesNotRefitFromFloatNoiseAtPlayfieldCoordinates()
+		public void PhysicsCycleDetectsSecondaryBallCollisionAfterMidTickAcceleration()
 		{
-			// the containment check recomputes the end of the motion from the displaced
-			// position; at playfield coordinates that differs from the inserted end by a
-			// few ulps and must not count as an escape
-			var balls = new NativeParallelHashMap<int, BallState>(1, Allocator.Temp);
-			NativeTrees.AABB bounds = new Aabb(new float3(-100f, -100f, -100f), new float3(3000f, 3000f, 300f));
-			var octree = new NativeOctree<int>(bounds, 8, 3, Allocator.Temp);
+			using var harness = new PhysicsStateHarness();
+			var overlapping = new NativeParallelHashSet<int>(8, Allocator.Persistent);
+			var disabled = new NativeParallelHashSet<int>(1, Allocator.Persistent);
+			var bounds = new NativeTrees.AABB(new float3(-100f), new float3(300f));
+			var staticOctree = PhysicsStaticBroadPhase.CreateOctree(bounds, Allocator.Persistent);
+			var kinematicOctree = PhysicsStaticBroadPhase.CreateOctree(bounds, Allocator.Persistent);
+			var cycle = new PhysicsCycle(Allocator.Persistent);
 			try {
-				var velocity = new float3(41.794586f, -37.3f, 0.7f);
-				balls.Add(1, new BallState { Id = 1, Position = new float3(1992.2317f, 1731.77f, 25.0001f), Velocity = velocity, Radius = 25f, Mass = 1f });
-				const float dTime = 0.1f;
-				PhysicsDynamicBroadPhase.RebuildOctree(ref octree, ref balls, dTime);
+				// Ball 3 hits stationary Ball 2 at t = 0.01 (gap = 1, speed = 100), transferring
+				// velocity to Ball 2 so it reaches stationary Ball 1 (gap = 4) before dTime = 0.1.
+				// Iteration 1 runs with SwapBallCollisionHandling = false (3 > 2 collides), then
+				// flips to true for Iteration 2 where only querying Ball 1 (1 < 2) resolves the
+				// collision against accelerated Ball 2 — requiring Ball 2's cached bounds to have
+				// been refreshed mid-tick.
+				harness.Balls.Add(1, new BallState { Id = 1, Position = new float3(6f, 0f, 0f), Velocity = float3.zero, Mass = 1f, Radius = 1f, CollisionEvent = CollisionEventData.None });
+				harness.Balls.Add(2, new BallState { Id = 2, Position = new float3(0f, 0f, 0f), Velocity = float3.zero, Mass = 1f, Radius = 1f, CollisionEvent = CollisionEventData.None });
+				harness.Balls.Add(3, new BallState { Id = 3, Position = new float3(-3f, 0f, 0f), Velocity = new float3(100f, 0f, 0f), Mass = 1f, Radius = 1f, CollisionEvent = CollisionEventData.None });
 
-				var remaining = dTime;
-				foreach (var hitTime in new[] { 0.05084206f, 0.013f, 0.02f, 0.0071f }) {
-					ref var ball = ref balls.GetValueByRef(1);
-					ball.Position += velocity * hitTime;
-					remaining -= hitTime;
-					Assert.That(PhysicsDynamicBroadPhase.RebuildIfMotionEscapes(ref octree, ref balls, remaining), Is.False, $"after {hitTime}");
-				}
+				var state = harness.CreateState();
+				state.Octree = staticOctree;
+				state.DisabledCollisionItems = disabled;
+
+				cycle.ResetCounters();
+				cycle.Simulate(ref state, ref overlapping, ref kinematicOctree, 0.1f);
+
+				Assert.That(state.Balls[1].Velocity.x, Is.GreaterThan(10f),
+					"stationary ball 1 must find mid-tick accelerated ball 2 through refreshed dynamic bounds");
+				Assert.That(cycle.Counters.Iterations, Is.EqualTo(3),
+					"secondary collision must resolve on iteration 2 via Ball 1's query (3 total iterations, not 4 with stale bounds)");
+				Assert.That(cycle.DynamicBroadPhasePrepareCount, Is.EqualTo(3));
 			} finally {
-				octree.Dispose();
-				balls.Dispose();
-			}
-		}
-
-		[Test]
-		public void DynamicBroadPhaseDoesNotRefitWhileInsertedBoundsContainMotion()
-		{
-			var balls = new NativeParallelHashMap<int, BallState>(1, Allocator.Temp);
-			NativeTrees.AABB bounds = new Aabb(new float3(-100f), new float3(100f));
-			var octree = new NativeOctree<int>(bounds, 8, 3, Allocator.Temp);
-			try {
-				balls.Add(1, CreateBall(1, float3.zero, new float3(2f, 0f, 0f)));
-				PhysicsDynamicBroadPhase.RebuildOctree(ref octree, ref balls, 0.5f);
-
-				Assert.That(PhysicsDynamicBroadPhase.RebuildIfMotionEscapes(ref octree,
-					ref balls, 0.1f), Is.False);
-			} finally {
-				octree.Dispose();
-				balls.Dispose();
+				cycle.Dispose();
+				kinematicOctree.Dispose();
+				staticOctree.Dispose();
+				disabled.Dispose();
+				overlapping.Dispose();
 			}
 		}
 

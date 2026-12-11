@@ -708,7 +708,6 @@ namespace VisualPinball.Unity.Test
 			var bounds = new AABB(new float3(-200f), new float3(200f));
 			var staticOctree = new NativeOctree<int>(bounds, 16, 4, Allocator.Temp);
 			var kinematicOctree = new NativeOctree<int>(bounds, 16, 4, Allocator.Temp);
-			var ballOctree = new NativeOctree<int>(bounds, 16, 4, Allocator.Temp);
 			var cycle = new PhysicsCycle(Allocator.Temp);
 			try {
 				state.Octree = staticOctree;
@@ -716,10 +715,9 @@ namespace VisualPinball.Unity.Test
 				if (hasFloor) {
 					PhysicsPopulate.Populate(ref state.Colliders, ref state.Octree);
 				}
-				cycle.Simulate(ref state, ref overlapping, ref kinematicOctree, ref ballOctree, PhysicsConstants.PhysFactor);
+				cycle.Simulate(ref state, ref overlapping, ref kinematicOctree, PhysicsConstants.PhysFactor);
 			} finally {
 				cycle.Dispose();
-				ballOctree.Dispose();
 				kinematicOctree.Dispose();
 				staticOctree.Dispose();
 				disabled.Dispose();

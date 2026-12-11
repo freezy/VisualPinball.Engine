@@ -14,111 +14,206 @@
 // You should have received a copy of the GNU General Public License
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
 
-using NativeTrees;
+using System.Collections.Generic;
 using Unity.Collections;
 using Unity.Mathematics;
 using Unity.Profiling;
-using VisualPinball.Unity.Collections;
 
 namespace VisualPinball.Unity
 {
+	internal struct BallBroadPhaseBounds
+	{
+		public int BallId;
+		public float3 Min;
+		public float3 Max;
+		public float PrefixMaxX;
+	}
+
 	public static class PhysicsDynamicBroadPhase
 	{
-		private const float MotionBoundsMargin = 0.05f;
-		private const float ContainmentTolerance = 1e-5f;
-
 		/// <summary>
-		/// Extra padding on the inserted bounds. The containment check recomputes the
-		/// end of the motion from the displaced position, which at playfield
-		/// coordinates differs from the inserted end by a few float ulps; without
-		/// padding that noise alone would refit the octree on most iterations.
+		/// Up to this many active (non-frozen) balls, broad-phase overlap tests scan
+		/// the compact swept-AABB array directly in L1 cache. Beyond this threshold,
+		/// <see cref="Prepare"/> sorts by <c>Min.x</c> with prefix-max bounds so
+		/// <see cref="FindOverlaps"/> prunes via 1D sweep-and-prune.
 		/// </summary>
-		private const float RefitPadding = 0.5f;
-		private static readonly ProfilerMarker PerfMarkerBallOctree = new("CreateBallOctree");
+		internal const int DirectLoopMaxBalls = 32;
+
 		private static readonly ProfilerMarker PerfMarkerDynamicBroadPhase = new("DynamicBroadPhase");
 
 		/// <summary>
-		/// Inserts every ball with the bounds it can reach within <paramref name="dTime"/>
-		/// (see <see cref="BallState.GetSweptAabb"/>), padded by <see cref="RefitPadding"/>.
-		/// <see cref="RebuildIfMotionEscapes"/> refits when a ball's remaining motion
-		/// leaves its inserted bounds.
+		/// Returns true if at least two non-frozen balls exist in <paramref name="balls"/>.
 		/// </summary>
-		internal static void RebuildOctree(ref NativeOctree<int> octree, ref NativeParallelHashMap<int, BallState> balls, float dTime)
+		internal static bool HasMultipleActiveBalls(ref NativeParallelHashMap<int, BallState> balls)
 		{
-			PerfMarkerBallOctree.Begin();
-			octree.Clear();
-			using var enumerator = balls.GetEnumerator();
-			while (enumerator.MoveNext()) {
-				ref var ball = ref enumerator.Current.Value;
-				var swept = ball.GetSweptAabb(dTime);
-				ball.DynamicBroadPhaseAabb = new Aabb(
-					swept.Left - RefitPadding, swept.Right + RefitPadding,
-					swept.Top - RefitPadding, swept.Bottom + RefitPadding,
-					swept.ZLow - RefitPadding, swept.ZHigh + RefitPadding);
-				octree.Insert(ball.Id, ball.DynamicBroadPhaseAabb);
-			}
-			PerfMarkerBallOctree.End();
-		}
-
-		internal static bool RebuildIfMotionEscapes(ref NativeOctree<int> octree,
-			ref NativeParallelHashMap<int, BallState> balls, float remainingTime)
-		{
-			if (remainingTime <= 0f || !RequiresRebuild(ref balls, remainingTime)) {
+			if (balls.IsEmpty) {
 				return false;
 			}
-			RebuildOctree(ref octree, ref balls, remainingTime);
-			return true;
-		}
-
-		internal static bool RequiresRebuild(ref NativeParallelHashMap<int, BallState> balls,
-			float remainingTime)
-		{
+			var activeCount = 0;
 			using var enumerator = balls.GetEnumerator();
 			while (enumerator.MoveNext()) {
-				ref var ball = ref enumerator.Current.Value;
-				if (!IsRemainingMotionContained(in ball, remainingTime)) {
-					return true;
+				if (!enumerator.Current.Value.IsFrozen) {
+					activeCount++;
+					if (activeCount > 1) {
+						return true;
+					}
 				}
 			}
 			return false;
 		}
 
-		internal static bool IsRemainingMotionContained(in BallState ball, float remainingTime)
+		/// <summary>
+		/// Collects the current swept AABBs of all active (non-frozen) balls over
+		/// <paramref name="dTime"/> into <paramref name="ballBounds"/>.
+		/// </summary>
+		/// <remarks>
+		/// Computed fresh per inner cycle iteration, so balls accelerated mid-tick
+		/// always expose up-to-date swept bounds without octree refit heuristics.
+		/// </remarks>
+		internal static void Prepare(ref NativeParallelHashMap<int, BallState> balls, float dTime,
+			ref NativeList<BallBroadPhaseBounds> ballBounds)
 		{
-			var end = ball.Position + ball.Velocity * math.max(0f, remainingTime);
-			var margin = ball.Radius + MotionBoundsMargin;
-			var min = math.min(ball.Position, end) - margin;
-			var max = math.max(ball.Position, end) + margin;
-			var inserted = ball.DynamicBroadPhaseAabb;
-			return math.all(math.isfinite(min)) && math.all(math.isfinite(max))
-			       && min.x >= inserted.Left - ContainmentTolerance
-			       && max.x <= inserted.Right + ContainmentTolerance
-			       && min.y >= inserted.Top - ContainmentTolerance
-			       && max.y <= inserted.Bottom + ContainmentTolerance
-			       && min.z >= inserted.ZLow - ContainmentTolerance
-			       && max.z <= inserted.ZHigh + ContainmentTolerance;
-		}
+			ballBounds.Clear();
+			if (balls.IsEmpty) {
+				return;
+			}
 
-		internal static void FindOverlaps(in NativeOctree<int> octree, in BallState ball, ref NativeParallelHashSet<int> overlappingBalls, ref NativeParallelHashMap<int, BallState> balls, float dTime)
-		{
-			PerfMarkerDynamicBroadPhase.Begin();
-			overlappingBalls.Clear();
-			octree.RangeAABBUnique(ball.GetSweptAabb(dTime), overlappingBalls);
-
-			// Collect IDs to remove into a stack-allocated list to avoid copying the hash set to a NativeArray.
-			var toRemove = new FixedList64Bytes<int>();
-			using var enumerator = overlappingBalls.GetEnumerator();
-			while (enumerator.MoveNext()) {
-				var overlappingBallId = enumerator.Current;
-				ref var overlappingBall = ref balls.GetValueByRef(overlappingBallId);
-				if (overlappingBallId == ball.Id || overlappingBall.IsFrozen) {
-					toRemove.Add(overlappingBallId);
+			using (var enumerator = balls.GetEnumerator()) {
+				while (enumerator.MoveNext()) {
+					ref var ball = ref enumerator.Current.Value;
+					if (ball.IsFrozen) {
+						continue;
+					}
+					if (!TryGetFiniteSweptBounds(in ball, dTime, out var min, out var max)) {
+						continue;
+					}
+					ballBounds.Add(new BallBroadPhaseBounds {
+						BallId = ball.Id,
+						Min = min,
+						Max = max,
+						PrefixMaxX = max.x
+					});
 				}
 			}
-			for (var i = 0; i < toRemove.Length; i++) {
-				overlappingBalls.Remove(toRemove[i]);
+
+			if (ballBounds.Length > DirectLoopMaxBalls) {
+				ballBounds.Sort(new BallBoundsMinXComparer());
+				var maxX = float.NegativeInfinity;
+				for (var i = 0; i < ballBounds.Length; i++) {
+					var entry = ballBounds[i];
+					if (entry.Max.x > maxX) {
+						maxX = entry.Max.x;
+					}
+					entry.PrefixMaxX = maxX;
+					ballBounds[i] = entry;
+				}
+			}
+		}
+
+		/// <summary>
+		/// Finds all active balls in <paramref name="ballBounds"/> (excluding
+		/// <paramref name="ball"/> itself) whose swept bounds overlap
+		/// <paramref name="ball"/>'s swept bounds over <paramref name="dTime"/>,
+		/// emitted in deterministic ascending <see cref="BallState.Id"/> order.
+		/// </summary>
+		internal static void FindOverlaps(in NativeList<BallBroadPhaseBounds> ballBounds, in BallState ball,
+			float dTime, ref NativeList<int> overlappingBalls)
+		{
+			overlappingBalls.Clear();
+			var count = ballBounds.Length;
+			if (count == 0) {
+				return;
+			}
+
+			if (!TryGetFiniteSweptBounds(in ball, dTime, out var queryMin, out var queryMax)) {
+				return;
+			}
+
+			PerfMarkerDynamicBroadPhase.Begin();
+			if (count <= DirectLoopMaxBalls) {
+				for (var i = 0; i < count; i++) {
+					var entry = ballBounds[i];
+					if (entry.BallId != ball.Id
+					    && math.all(entry.Max >= queryMin)
+					    && math.all(queryMax >= entry.Min)) {
+						overlappingBalls.Add(entry.BallId);
+					}
+				}
+			} else {
+				// PrefixMaxX is monotonically non-decreasing: find the first index
+				// whose PrefixMaxX >= queryMin.x, then stop once Min.x > queryMax.x.
+				var lo = 0;
+				var hi = count;
+				while (lo < hi) {
+					var mid = lo + ((hi - lo) >> 1);
+					if (ballBounds[mid].PrefixMaxX < queryMin.x) {
+						lo = mid + 1;
+					} else {
+						hi = mid;
+					}
+				}
+				for (var i = lo; i < count; i++) {
+					var entry = ballBounds[i];
+					if (entry.Min.x > queryMax.x) {
+						break;
+					}
+					if (entry.BallId != ball.Id
+					    && math.all(entry.Max >= queryMin)
+					    && math.all(queryMax >= entry.Min)) {
+						overlappingBalls.Add(entry.BallId);
+					}
+				}
+			}
+
+			// Canonicalize candidate order by BallId so equal-time hits and contact
+			// discovery are identical between direct scan and sweep-and-prune paths.
+			if (overlappingBalls.Length > 1) {
+				if (overlappingBalls.Length <= DirectLoopMaxBalls) {
+					SortAscending(ref overlappingBalls);
+				} else {
+					overlappingBalls.Sort();
+				}
 			}
 			PerfMarkerDynamicBroadPhase.End();
+		}
+
+		private static bool TryGetFiniteSweptBounds(in BallState ball, float dTime, out float3 min, out float3 max)
+		{
+			if (!math.isfinite(dTime)
+			    || !math.isfinite(ball.Radius)
+			    || !math.all(math.isfinite(ball.Position))
+			    || !math.all(math.isfinite(ball.Velocity))) {
+				min = default;
+				max = default;
+				return false;
+			}
+
+			var swept = ball.GetSweptAabb(dTime);
+			min = new float3(swept.Left, swept.Top, swept.ZLow);
+			max = new float3(swept.Right, swept.Bottom, swept.ZHigh);
+			return math.all(math.isfinite(min)) && math.all(math.isfinite(max));
+		}
+
+		internal static void SortAscending(ref NativeList<int> list)
+		{
+			for (var i = 1; i < list.Length; i++) {
+				var value = list[i];
+				var j = i - 1;
+				while (j >= 0 && list[j] > value) {
+					list[j + 1] = list[j];
+					j--;
+				}
+				list[j + 1] = value;
+			}
+		}
+
+		private struct BallBoundsMinXComparer : IComparer<BallBroadPhaseBounds>
+		{
+			public int Compare(BallBroadPhaseBounds x, BallBroadPhaseBounds y)
+			{
+				var cmp = x.Min.x.CompareTo(y.Min.x);
+				return cmp != 0 ? cmp : x.BallId.CompareTo(y.BallId);
+			}
 		}
 	}
 }

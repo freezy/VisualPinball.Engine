@@ -1449,7 +1449,8 @@ namespace VisualPinball.Unity
 			// create octree
 			var elapsedMs = sw.Elapsed.TotalMilliseconds;
 			_ctx.PlayfieldBounds = playfield.Bounds;
-			_ctx.Octree = new NativeOctree<int>(_ctx.PlayfieldBounds, 1024, 10, Allocator.Persistent);
+			_ctx.Octree = PhysicsStaticBroadPhase.CreateOctree(_ctx.PlayfieldBounds, Allocator.Persistent,
+				OctreeObjectsPerNode, OctreeMaxDepth, initialCapacity: _ctx.Colliders.Length);
 
 			sw.Restart();
 			unsafe {
@@ -1461,9 +1462,9 @@ namespace VisualPinball.Unity
 			Logger.Info("Physics initialised: {Items} collidable items, {Colliders} colliders (built in {CollidersMs:0.0} ms, octree in {OctreeMs:0.0} ms).",
 				_colliderComponents.Length, _ctx.Colliders.Length, elapsedMs, sw.Elapsed.TotalMilliseconds);
 
-			// create persistent kinematic and ball octrees (cleared + rebuilt each use)
-			_ctx.KinematicOctree = new NativeOctree<int>(_ctx.PlayfieldBounds, 1024, 10, Allocator.Persistent);
-			_ctx.BallOctree = new NativeOctree<int>(_ctx.PlayfieldBounds, 1024, 10, Allocator.Persistent);
+			// create persistent kinematic octree (cleared + rebuilt when idle kinematic items change)
+			_ctx.KinematicOctree = PhysicsStaticBroadPhase.CreateOctree(_ctx.PlayfieldBounds, Allocator.Persistent,
+				KinematicOctreeObjectsPerNode, KinematicOctreeMaxDepth, initialCapacity: _ctx.KinematicColliders.Length);
 
 			// create persistent physics cycle (holds contacts buffer)
 			_ctx.PhysicsCycle = new PhysicsCycle(Allocator.Persistent);
@@ -1523,6 +1524,10 @@ namespace VisualPinball.Unity
 
 		/// <summary>Refresh the visual flipper angles before the playfield is culled.</summary>
 		public static bool LateFlipperSampling { get; set; }
+		internal int OctreeObjectsPerNode { get; set; } = PhysicsStaticBroadPhase.DefaultOctreeObjectsPerNode;
+		internal int OctreeMaxDepth { get; set; } = PhysicsStaticBroadPhase.DefaultOctreeMaxDepth;
+		internal int KinematicOctreeObjectsPerNode { get; set; } = PhysicsStaticBroadPhase.DefaultOctreeObjectsPerNode;
+		internal int KinematicOctreeMaxDepth { get; set; } = PhysicsStaticBroadPhase.DefaultOctreeMaxDepth;
 		private int _lastFlipperRenderFrame = -1;
 
 		[RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]

@@ -24,7 +24,29 @@ namespace VisualPinball.Unity
 {
 	public static class PhysicsStaticBroadPhase
 	{
+		internal const int DefaultOctreeObjectsPerNode = 64;
+
+		/// <summary>
+		/// Maximum octree subdivision depth for playfield broad phase. On a standard
+		/// ~952 x 2162 x 210 VPU playfield, depth 5 yields ~30 x 68 x 6.6 VPU leaves
+		/// (already at or below a 50 VPU ball diameter), preventing excessive entry
+		/// duplication from broad/coplanar colliders spanning many leaves.
+		/// </summary>
+		internal const int DefaultOctreeMaxDepth = 5;
+
 		private static readonly ProfilerMarker PerfMarkerBroadPhase = new("BroadPhase");
+
+		internal static NativeOctree<int> CreateOctree(AABB bounds, Allocator allocator,
+			int objectsPerNode = DefaultOctreeObjectsPerNode, int maxDepth = DefaultOctreeMaxDepth,
+			int initialCapacity = 0)
+		{
+			return new NativeOctree<int>(
+				bounds,
+				math.max(1, objectsPerNode),
+				math.clamp(maxDepth, 2, NativeOctree<int>.MaxDepth),
+				allocator,
+				math.max(0, initialCapacity));
+		}
 
 		/// <summary>
 		/// Collects the colliders whose bounds the ball can reach within

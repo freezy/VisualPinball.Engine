@@ -71,18 +71,7 @@ namespace VisualPinball.Unity
 		public bool KinematicOctreeDirty = true;
 
 		/// <summary>
-		/// Persistent octree for ball-to-ball collision detection.
-		/// </summary>
-		/// <remarks>
-		/// Created once in <see cref="PhysicsEngine.Start"/> with
-		/// <c>Allocator.Persistent</c>. Cleared and rebuilt every
-		/// physics cycle (ball positions change every tick), but avoids
-		/// per-tick allocation/deallocation overhead.
-		/// </remarks>
-		public NativeOctree<int> BallOctree;
-
-		/// <summary>
-		/// Persistent physics cycle struct, holding the contacts buffer.
+		/// Persistent physics cycle struct, holding the contacts and dynamic broad-phase buffers.
 		/// </summary>
 		/// <remarks>
 		/// Created once in <see cref="PhysicsEngine.Start"/> with
@@ -402,7 +391,6 @@ namespace VisualPinball.Unity
 			if (SimulationNativeResourcesCreated) {
 				Octree.Dispose();
 				KinematicOctree.Dispose();
-				BallOctree.Dispose();
 				PhysicsCycle.Dispose();
 				SimulationNativeResourcesCreated = false;
 			}

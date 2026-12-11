@@ -24,20 +24,19 @@ namespace VisualPinball.Unity
 	{
 		private static readonly ProfilerMarker PerfMarkerDynamicNarrowPhase = new("DynamicNarrowPhase");
 
-		internal static void FindNextCollision(ref BallState ball, ref NativeParallelHashSet<int> collidingBalls,
+		internal static void FindNextCollision(ref BallState ball, ref NativeList<int> collidingBalls,
 			ref NativeList<ContactBufferElement> contacts, ref PhysicsState state, ref PhysicsCounters counters)
 		{
 			// don't play with frozen balls
-			if (ball.IsFrozen) {
+			if (ball.IsFrozen || collidingBalls.Length == 0) {
 				return;
 			}
 			PerfMarkerDynamicNarrowPhase.Begin();
 
 			ref var collEvent = ref ball.CollisionEvent;
-			using var enumerator = collidingBalls.GetEnumerator();
-			while (enumerator.MoveNext()) {
+			for (var i = 0; i < collidingBalls.Length; i++) {
 				counters.BallTests++;
-				var collidingBallId = enumerator.Current;
+				var collidingBallId = collidingBalls[i];
 				ref var collBall = ref state.Balls.GetValueByRef(collidingBallId);
 
 				var newCollEvent = new CollisionEventData();
