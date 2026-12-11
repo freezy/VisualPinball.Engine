@@ -250,15 +250,15 @@ namespace VisualPinball.Unity
 		private static void TriggerCollide(ref BallState ball, ref PhysicsState state, in ColliderHeader collHeader, ref NativeColliders colliders)
 		{
 			ref var triggerState = ref state.GetTriggerState(collHeader.Id, ref colliders);
+			var wasInside = state.InsideOfs.IsInsideOf(collHeader.ItemId, ball.Id);
 			TriggerCollider.Collide(ref ball, ref state.EventQueue, ref ball.CollisionEvent, ref state.InsideOfs, ref triggerState.Animation, in collHeader);
+			var exitedTrigger = wasInside && !state.InsideOfs.IsInsideOf(collHeader.ItemId, ball.Id);
 
-			if (triggerState.FlipperCorrection.IsEnabled) {
-				if (triggerState.Animation.UnHitEvent) {
-					ref var flipperCorrectionState = ref triggerState.FlipperCorrection;
-					ref var fs = ref state.FlipperStates.GetValueByRef(flipperCorrectionState.FlipperItemId);
-					ref var flipperPos = ref state.Colliders.Flipper(flipperCorrectionState.FlipperColliderId).Position;
-					FlipperCorrection.OnBallLeaveFlipper(ref ball, ref flipperCorrectionState, in fs.Movement, in fs.Tricks, flipperPos, in fs.Static, state.Env.TimeMsec);
-				}
+			if (triggerState.FlipperCorrection.IsEnabled && exitedTrigger) {
+				ref var flipperCorrectionState = ref triggerState.FlipperCorrection;
+				ref var fs = ref state.FlipperStates.GetValueByRef(flipperCorrectionState.FlipperItemId);
+				ref var flipperPos = ref state.Colliders.Flipper(flipperCorrectionState.FlipperColliderId).Position;
+				FlipperCorrection.OnBallLeaveFlipper(ref ball, ref flipperCorrectionState, in fs.Movement, in fs.Tricks, flipperPos, in fs.Static, state.Env.TimeMsec);
 			}
 		}
 	}

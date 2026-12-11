@@ -1383,10 +1383,6 @@ namespace VisualPinball.Unity
 			_ctx.ElasticityOverVelocityLUTs = new NativeParallelHashMap<int, FixedList512Bytes<float>>(0, Allocator.Persistent);
 			_ctx.FrictionOverVelocityLUTs = new NativeParallelHashMap<int, FixedList512Bytes<float>>(0, Allocator.Persistent);
 
-			// one hierarchy walk: every collidable is also a kinematic transform component
-			var kinematicTransformComponents = GetComponentsInChildren<IKinematicTransformComponent>();
-			_colliderComponents = kinematicTransformComponents.OfType<ICollidableComponent>().ToArray();
-			_kinematicTransformComponents = kinematicTransformComponents.Where(c => c.IsKinematic).ToArray();
 			var rolling = GetComponent<RollingSoundComponent>();
 			if (rolling) rolling.Prepare(_ctx);
 		}
@@ -1395,6 +1391,13 @@ namespace VisualPinball.Unity
 		{
 			var sw = Stopwatch.StartNew();
 			var playfield = GetComponentInChildren<PlayfieldComponent>();
+
+			// Collect collidables and kinematics in Start() after every item's Awake() has run,
+			// so components created dynamically during Awake() (such as flipper correction triggers)
+			// are always included regardless of Awake() execution order.
+			var kinematicTransformComponents = GetComponentsInChildren<IKinematicTransformComponent>();
+			_colliderComponents = kinematicTransformComponents.OfType<ICollidableComponent>().ToArray();
+			_kinematicTransformComponents = kinematicTransformComponents.Where(c => c.IsKinematic).ToArray();
 
 			// register frame pacing stats
 			var stats = FindAnyObjectByType<FramePacingGraph>();

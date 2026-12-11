@@ -113,6 +113,13 @@ namespace VisualPinball.Unity
 			_tableCenter = GetTableCenter();
 		}
 
+		private void Start()
+		{
+			// Refresh after all Awake() pose setups (e.g. playfield slope, MotionTransformComponent) have run.
+			_tableBounds = GetTableBounds();
+			_tableCenter = GetTableCenter();
+		}
+
 		public void RestoreCollections(List<CollectionData> collections)
 		{
 			Collections.Clear();

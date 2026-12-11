@@ -16,6 +16,8 @@
 
 using System.IO;
 using NUnit.Framework;
+using Unity.Collections;
+using Unity.Mathematics;
 using UnityEngine;
 using VisualPinball.Engine.Test.Test;
 using VisualPinball.Engine.Test.VPT.Flipper;
@@ -41,5 +43,39 @@ namespace VisualPinball.Unity.Test
 			Object.DestroyImmediate(go);
 		}
 
+		[Test]
+		public void ShouldInterpolateFlipperCorrectionEnvelopeAcrossAllIntervals()
+		{
+			var state = new FlipperCorrectionState(
+				isEnabled: true,
+				flipperItemId: 1,
+				timeDelayMs: 100,
+				polarities: new[] { new float2(0f, 0f), new float2(0.5f, 10f), new float2(1f, 30f) },
+				velocities: new[] { new float2(0f, 1f), new float2(1f, 0.5f) },
+				allocator: Allocator.Temp
+			);
+			try {
+				Assert.That(FlipperCorrection.LinearEnvelopeEven(-0.5f, state.Polarities), Is.EqualTo(0f).Within(0.001f));
+				Assert.That(FlipperCorrection.LinearEnvelopeEven(0.25f, state.Polarities), Is.EqualTo(5f).Within(0.001f));
+				Assert.That(FlipperCorrection.LinearEnvelopeEven(0.75f, state.Polarities), Is.EqualTo(20f).Within(0.001f));
+				Assert.That(FlipperCorrection.LinearEnvelopeEven(1.5f, state.Polarities), Is.EqualTo(30f).Within(0.001f));
+				Assert.That(FlipperCorrection.LinearEnvelopeEven(0.5f, state.Velocities), Is.EqualTo(0.75f).Within(0.001f));
+			} finally {
+				state.Dispose();
+			}
+		}
+
+		[Test]
+		public void ShouldDiscretizeFlipperCorrectionCurveIncludingFinalEndpoint()
+		{
+			var curve = AnimationCurve.Linear(0.01f, 0.25f, 1f, 0.9f);
+			var samples = new float2[257];
+			FlipperComponent.Discretize(curve, samples);
+
+			Assert.That(samples[0].x, Is.EqualTo(0.01f).Within(0.0001f));
+			Assert.That(samples[0].y, Is.EqualTo(0.25f).Within(0.0001f));
+			Assert.That(samples[256].x, Is.EqualTo(1f).Within(0.0001f));
+			Assert.That(samples[256].y, Is.EqualTo(0.9f).Within(0.0001f));
+		}
 	}
 }

@@ -70,9 +70,21 @@ namespace VisualPinball.Unity
 		/// the playfield - a created ball, a gizmo drawn in playfield space - has to resolve it here.
 		/// Collider generation already does the equivalent via the local-to-playfield matrix.
 		/// </remarks>
+		internal PlayfieldComponent ResolvePlayfield()
+		{
+			var playfield = GetComponentInParent<PlayfieldComponent>(true);
+			if (!playfield) {
+				var player = GetComponentInParent<Player>(true);
+				if (player) {
+					playfield = player.GetComponentInChildren<PlayfieldComponent>(true);
+				}
+			}
+			return playfield;
+		}
+
 		public Vector3 PositionInPlayfield {
 			get {
-				var playfield = GetComponentInParent<PlayfieldComponent>();
+				var playfield = ResolvePlayfield();
 				return playfield
 					? ((Vector3)playfield.transform.InverseTransformPoint(transform.position)).TranslateToVpx()
 					: Position;

@@ -157,11 +157,12 @@ namespace VisualPinball.Unity
 		private float3 _debugPosition;
 		private float3 _debugVelocity;
 		private bool _hasDebugState;
-		private float4x4 _playfieldToWorld;
+		private Transform _playfieldTransform;
 
 		private void Awake()
 		{
-			_playfieldToWorld = GetComponentInParent<PlayfieldComponent>().transform.localToWorldMatrix;
+			var playfield = GetComponentInParent<PlayfieldComponent>(true);
+			_playfieldTransform = playfield ? playfield.transform : null;
 			UnityEditor.SceneView.duringSceneGui += DrawPhysicsDebug;
 		}
 
@@ -176,10 +177,12 @@ namespace VisualPinball.Unity
 				return;
 			}
 
+			var playfieldToWorld = _playfieldTransform ? (float4x4)_playfieldTransform.localToWorldMatrix : float4x4.identity;
+
 			// velocity
 			DrawArrow(
-				_playfieldToWorld.MultiplyPoint(_debugPosition.TranslateToWorld()),
-				_playfieldToWorld.MultiplyVector((_debugVelocity * 10).TranslateToWorld()),
+				playfieldToWorld.MultiplyPoint(_debugPosition.TranslateToWorld()),
+				playfieldToWorld.MultiplyVector((_debugVelocity * 10).TranslateToWorld()),
 				Color.white,
 				0.01f
 			);

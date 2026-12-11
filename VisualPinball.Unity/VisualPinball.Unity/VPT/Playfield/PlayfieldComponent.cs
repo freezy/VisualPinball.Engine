@@ -30,6 +30,9 @@ using VisualPinball.Unity.Playfield;
 
 namespace VisualPinball.Unity
 {
+	// Tilt the playfield before table items' Awake() runs so any component that reads
+	// world-space transforms or bounds during Awake sees the runtime playfield slope.
+	[DefaultExecutionOrder(-100)]
 	[PackAs("Playfield")]
 	[AddComponentMenu("Pinball/Game Item/Playfield")]
 	public class PlayfieldComponent : MainRenderableComponent<TableData>, IPackable

@@ -63,7 +63,7 @@ namespace VisualPinball.Unity
 
 		private readonly Dictionary<string, KickerDeviceCoil> _coils = new Dictionary<string, KickerDeviceCoil>();
 		private readonly Transform _ballParent;
-		private readonly Matrix4x4 _worldToPlayfieldMatrix;
+		private readonly Transform _playfieldTransform;
 		private Transform _capturedBallTransform;
 
 		public KickerApi(GameObject go, Player player, PhysicsEngine physicsEngine) : base(go, player, physicsEngine)
@@ -73,9 +73,9 @@ namespace VisualPinball.Unity
 				_coils[coil.Id] = new KickerDeviceCoil(player, coil, this);
 			}
 
-			var pf = go.GetComponentInParent<PlayfieldComponent>();
-			_ballParent = pf ? pf.transform : go.transform;
-			_worldToPlayfieldMatrix = pf.transform.worldToLocalMatrix;
+			var pf = MainComponent.ResolvePlayfield();
+			_playfieldTransform = pf ? pf.transform : null;
+			_ballParent = _playfieldTransform ? _playfieldTransform : go.transform;
 		}
 
 		void IApi.OnInit(BallManager ballManager)
@@ -226,13 +226,7 @@ namespace VisualPinball.Unity
 			// the callback runs on the simulation thread and must only touch physics state.
 			var kickerId = ItemId;
 			var globalDifficulty = TableComponent.GlobalDifficulty;
-			var m = Physics.GetLocalToPlayfieldMatrixInVpx(MainComponent.transform.localToWorldMatrix, _worldToPlayfieldMatrix);
-			var rotMatrix = new float3x3(
-				math.normalize(m.c0.xyz),
-				math.normalize(m.c1.xyz),
-				math.normalize(m.c2.xyz)
-			);
-			var rotQuaternion = new quaternion(rotMatrix);
+			var rotQuaternion = GetKickRotation();
 
 			PhysicsEngine.MutateState((ref PhysicsState state) => {
 				if (!state.KickerStates.ContainsKey(kickerId)) {
@@ -289,6 +283,22 @@ namespace VisualPinball.Unity
 				kickerState.Collision.BallId = 0;
 				state.EventQueue.Enqueue(new EventData(EventId.KickerEventsKicked, kickerId, ballId, 0f, coilIndex));
 			});
+		}
+
+		/// <summary>
+		/// Computes the kicker's rotation relative to the playfield in VPX space using the playfield's
+		/// current transform so playfield tilt applied after construction never leaves a stale matrix.
+		/// </summary>
+		internal quaternion GetKickRotation()
+		{
+			var worldToPlayfieldMatrix = _playfieldTransform ? _playfieldTransform.worldToLocalMatrix : Matrix4x4.identity;
+			var m = Physics.GetLocalToPlayfieldMatrixInVpx(MainComponent.transform.localToWorldMatrix, worldToPlayfieldMatrix);
+			var rotMatrix = new float3x3(
+				math.normalize(m.c0.xyz),
+				math.normalize(m.c1.xyz),
+				math.normalize(m.c2.xyz)
+			);
+			return new quaternion(rotMatrix);
 		}
 
 		/// <summary>

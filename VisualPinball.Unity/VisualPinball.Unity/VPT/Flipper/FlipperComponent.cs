@@ -23,6 +23,7 @@
 
 using System;
 using System.Collections.Generic;
+using NLog;
 using Unity.Mathematics;
 using UnityEngine;
 using VisualPinball.Engine.Game.Engines;
@@ -31,6 +32,7 @@ using VisualPinball.Engine.VPT;
 using VisualPinball.Engine.VPT.Flipper;
 using VisualPinball.Engine.VPT.Table;
 using Color = UnityEngine.Color;
+using Logger = NLog.Logger;
 
 #if UNITY_EDITOR
 using UnityEditor;
@@ -46,6 +48,8 @@ namespace VisualPinball.Unity
 		IFlipperData, ISwitchDeviceComponent, ICoilDeviceComponent, IAnimationValueEmitter<float>,
 		IPackable
 	{
+		private static readonly Logger Logger = LogManager.GetCurrentClassLogger();
+
 		#region Data
 
 		public Vector3 Position {
@@ -501,9 +505,13 @@ namespace VisualPinball.Unity
 					new SolenoidState { Value = false }
 				);
 
-				// flipper correction (nFozzy)
+				// flipper correction (nFozzy) assumes a static playfield-aligned flipper
 				if (colliderComponent.FlipperCorrection) {
-					SetupFlipperCorrection(colliderComponent);
+					if (colliderComponent.IsKinematic) {
+						Logger.Warn("Flipper \"{Name}\" is kinematic; skipping flipper correction trigger.", name);
+					} else {
+						SetupFlipperCorrection(colliderComponent);
+					}
 				}
 
 				return state;
@@ -775,13 +783,23 @@ namespace VisualPinball.Unity
 			physicsEngine.Register(triggerComponent);
 		}
 
-		private static void Discretize(AnimationCurve curve, IList<float2> outArray)
+		internal static void Discretize(AnimationCurve curve, IList<float2> outArray)
 		{
-			var stepP = (curve[curve.length - 1].time - curve[0].time) / (outArray.Count - 1);
-			var i = 0;
-			for (var t = curve[0].time; t <= curve[curve.length - 1].time; t += stepP) {
-				outArray[i++] = new float2(t, curve.Evaluate(t));
+			if (outArray.Count == 0 || curve.length == 0) {
+				return;
 			}
+			var start = curve[0].time;
+			var end = curve[curve.length - 1].time;
+			if (outArray.Count == 1) {
+				outArray[0] = new float2(start, curve.Evaluate(start));
+				return;
+			}
+			var lastIndex = outArray.Count - 1;
+			for (var i = 0; i < lastIndex; i++) {
+				var t = math.lerp(start, end, i / (float)lastIndex);
+				outArray[i] = new float2(t, curve.Evaluate(t));
+			}
+			outArray[lastIndex] = new float2(end, curve.Evaluate(end));
 		}
 
 		#endregion
