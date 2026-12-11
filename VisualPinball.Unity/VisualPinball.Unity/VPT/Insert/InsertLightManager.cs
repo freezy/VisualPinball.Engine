@@ -88,6 +88,9 @@ namespace VisualPinball.Unity
 			for (var i = 0; i < inserts.Length; i++) {
 				var insert = inserts[i];
 				if (insert != null && insert.isActiveAndEnabled && Application.IsPlaying(insert.gameObject)) {
+#if UNITY_EDITOR
+					RegisterEditorCover(insert);
+#endif
 					insert.ReinitializeForPlayModeEntry();
 				}
 			}
@@ -157,12 +160,16 @@ namespace VisualPinball.Unity
 		{
 			for (var i = _editorCovers.Count - 1; i >= 0; i--) {
 				var insert = _editorCovers[i];
-				if (insert == null || !insert.isActiveAndEnabled || Application.IsPlaying(insert.gameObject)) {
+				if (insert == null || !insert.isActiveAndEnabled) {
 					RemoveEditorCoverAt(i);
 					continue;
 				}
-				if (!insert.UsesPackagedMesh) {
-					insert.UpdateCover(false);
+				if (!Application.IsPlaying(insert.gameObject)) {
+					if (!insert.UsesPackagedMesh) {
+						insert.UpdateCover(false);
+					}
+				} else {
+					insert.PollEditorCoverMaterialChangesInPlayMode();
 				}
 			}
 
@@ -182,7 +189,7 @@ namespace VisualPinball.Unity
 
 		internal static void RegisterEditorCover(InsertComponent insert)
 		{
-			if (insert == null || insert.EditorCoverIndex >= 0 || Application.IsPlaying(insert.gameObject)) {
+			if (insert == null || insert.EditorCoverIndex >= 0) {
 				return;
 			}
 			insert.EditorCoverIndex = _editorCovers.Count;

@@ -340,8 +340,9 @@ namespace VisualPinball.Unity.Test
 				Assert.That(bodyBlock.GetFloat("_InsertLampOutput"), Is.EqualTo(0.5f).Within(1e-4f));
 
 				// Fade down starts on first dirty flush, runs until settled, and then stops manager LateUpdate.
-				control.FadeSpeedDown = 0.15f;
-				control.FadeSpeedUp = 0.15f;
+				// Use a long duration for the 1-frame mid-fade check so slow CI frames cannot complete it in one step.
+				control.FadeSpeedDown = 2f;
+				control.FadeSpeedUp = 2f;
 				player.SetLamp("63", 0f);
 				player.SetLamp("70", 0f);
 				yield return null;
@@ -349,6 +350,7 @@ namespace VisualPinball.Unity.Test
 				mr.GetPropertyBlock(bodyBlock, 0);
 				Assert.That(bodyBlock.GetFloat("_InsertLampLevel"), Is.LessThan(1f), "Fade down must begin decreasing level on first frame.");
 
+				control.FadeSpeedDown = 0.05f;
 				var deadline = Time.time + 2f;
 				while (InsertLightManager.ActiveFadeCount > 0 && Time.time < deadline) {
 					yield return null;
@@ -363,6 +365,7 @@ namespace VisualPinball.Unity.Test
 				player.SetLamp("63", 255f);
 				yield return null;
 				Assert.That(InsertLightManager.ActiveFadeCount, Is.EqualTo(1), "Fade up must register in ActiveFadeCount on flush.");
+				control.FadeSpeedUp = 0.05f;
 				deadline = Time.time + 2f;
 				while (InsertLightManager.ActiveFadeCount > 0 && Time.time < deadline) {
 					yield return null;
@@ -415,6 +418,8 @@ namespace VisualPinball.Unity.Test
 				var driverA = lightGoA.AddComponent<LightComponent>();
 				driverA.FadeSpeedUp = 0f;
 				driverA.FadeSpeedDown = 0f;
+				var nestedGroupA = new GameObject("NestedGroupA");
+				nestedGroupA.transform.SetParent(lightGoA.transform, false);
 
 				var lightGoB = new GameObject("ParentLightB");
 				lightGoB.transform.SetParent(root.transform, false);
@@ -502,6 +507,200 @@ namespace VisualPinball.Unity.Test
 				mr.GetPropertyBlock(coverBlock, 1);
 				Assert.That(bodyBlock.GetFloat("_InsertLampLevel"), Is.EqualTo(0.3f).Within(1e-4f));
 				Assert.That(coverBlock.GetFloat("_InsertLampLevel"), Is.EqualTo(0.3f).Within(1e-4f), "Replaced InsertLightComponent must receive subsequent parent updates.");
+
+				// ReleaseApiControl must refresh parent level and color changed while API-controlled.
+				replacementControl.SetLampIntensity(1f);
+				yield return null;
+				driverB.Color = Color.green;
+				driverB.FadeTo(0.2f);
+				yield return null;
+				replacementControl.ReleaseApiControl();
+				yield return null;
+				mr.GetPropertyBlock(bodyBlock, 0);
+				Assert.That(bodyBlock.GetFloat("_InsertLampLevel"), Is.EqualTo(0.2f).Within(1e-4f), "ReleaseApiControl must sync parent level changed during API control.");
+				Assert.That(bodyBlock.GetVector("_InsertLampColor"), Is.EqualTo((Vector4)Color.green.linear), "ReleaseApiControl must sync parent color changed during API control.");
+
+				// Standalone emissive mesh (no InsertComponent / InsertLightComponent) added under a nested group and moved between lamps detaches from old lamp and follows new lamp.
+				var standaloneGo = new GameObject("StandaloneBulbMesh");
+				var standaloneMr = standaloneGo.AddComponent<MeshRenderer>();
+				standaloneMr.sharedMaterial = bodyMat;
+				standaloneGo.transform.SetParent(nestedGroupA.transform, false);
+				driverA.FadeTo(0.7f);
+				yield return null;
+				var standaloneBlock = new MaterialPropertyBlock();
+				standaloneMr.GetPropertyBlock(standaloneBlock);
+				Assert.That(standaloneBlock.GetFloat("_InsertLampLevel"), Is.EqualTo(0.7f).Within(1e-4f), "Standalone mesh added under lamp A must receive lamp A updates.");
+
+				standaloneGo.transform.SetParent(lightGoB.transform, false);
+				yield return null;
+				standaloneMr.GetPropertyBlock(standaloneBlock);
+				Assert.That(standaloneBlock.GetFloat("_InsertLampLevel"), Is.EqualTo(0.2f).Within(1e-4f), "Standalone mesh moved to lamp B must immediately sync lamp B state.");
+
+				driverB.FadeTo(0.85f);
+				yield return null;
+				standaloneMr.GetPropertyBlock(standaloneBlock);
+				Assert.That(standaloneBlock.GetFloat("_InsertLampLevel"), Is.EqualTo(0.85f).Within(1e-4f), "Standalone mesh moved to lamp B must continue receiving lamp B fades.");
+
+				// A previously childless insert must also notify its parent lamp when a standalone child is attached under it.
+				var childUnderInsertGo = new GameObject("ChildUnderInsert");
+				var childUnderInsertMr = childUnderInsertGo.AddComponent<MeshRenderer>();
+				childUnderInsertMr.sharedMaterial = bodyMat;
+				childUnderInsertGo.transform.SetParent(go.transform, false);
+				driverB.FadeTo(0.45f);
+				yield return null;
+				var childUnderInsertBlock = new MaterialPropertyBlock();
+				childUnderInsertMr.GetPropertyBlock(childUnderInsertBlock);
+				Assert.That(childUnderInsertBlock.GetFloat("_InsertLampLevel"), Is.EqualTo(0.45f).Within(1e-4f), "Standalone mesh parented under a previously childless insert must receive parent lamp updates.");
+
+				// Slot resizing: 1->2->3 growth must preserve unrelated renderer-wide overrides and shield every new slot
+				// from stale renderer-wide faux-bulb overrides; 2->1 shrink with an existing renderer-wide block must keep
+				// targeting slot 0 without freezing lamp updates; [null, fauxBulb] -> [] -> [hybrid] must unhide the renderer.
+				var litShader = Shader.Find("HDRP/Lit") ?? Shader.Find("Universal Render Pipeline/Lit");
+				if (litShader != null) {
+					var fauxBulbMat = Track(new Material(litShader) { name = "Faux Bulb Slot 0" });
+					if (fauxBulbMat.HasProperty("_BaseColor")) {
+						fauxBulbMat.SetColor("_BaseColor", Color.red);
+					}
+					if (fauxBulbMat.HasProperty("_EmissiveColor") && fauxBulbMat.HasProperty("_EmissiveColorLDR")) {
+						fauxBulbMat.SetColor("_EmissiveColorLDR", Color.white);
+						fauxBulbMat.SetColor("_EmissiveColor", Color.white * 2f);
+					}
+					if (fauxBulbMat.HasProperty("_EmissionColor")) {
+						fauxBulbMat.EnableKeyword("_EMISSION");
+						fauxBulbMat.SetColor("_EmissionColor", Color.white * 2f);
+					}
+					var nonEmissiveMat = Track(new Material(litShader) { name = "Non-Emissive Slot 1" });
+					var nonEmissiveMat2 = Track(new Material(litShader) { name = "Non-Emissive Slot 2" });
+					if (nonEmissiveMat.HasProperty("_BaseColor")) {
+						nonEmissiveMat.SetColor("_BaseColor", Color.blue);
+						nonEmissiveMat2.SetColor("_BaseColor", Color.green);
+					}
+
+					var converter = RenderPipeline.Current.MaterialConverter;
+					if (converter.GetEmissiveIntensity(fauxBulbMat) > 0f && converter.GetEmissiveIntensity(nonEmissiveMat) <= 0f) {
+						var resizeGo = new GameObject("ResizeStandalone");
+						var resizeMr = resizeGo.AddComponent<MeshRenderer>();
+						resizeMr.sharedMaterial = fauxBulbMat;
+						var wholeOverride = new MaterialPropertyBlock();
+						wholeOverride.SetFloat("_WholeOverrideTag", 33f);
+						resizeMr.SetPropertyBlock(wholeOverride);
+						resizeGo.transform.SetParent(lightGoA.transform, false);
+						driverA.FadeTo(0f);
+						yield return null;
+						Assert.That(resizeMr.enabled, Is.False, "Single faux-bulb slot should hide renderer when off.");
+
+						// Grow 1->2 without clearing the renderer-wide block, then grow 2->3 and verify both new slots are shielded.
+						var customSlot0 = new MaterialPropertyBlock();
+						customSlot0.SetFloat("_CustomSlotTag", 7f);
+						resizeMr.SetPropertyBlock(customSlot0, 0);
+						resizeMr.sharedMaterials = new[] { fauxBulbMat, nonEmissiveMat };
+						driverA.FadeTo(0f);
+						yield return null;
+						Assert.That(resizeMr.enabled, Is.True, "Adding a non-emissive slot must prevent hiding the whole renderer.");
+						var wholeAfterGrow = new MaterialPropertyBlock();
+						var slot0AfterGrow = new MaterialPropertyBlock();
+						var slot1AfterGrow = new MaterialPropertyBlock();
+						resizeMr.GetPropertyBlock(wholeAfterGrow);
+						resizeMr.GetPropertyBlock(slot0AfterGrow, 0);
+						resizeMr.GetPropertyBlock(slot1AfterGrow, 1);
+						Assert.That(wholeAfterGrow.GetFloat("_WholeOverrideTag"), Is.EqualTo(33f).Within(1e-4f), "Growing 1->2 must preserve unrelated renderer-wide overrides.");
+						Assert.That(slot0AfterGrow.GetFloat("_CustomSlotTag"), Is.EqualTo(7f).Within(1e-4f), "Growing 1->2 must preserve an existing slot-0 property block.");
+						Assert.That(slot1AfterGrow.GetFloat("_WholeOverrideTag"), Is.EqualTo(33f).Within(1e-4f), "Newly seeded slot 1 per-slot block must inherit unrelated renderer-wide overrides so they keep rendering.");
+						if (nonEmissiveMat.HasProperty("_BaseColor")) {
+							Assert.That(slot1AfterGrow.GetColor("_BaseColor"), Is.EqualTo(Color.blue), "Newly added slot 1 must override stale renderer-wide faux-bulb tint with its authored base color.");
+						}
+
+						// Pre-seed slot 3 with an independent custom _BaseColor after growing 2->4 (before the next lamp update):
+						// slot 2 (empty per-slot block) should inherit _WholeOverrideTag and restore authored green,
+						// while slot 3 (existing per-slot block) must keep its custom magenta untouched.
+						resizeMr.sharedMaterials = new[] { fauxBulbMat, nonEmissiveMat, nonEmissiveMat2, nonEmissiveMat2 };
+						var customSlot3 = new MaterialPropertyBlock();
+						customSlot3.SetColor("_BaseColor", Color.magenta);
+						resizeMr.SetPropertyBlock(customSlot3, 3);
+						driverA.FadeTo(0f);
+						yield return null;
+						var slot2AfterGrow = new MaterialPropertyBlock();
+						var slot3AfterGrow = new MaterialPropertyBlock();
+						resizeMr.GetPropertyBlock(slot2AfterGrow, 2);
+						resizeMr.GetPropertyBlock(slot3AfterGrow, 3);
+						Assert.That(slot2AfterGrow.GetFloat("_WholeOverrideTag"), Is.EqualTo(33f).Within(1e-4f), "Later 2->4 growth must inherit unrelated renderer-wide overrides onto empty slot 2.");
+						if (nonEmissiveMat2.HasProperty("_BaseColor")) {
+							Assert.That(slot2AfterGrow.GetColor("_BaseColor"), Is.EqualTo(Color.green), "Later 2->4 growth must shield empty slot 2 from stale renderer-wide faux-bulb tint.");
+							Assert.That(slot3AfterGrow.GetColor("_BaseColor"), Is.EqualTo(Color.magenta), "Growth must not overwrite an existing independent per-slot _BaseColor override.");
+						}
+
+						// Start with a 1-slot faux bulb, install an independent slot-0 _BaseColor (magenta),
+						// then grow 1->2 while replacing slot 0 with a non-emissive material: magenta must stay intact.
+						var slot0OverrideGo = new GameObject("Slot0OverrideStandalone");
+						var slot0OverrideMr = slot0OverrideGo.AddComponent<MeshRenderer>();
+						slot0OverrideMr.sharedMaterial = fauxBulbMat;
+						slot0OverrideGo.transform.SetParent(lightGoA.transform, false);
+						driverA.FadeTo(0f);
+						yield return null;
+						var customSlot0Color = new MaterialPropertyBlock();
+						customSlot0Color.SetColor("_BaseColor", Color.magenta);
+						slot0OverrideMr.SetPropertyBlock(customSlot0Color, 0);
+						slot0OverrideMr.sharedMaterials = new[] { nonEmissiveMat, nonEmissiveMat2 };
+						driverA.FadeTo(0.5f);
+						yield return null;
+						var slot0ColorAfterGrow = new MaterialPropertyBlock();
+						slot0OverrideMr.GetPropertyBlock(slot0ColorAfterGrow, 0);
+						if (nonEmissiveMat.HasProperty("_BaseColor")) {
+							Assert.That(slot0ColorAfterGrow.GetColor("_BaseColor"), Is.EqualTo(Color.magenta), "Independent slot-0 _BaseColor must not be overwritten when slot 0 becomes non-emissive during growth.");
+						}
+
+						// Start with [null, fauxBulb], hide when off, shrink to [], then assign [bodyMat]: renderer must be visible again.
+						var emptyShrinkGo = new GameObject("EmptyShrinkStandalone");
+						var emptyShrinkMr = emptyShrinkGo.AddComponent<MeshRenderer>();
+						emptyShrinkMr.sharedMaterials = new Material[] { null, fauxBulbMat };
+						emptyShrinkGo.transform.SetParent(lightGoA.transform, false);
+						driverA.FadeTo(0f);
+						yield return null;
+						Assert.That(emptyShrinkMr.enabled, Is.False, "[null, fauxBulb] should hide renderer when off.");
+						emptyShrinkMr.sharedMaterials = Array.Empty<Material>();
+						driverA.FadeTo(0f);
+						yield return null;
+						Assert.That(emptyShrinkMr.enabled, Is.True, "Shrinking [null, fauxBulb] to [] must restore renderer visibility.");
+						emptyShrinkMr.sharedMaterials = new[] { bodyMat };
+						driverA.FadeTo(0.6f);
+						yield return null;
+						Assert.That(emptyShrinkMr.enabled, Is.True, "Re-assigning a hybrid material after [] must keep the renderer visible.");
+					}
+
+					// Now shrink 2->1 on a hybrid renderer while a renderer-wide block already exists: lamp updates must stay on slot 0 and not freeze.
+					var shrinkGo = new GameObject("ShrinkStandalone");
+					var shrinkMr = shrinkGo.AddComponent<MeshRenderer>();
+					shrinkMr.sharedMaterials = new[] { bodyMat, nonEmissiveMat };
+					shrinkGo.transform.SetParent(lightGoA.transform, false);
+					driverA.FadeTo(0.3f);
+					yield return null;
+					var wholeCustom = new MaterialPropertyBlock();
+					wholeCustom.SetFloat("_WholeCustomTag", 99f);
+					shrinkMr.SetPropertyBlock(wholeCustom);
+					shrinkMr.sharedMaterials = new[] { bodyMat };
+					driverA.FadeTo(0.8f);
+					yield return null;
+					var shrinkSlot0 = new MaterialPropertyBlock();
+					var shrinkWhole = new MaterialPropertyBlock();
+					shrinkMr.GetPropertyBlock(shrinkSlot0, 0);
+					shrinkMr.GetPropertyBlock(shrinkWhole);
+					Assert.That(shrinkWhole.GetFloat("_WholeCustomTag"), Is.EqualTo(99f).Within(1e-4f), "Shrinking 2->1 must preserve an existing renderer-wide property block.");
+					Assert.That(shrinkSlot0.GetFloat("_InsertLampLevel"), Is.EqualTo(0.8f).Within(1e-4f), "Shrinking 2->1 with an existing renderer-wide block must keep updating slot 0 so lamp output does not freeze.");
+
+					// Disabled API-controlled insert swapping body shader (hybrid -> non-hybrid -> hybrid) must not let parent relight it.
+					replacementControl.SetLampIntensity(0f);
+					yield return null;
+					replacementControl.enabled = false;
+					mr.sharedMaterials = new[] { nonEmissiveMat, coverMat };
+					driverB.FadeTo(0.9f);
+					yield return null;
+					mr.sharedMaterials = new[] { bodyMat, coverMat };
+					driverB.FadeTo(0.95f);
+					yield return null;
+					mr.GetPropertyBlock(bodyBlock, 0);
+					Assert.That(bodyBlock.GetFloat("_InsertLampLevel"), Is.Zero.Within(1e-4f), "Parent lamp must not relight a disabled API-controlled insert after a body shader swap.");
+				}
+
 				Assert.That(mr.sharedMaterials[0], Is.SameAs(bodyMat));
 				Assert.That(mr.sharedMaterials[1], Is.SameAs(coverMat));
 				Assert.That(bodyMat.GetFloat("_InsertLampLevel"), Is.EqualTo(1f), "Shared body material must never be mutated.");
@@ -605,6 +804,90 @@ namespace VisualPinball.Unity.Test
 				Assert.That(mr.sharedMaterials[1], Is.SameAs(coverMatB));
 				mr.GetPropertyBlock(coverBlock, 1);
 				Assert.That(coverBlock.GetFloat("_InsertLampTint"), Is.EqualTo(0.5f).Within(1e-4f));
+
+				// Swapping cover material directly during an active fade (without calling RefreshCover) must sync cover
+				// thickness and tint automatically while preserving unrelated slot-1 overrides when playfield normals are off.
+				insert.UsePlayfieldNormals = false;
+				yield return null;
+				mr.GetPropertyBlock(coverBlock, 1);
+				coverBlock.SetFloat("_CustomCoverTag", 12.5f);
+				mr.SetPropertyBlock(coverBlock, 1);
+				control.FadeSpeedUp = 2f;
+				control.SetLampIntensity(0f);
+				yield return null;
+				control.SetLampIntensity(1f);
+				mr.sharedMaterials = new[] { bodyMatB, coverMatA };
+				control.FlushFromManager();
+				Assert.That(insert.CoverMaterial, Is.SameAs(coverMatA), "Active fade flush must automatically sync a raw cover material swap.");
+				mr.GetPropertyBlock(coverBlock, 1);
+				Assert.That(coverBlock.GetFloat("_CoverThickness"), Is.GreaterThan(0f));
+				Assert.That(coverBlock.GetFloat("_CustomCoverTag"), Is.EqualTo(12.5f).Within(1e-4f), "Raw cover swap with playfield normals disabled must preserve unrelated slot-1 overrides.");
+
+				// Swapping away from an actively projected cover to a non-projection shader must also preserve unrelated slot-1 overrides.
+				var nonProjectionCoverShader = Shader.Find("HDRP/Lit") ?? Shader.Find("Universal Render Pipeline/Lit");
+				if (nonProjectionCoverShader != null) {
+					var nonProjectionCoverMat = Track(new Material(nonProjectionCoverShader) { name = "Non-Projection Cover" });
+					insert.UsePlayfieldNormals = true;
+					yield return null;
+					mr.GetPropertyBlock(coverBlock, 1);
+					coverBlock.SetFloat("_CustomProjectedCoverTag", 25f);
+					mr.SetPropertyBlock(coverBlock, 1);
+					mr.sharedMaterials = new[] { bodyMatB, nonProjectionCoverMat };
+					control.FlushFromManager();
+					Assert.That(insert.CoverMaterial, Is.SameAs(nonProjectionCoverMat));
+					mr.GetPropertyBlock(coverBlock, 1);
+					Assert.That(coverBlock.GetFloat("_CustomProjectedCoverTag"), Is.EqualTo(25f).Within(1e-4f), "Swapping from an actively projected cover to a non-projection shader must preserve unrelated slot-1 overrides.");
+
+					// Disabling playfield normals on a cover material with an authored _CoverNormalMap restores it in-place without wiping unrelated slot-1 overrides,
+					// and a subsequent cover swap while normals stay off reconciles to the second cover's authored normal map while steady updates do 0 writes.
+					var authoredCoverNormal = Track(new Texture2D(4, 4, TextureFormat.RGBA32, false));
+					var authoredCoverNormalB = Track(new Texture2D(4, 4, TextureFormat.RGBA32, false));
+					var authoredNormalCoverMat = Track(new Material(coverShader) { name = "Authored Normal Cover A" });
+					authoredNormalCoverMat.SetTexture("_CoverNormalMap", authoredCoverNormal);
+					var authoredNormalCoverMatB = Track(new Material(coverShader) { name = "Authored Normal Cover B" });
+					authoredNormalCoverMatB.SetTexture("_CoverNormalMap", authoredCoverNormalB);
+					mr.sharedMaterials = new[] { bodyMatB, authoredNormalCoverMat };
+					insert.RefreshCover();
+					yield return null;
+					mr.GetPropertyBlock(coverBlock, 1);
+					coverBlock.SetFloat("_CustomAuthoredCoverTag", 44f);
+					mr.SetPropertyBlock(coverBlock, 1);
+					insert.UsePlayfieldNormals = false;
+					yield return null;
+					mr.GetPropertyBlock(coverBlock, 1);
+					Assert.That(coverBlock.GetTexture("_CoverNormalMap"), Is.SameAs(authoredCoverNormal), "Disabling playfield normals on a cover with an authored normal map must restore it in place.");
+					Assert.That(coverBlock.GetFloat("_CustomAuthoredCoverTag"), Is.EqualTo(44f).Within(1e-4f), "In-place cover projection restore must preserve unrelated slot-1 overrides.");
+
+					InsertLightManager.ResetCounters();
+					insert.UpdateCover(false);
+					Assert.That(InsertLightManager.CoverWriteCount, Is.Zero, "Steady UpdateCover(false) after in-place cover projection restore must perform 0 writes.");
+
+					mr.sharedMaterials = new[] { bodyMatB, authoredNormalCoverMatB };
+					control.FlushFromManager();
+					mr.GetPropertyBlock(coverBlock, 1);
+					Assert.That(coverBlock.GetTexture("_CoverNormalMap"), Is.SameAs(authoredCoverNormalB), "Swapping to a second cover while playfield normals remain off must reconcile to the second cover's authored normal map.");
+					Assert.That(coverBlock.GetFloat("_CustomAuthoredCoverTag"), Is.EqualTo(44f).Within(1e-4f), "Reconciling a second cover's authored normal map must preserve unrelated slot-1 overrides.");
+
+					// In-place edit to the same cover material's normal map (including clearing to null) must reconcile on RefreshCover().
+					authoredNormalCoverMatB.SetTexture("_CoverNormalMap", authoredCoverNormal);
+					insert.RefreshCover();
+					mr.GetPropertyBlock(coverBlock, 1);
+					Assert.That(coverBlock.GetTexture("_CoverNormalMap"), Is.SameAs(authoredCoverNormal), "In-place edit to cover normal map must reconcile on RefreshCover() while playfield normals remain off.");
+					Assert.That(coverBlock.GetFloat("_CustomAuthoredCoverTag"), Is.EqualTo(44f).Within(1e-4f), "In-place cover normal reconciliation must preserve unrelated slot-1 overrides.");
+
+					authoredNormalCoverMatB.SetTexture("_CoverNormalMap", null);
+					insert.RefreshCover();
+					mr.GetPropertyBlock(coverBlock, 1);
+					Assert.That(coverBlock.GetTexture("_CoverNormalMap"), Is.Null, "Removing the authored normal map on the same cover material must clear the stale normal map override on RefreshCover().");
+
+					insert.UsePlayfieldNormals = true;
+					mr.sharedMaterials = new[] { bodyMatB, coverMatB };
+					insert.RefreshCover();
+					yield return null;
+				}
+				control.FadeSpeedUp = 0.05f;
+				control.ReleaseApiControl();
+				yield return null;
 
 				// Packaged insert (no generated Outline) updates cover thickness cleanly via RestorePackagedCoverThickness.
 				var packagedMesh = Track(CreateTwoSubmeshPackagedMesh());
@@ -745,7 +1028,11 @@ namespace VisualPinball.Unity.Test
 				yield return null;
 				Assert.That(InsertLightManager.LightConverterCallCount, Is.Zero);
 
-				// External SpillLight toggle is reconciled on explicit Apply().
+				// External SpillLight toggle is reconciled on both queued lamp events and explicit Apply().
+				spill2.enabled = true;
+				player.SetLamp("10", 0f);
+				yield return null;
+				Assert.That(spill2.enabled, Is.False);
 				spill2.enabled = true;
 				control.Apply();
 				Assert.That(spill2.enabled, Is.False);

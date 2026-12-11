@@ -185,39 +185,66 @@ namespace VisualPinball.Unity
 		private const byte WroteColor = 1 << 3;
 		private const byte AllWroteMask = WroteInsertLamp | WroteEmission | WroteBaseColor | WroteColor;
 
-		// Keyed weakly by Renderer so slot override tracking survives reparenting between lamps
-		// without preventing GC of destroyed renderers.
-		private static readonly ConditionalWeakTable<Renderer, byte[]> _rendererSlotMasks = new();
-
-		private static byte GetSlotAppliedMask(Renderer renderer, int slotIndex)
+		private sealed class RendererAppliedState
 		{
-			if (renderer == null || slotIndex < 0 || !_rendererSlotMasks.TryGetValue(renderer, out var masks) || slotIndex >= masks.Length) {
-				return 0;
-			}
-			return masks[slotIndex];
+			public byte WholeBlockMask;
+			public byte[] SlotMasks = new byte[2];
 		}
 
-		private static void MarkSlotApplied(Renderer renderer, int slotIndex, byte bits)
+		// Keyed weakly by Renderer so override tracking survives reparenting between lamps
+		// and multi-step slot resizing without preventing GC of destroyed renderers.
+		private static readonly ConditionalWeakTable<Renderer, RendererAppliedState> _rendererAppliedMasks = new();
+
+		private static byte GetWholeBlockAppliedMask(Renderer renderer)
+			=> renderer != null && _rendererAppliedMasks.TryGetValue(renderer, out var state) ? state.WholeBlockMask : (byte)0;
+
+		private static byte GetAppliedMask(Renderer renderer, bool useSlotBlock, int slotIndex)
 		{
-			if (renderer == null || slotIndex < 0 || bits == 0) {
+			if (renderer == null || !_rendererAppliedMasks.TryGetValue(renderer, out var state)) {
+				return 0;
+			}
+			if (!useSlotBlock) {
+				return state.WholeBlockMask;
+			}
+			return slotIndex >= 0 && slotIndex < state.SlotMasks.Length ? state.SlotMasks[slotIndex] : (byte)0;
+		}
+
+		private static void MarkSlotApplied(Renderer renderer, int slotIndex, bool useSlotBlock, byte bits)
+		{
+			if (renderer == null || bits == 0) {
 				return;
 			}
-			if (!_rendererSlotMasks.TryGetValue(renderer, out var masks) || slotIndex >= masks.Length) {
-				var resized = new byte[math.max(slotIndex + 1, 2)];
-				if (masks != null) {
-					Array.Copy(masks, resized, masks.Length);
-					_rendererSlotMasks.Remove(renderer);
-				}
-				masks = resized;
-				_rendererSlotMasks.Add(renderer, masks);
+			if (!_rendererAppliedMasks.TryGetValue(renderer, out var state)) {
+				state = new RendererAppliedState();
+				_rendererAppliedMasks.Add(renderer, state);
 			}
-			masks[slotIndex] |= bits;
+			if (!useSlotBlock) {
+				state.WholeBlockMask |= bits;
+				return;
+			}
+			if (slotIndex < 0) {
+				return;
+			}
+			if (slotIndex >= state.SlotMasks.Length) {
+				var resized = new byte[math.max(slotIndex + 1, state.SlotMasks.Length * 2)];
+				Array.Copy(state.SlotMasks, resized, state.SlotMasks.Length);
+				state.SlotMasks = resized;
+			}
+			state.SlotMasks[slotIndex] |= bits;
 		}
 
 		private static void ClearSlotAppliedMask(Renderer renderer, int slotIndex)
 		{
-			if (renderer != null && slotIndex >= 0 && _rendererSlotMasks.TryGetValue(renderer, out var masks) && slotIndex < masks.Length) {
-				masks[slotIndex] = 0;
+			if (renderer != null && slotIndex >= 0 && _rendererAppliedMasks.TryGetValue(renderer, out var state) && slotIndex < state.SlotMasks.Length) {
+				state.SlotMasks[slotIndex] = 0;
+			}
+		}
+
+		private static void ClearAllAppliedMasks(Renderer renderer)
+		{
+			if (renderer != null && _rendererAppliedMasks.TryGetValue(renderer, out var state)) {
+				state.WholeBlockMask = 0;
+				Array.Clear(state.SlotMasks, 0, state.SlotMasks.Length);
 			}
 		}
 
@@ -225,6 +252,7 @@ namespace VisualPinball.Unity
 		{
 			public Renderer Renderer;
 			public int SlotIndex;
+			public int CachedSlotCount;
 			public bool UseSlotBlock;
 			public Material CachedMaterial;
 #if UNITY_EDITOR
@@ -242,16 +270,103 @@ namespace VisualPinball.Unity
 			public bool HasColor;
 		}
 
+		// Lightweight runtime-only hook attached to standalone child emissive renderers
+		// and intermediate child transforms under a lamp so reparenting or adding meshes
+		// at any hierarchy depth immediately detaches from the old lamp and registers with the new one.
+		private sealed class HierarchyRelay : MonoBehaviour
+		{
+			private LightComponent _owner;
+			private Renderer _renderer;
+			private bool _bound;
+
+			public void Bind(LightComponent owner, Renderer renderer)
+			{
+				_owner = owner;
+				_renderer = renderer;
+				_bound = true;
+			}
+
+			private void OnEnable()
+			{
+				if (!_bound || !Application.IsPlaying(gameObject)) {
+					return;
+				}
+				var current = GetComponentInParent<LightComponent>(true);
+				if (_owner != null && _owner != current) {
+					if (_renderer != null) {
+						_owner.DetachRenderer(_renderer);
+					} else {
+						_owner.HandleHierarchyChanged();
+					}
+				}
+				_owner = current;
+				if (current != null) {
+					if (_renderer != null) {
+						current.ReapplyToRenderer(_renderer);
+					} else {
+						current.HandleHierarchyChanged();
+					}
+				}
+			}
+
+			private void OnTransformParentChanged()
+			{
+				if (!_bound || !Application.IsPlaying(gameObject)) {
+					return;
+				}
+				var current = GetComponentInParent<LightComponent>(true);
+				if (_owner != null && _owner != current) {
+					if (_renderer != null) {
+						_owner.DetachRenderer(_renderer);
+					} else {
+						_owner.HandleHierarchyChanged();
+					}
+				}
+				_owner = current;
+				if (isActiveAndEnabled && current != null) {
+					if (_renderer != null) {
+						current.ReapplyToRenderer(_renderer);
+					} else {
+						current.HandleHierarchyChanged();
+					}
+				}
+			}
+
+			private void OnTransformChildrenChanged()
+			{
+				if (!_bound || !Application.IsPlaying(gameObject)) {
+					return;
+				}
+				var current = GetComponentInParent<LightComponent>(true);
+				_owner = current;
+				current?.HandleHierarchyChanged();
+			}
+
+			private void OnDestroy()
+			{
+				if (_owner != null) {
+					if (_renderer != null) {
+						_owner.DetachRenderer(_renderer);
+					}
+					_owner = null;
+				}
+			}
+		}
+
 		private bool IsRuntimePlaying => Application.IsPlaying(gameObject);
 		private Color _color;
 		private bool _hasExplicitEmissiveColor;
 		private float _brightness = 1f;
 		private bool _hasLights;
 		private bool _awoken;
+		private bool _handlingHierarchyChange;
 		private readonly List<(Light, float)> _lights = new();
 		private readonly List<MaterialEntry> _materials = new();
 		private readonly List<Material> _slotMaterials = new();
+		private readonly List<Transform> _childTransforms = new();
+		private readonly List<MeshRenderer> _childRenderers = new();
 		private MaterialPropertyBlock _propBlock;
+		private MaterialPropertyBlock _slotCheckBlock;
 
 		private bool OwnsRenderer(Renderer renderer)
 			=> renderer != null && renderer.GetComponentInParent<LightComponent>(true) == this;
@@ -316,6 +431,7 @@ namespace VisualPinball.Unity
 					unityLight.color = value;
 				}
 				var runtimePlaying = IsRuntimePlaying;
+				ReconcileTrackedSlotLayouts();
 				for (var i = _materials.Count - 1; i >= 0; i--) {
 					var entry = _materials[i];
 					if (!OwnsRenderer(entry.Renderer)) {
@@ -341,10 +457,10 @@ namespace VisualPinball.Unity
 						// Keep RGB and level independent: colour events while off must
 						// stay dark, and subsequent fades must retain the latest colour.
 						_propBlock.SetVector(InsertLampColor, (Vector4)value.linear);
-						MarkSlotApplied(entry.Renderer, entry.SlotIndex, WroteInsertLamp);
+						MarkSlotApplied(entry.Renderer, entry.SlotIndex, entry.UseSlotBlock, WroteInsertLamp);
 					} else {
 						RenderPipeline.Current.MaterialConverter.SetEmissiveColor(_propBlock, value * (entry.Intensity * _brightness));
-						MarkSlotApplied(entry.Renderer, entry.SlotIndex, WroteEmission);
+						MarkSlotApplied(entry.Renderer, entry.SlotIndex, entry.UseSlotBlock, WroteEmission);
 					}
 					SetLampPropertyBlock(entry.Renderer, entry.UseSlotBlock, entry.SlotIndex, _propBlock);
 				}
@@ -402,81 +518,186 @@ namespace VisualPinball.Unity
 		private void CollectFauxBulbs()
 		{
 			_propBlock = new MaterialPropertyBlock(); // this is just something we can recycle
-			var runtimePlaying = IsRuntimePlaying;
 			foreach (var mr in GetComponentsInChildren<MeshRenderer>(true)) {
-				if (!OwnsRenderer(mr)) { continue; }
-				mr.TryGetComponent<InsertLightComponent>(out var insertLight);
-				if (insertLight != null && insertLight.IsControlledByApi) { continue; }
-				mr.TryGetComponent<InsertComponent>(out var insert);
-				mr.GetSharedMaterials(_slotMaterials);
-				var rawCount = _slotMaterials.Count;
-				var slotCount = insert != null ? math.min(1, rawCount) : rawCount;
-				if (slotCount == 0 && (insert != null || insertLight != null)) {
-					slotCount = 1;
+				TryRegisterRenderer(mr, initializeHybridColor: true);
+			}
+			if (IsRuntimePlaying) {
+				EnsureChildHierarchyRelays();
+			}
+		}
+
+		private bool TryRegisterRenderer(MeshRenderer mr, bool initializeHybridColor)
+		{
+			if (mr == null || !OwnsRenderer(mr)) {
+				return false;
+			}
+			mr.TryGetComponent<InsertLightComponent>(out var insertLight);
+			if (insertLight != null && insertLight.IsControlledByApi) {
+				return false;
+			}
+			mr.TryGetComponent<InsertComponent>(out var insert);
+			mr.GetSharedMaterials(_slotMaterials);
+			var rawCount = _slotMaterials.Count;
+			var slotCount = insert != null ? math.min(1, rawCount) : rawCount;
+			if (slotCount == 0 && (insert != null || insertLight != null)) {
+				slotCount = 1;
+			}
+			var useSlotBlock = insert != null || insertLight != null || rawCount > 1;
+			if (!useSlotBlock && rawCount == 1 && mr.HasPropertyBlock()) {
+				_slotCheckBlock ??= new MaterialPropertyBlock();
+				mr.GetPropertyBlock(_slotCheckBlock, 0);
+				if (!_slotCheckBlock.isEmpty) {
+					useSlotBlock = true;
 				}
-				var useSlotBlock = insert != null || rawCount > 1;
-				var initialEnabled = mr.enabled;
-				var anyQualifyingSlot = insert != null || insertLight != null;
-				if (!anyQualifyingSlot) {
-					for (var s = 0; s < slotCount; s++) {
-						var mat = s < rawCount ? _slotMaterials[s] : null;
-						if (mat != null && (mat.HasProperty(InsertLampLevel) || RenderPipeline.Current.MaterialConverter.GetEmissiveIntensity(mat) > 0f)) {
-							anyQualifyingSlot = true;
+			}
+			var initialEnabled = mr.enabled;
+			var anyQualifyingSlot = insert != null || insertLight != null;
+			if (!anyQualifyingSlot) {
+				for (var s = 0; s < slotCount; s++) {
+					var mat = s < rawCount ? _slotMaterials[s] : null;
+					if (mat != null && (mat.HasProperty(InsertLampLevel) || RenderPipeline.Current.MaterialConverter.GetEmissiveIntensity(mat) > 0f)) {
+						anyQualifyingSlot = true;
+						break;
+					}
+				}
+			}
+			if (!anyQualifyingSlot) {
+				_slotMaterials.Clear();
+				return false;
+			}
+			_propBlock ??= new MaterialPropertyBlock();
+			var runtimePlaying = IsRuntimePlaying;
+			var firstIndex = _materials.Count;
+			var hasAnyNonNull = false;
+			var allNonNullAreFaux = true;
+			for (var s = 0; s < slotCount; s++) {
+				var material = s < rawCount ? _slotMaterials[s] : null;
+				var emissiveIntensity = material != null
+					? RenderPipeline.Current.MaterialConverter.GetEmissiveIntensity(material)
+					: 0f;
+				var hasInsertLampLevel = material != null && material.HasProperty(InsertLampLevel);
+				var isFauxBulb = IsOpaqueFauxBulb(material, emissiveIntensity, hasInsertLampLevel);
+				if (material != null) {
+					hasAnyNonNull = true;
+					if (!isFauxBulb) {
+						allNonNullAreFaux = false;
+					}
+				}
+				var entry = new MaterialEntry {
+					Renderer = mr,
+					SlotIndex = s,
+					CachedSlotCount = rawCount,
+					UseSlotBlock = useSlotBlock,
+					Insert = s == 0 ? insert : null,
+					InsertLight = s == 0 ? insertLight : null,
+					InitialEnabled = initialEnabled,
+				};
+				ApplyMaterialMetadata(entry, material, emissiveIntensity, hasInsertLampLevel, isFauxBulb);
+				_materials.Add(entry);
+				if (s < rawCount) {
+					SeedSlotBlockFromWholeIfNeeded(mr, s, useSlotBlock, _propBlock);
+				}
+				ReconcileRetainedOverrides(mr, s, useSlotBlock, material, _propBlock);
+
+				if (initializeHybridColor && runtimePlaying && hasInsertLampLevel) {
+					if (s == 0 && insertLight != null && insertLight.IsControlledByApi) {
+						// API controls this insert's body lamp state; do not overwrite with parent color.
+					} else if (s == 0 && insertLight != null && insertLight.isActiveAndEnabled) {
+						insertLight.SetParentColor(_color);
+					} else {
+						if (s == 0 && insertLight != null) {
+							insertLight.RecordParentColor(_color);
+						}
+						GetLampPropertyBlock(mr, useSlotBlock, s, _propBlock);
+						_propBlock.SetVector(InsertLampColor, (Vector4)_color.linear);
+						SetLampPropertyBlock(mr, useSlotBlock, s, _propBlock);
+						MarkSlotApplied(mr, s, useSlotBlock, WroteInsertLamp);
+					}
+				}
+			}
+			_slotMaterials.Clear();
+			var canHideRenderer = hasAnyNonNull && allNonNullAreFaux;
+			for (var i = firstIndex; i < _materials.Count; i++) {
+				_materials[i].CanHideRenderer = canHideRenderer && _materials[i].IsFauxBulb;
+			}
+			if (runtimePlaying && insert == null && insertLight == null && mr.gameObject != gameObject) {
+				EnsureHierarchyRelay(mr.gameObject, mr);
+			}
+			_hasLights = true;
+			return true;
+		}
+
+		private void EnsureHierarchyRelay(GameObject target, Renderer renderer)
+		{
+			if (!Application.isPlaying || target == null || target == gameObject) {
+				return;
+			}
+			if (!target.TryGetComponent<HierarchyRelay>(out var relay)) {
+				relay = target.AddComponent<HierarchyRelay>();
+				relay.hideFlags = HideFlags.HideInInspector | HideFlags.DontSave;
+			}
+			relay.Bind(this, renderer);
+		}
+
+		private void EnsureChildHierarchyRelays()
+		{
+			if (!Application.isPlaying) {
+				return;
+			}
+			GetComponentsInChildren(true, _childTransforms);
+			for (var i = 0; i < _childTransforms.Count; i++) {
+				var child = _childTransforms[i];
+				if (child == transform || child.GetComponentInParent<LightComponent>(true) != this) {
+					continue;
+				}
+				// InsertComponent and InsertLightComponent forward OnTransformChildrenChanged directly,
+				// so they do not need an extra HierarchyRelay component.
+				if (child.TryGetComponent<InsertComponent>(out _) || child.TryGetComponent<InsertLightComponent>(out _)) {
+					continue;
+				}
+				child.TryGetComponent<MeshRenderer>(out var mr);
+				EnsureHierarchyRelay(child.gameObject, mr);
+			}
+			_childTransforms.Clear();
+		}
+
+		private void OnTransformChildrenChanged() => HandleHierarchyChanged();
+
+		internal void HandleHierarchyChanged()
+		{
+			if (!IsRuntimePlaying || !_awoken || _handlingHierarchyChange) {
+				return;
+			}
+			_handlingHierarchyChange = true;
+			try {
+				for (var i = _materials.Count - 1; i >= 0; i--) {
+					var entry = _materials[i];
+					if (!OwnsRenderer(entry.Renderer)) {
+						RestoreDetachedVisibilityIfUnowned(entry);
+						_materials.RemoveAt(i);
+					}
+				}
+				EnsureChildHierarchyRelays();
+				GetComponentsInChildren(true, _childRenderers);
+				for (var r = 0; r < _childRenderers.Count; r++) {
+					var mr = _childRenderers[r];
+					if (!OwnsRenderer(mr)) {
+						continue;
+					}
+					var tracked = false;
+					for (var i = 0; i < _materials.Count; i++) {
+						if (_materials[i].Renderer == mr) {
+							tracked = true;
 							break;
 						}
 					}
-				}
-				if (!anyQualifyingSlot) {
-					_slotMaterials.Clear();
-					continue;
-				}
-				var firstIndex = _materials.Count;
-				var hasAnyNonNull = false;
-				var allNonNullAreFaux = true;
-				for (var s = 0; s < slotCount; s++) {
-					var material = s < rawCount ? _slotMaterials[s] : null;
-					var emissiveIntensity = material != null
-						? RenderPipeline.Current.MaterialConverter.GetEmissiveIntensity(material)
-						: 0f;
-					var hasInsertLampLevel = material != null && material.HasProperty(InsertLampLevel);
-					var isFauxBulb = IsOpaqueFauxBulb(material, emissiveIntensity, hasInsertLampLevel);
-					if (material != null) {
-						hasAnyNonNull = true;
-						if (!isFauxBulb) {
-							allNonNullAreFaux = false;
-						}
-					}
-					var entry = new MaterialEntry {
-						Renderer = mr,
-						SlotIndex = s,
-						UseSlotBlock = useSlotBlock,
-						Insert = s == 0 ? insert : null,
-						InsertLight = s == 0 ? insertLight : null,
-						InitialEnabled = initialEnabled,
-					};
-					ApplyMaterialMetadata(entry, material, emissiveIntensity, hasInsertLampLevel, isFauxBulb);
-					_materials.Add(entry);
-					ReconcileRetainedOverrides(mr, s, useSlotBlock, material, _propBlock);
-
-					if (runtimePlaying && hasInsertLampLevel) {
-						if (s == 0 && insertLight != null && insertLight.isActiveAndEnabled) {
-							insertLight.SetParentColor(_color);
-						} else {
-							if (s == 0 && insertLight != null) {
-								insertLight.RecordParentColor(_color);
-							}
-							GetLampPropertyBlock(mr, useSlotBlock, s, _propBlock);
-							_propBlock.SetVector(InsertLampColor, (Vector4)_color.linear);
-							SetLampPropertyBlock(mr, useSlotBlock, s, _propBlock);
-							MarkSlotApplied(mr, s, WroteInsertLamp);
-						}
+					if (!tracked) {
+						ReapplyToRenderer(mr);
 					}
 				}
-				_slotMaterials.Clear();
-				var canHideRenderer = hasAnyNonNull && allNonNullAreFaux;
-				for (var i = firstIndex; i < _materials.Count; i++) {
-					_materials[i].CanHideRenderer = canHideRenderer && _materials[i].IsFauxBulb;
-				}
+				_childRenderers.Clear();
+			} finally {
+				_handlingHierarchyChange = false;
 			}
 		}
 
@@ -513,12 +734,12 @@ namespace VisualPinball.Unity
 			if (renderer == null || restoreFrom == null) {
 				return;
 			}
-			var mask = (byte)(GetSlotAppliedMask(renderer, slotIndex) & maskToRestore);
+			var mask = (byte)(GetAppliedMask(renderer, useSlotBlock, slotIndex) & maskToRestore);
 			if (mask == 0) {
 				return;
 			}
 			if (!renderer.HasPropertyBlock()) {
-				ClearSlotAppliedMask(renderer, slotIndex);
+				ClearAllAppliedMasks(renderer);
 				return;
 			}
 			propBlock ??= new MaterialPropertyBlock();
@@ -563,9 +784,30 @@ namespace VisualPinball.Unity
 			}
 		}
 
+		private static void SeedSlotBlockFromWholeIfNeeded(Renderer renderer, int slotIndex, bool useSlotBlock, MaterialPropertyBlock propBlock)
+		{
+			if (!useSlotBlock || renderer == null || slotIndex < 0 || !renderer.HasPropertyBlock()) {
+				return;
+			}
+			var wholeMask = GetWholeBlockAppliedMask(renderer);
+			if (wholeMask == 0) {
+				return;
+			}
+			renderer.GetPropertyBlock(propBlock, slotIndex);
+			if (!propBlock.isEmpty) {
+				return;
+			}
+			renderer.GetPropertyBlock(propBlock);
+			if (propBlock.isEmpty) {
+				return;
+			}
+			renderer.SetPropertyBlock(propBlock, slotIndex);
+			MarkSlotApplied(renderer, slotIndex, true, wholeMask);
+		}
+
 		internal static void ReconcileRetainedOverrides(Renderer renderer, int slotIndex, bool useSlotBlock, Material current, MaterialPropertyBlock propBlock = null, bool restoreAll = false)
 		{
-			if (renderer == null || current == null || GetSlotAppliedMask(renderer, slotIndex) == 0) {
+			if (renderer == null || current == null || GetAppliedMask(renderer, useSlotBlock, slotIndex) == 0) {
 				return;
 			}
 			if (restoreAll) {
@@ -597,7 +839,152 @@ namespace VisualPinball.Unity
 					entry.Renderer.enabled = entry.InitialEnabled;
 				}
 				if (!entry.HasInsertLampLevel || entry.InsertLight == null || !entry.InsertLight.isActiveAndEnabled) {
-					RestoreLampProperties(entry, entry.CachedMaterial);
+					RestoreLampProperties(entry, GetSlotMaterial(entry.Renderer, entry.SlotIndex));
+				}
+			}
+		}
+
+		private void ReconcileTrackedSlotLayouts(Renderer onlyRenderer = null)
+		{
+			for (var i = _materials.Count - 1; i >= 0; i--) {
+				var entry = _materials[i];
+				if (entry.Renderer == null || entry.Insert != null || entry.SlotIndex != 0) {
+					continue;
+				}
+				if (onlyRenderer != null && entry.Renderer != onlyRenderer) {
+					continue;
+				}
+				if (!OwnsRenderer(entry.Renderer)) {
+					continue;
+				}
+				entry.Renderer.GetSharedMaterials(_slotMaterials);
+				var rawCount = _slotMaterials.Count;
+				if (rawCount == entry.CachedSlotCount) {
+					_slotMaterials.Clear();
+					continue;
+				}
+				var renderer = entry.Renderer;
+				var oldUseSlotBlock = entry.UseSlotBlock;
+				var newUseSlotBlock = entry.InsertLight != null || rawCount > 1;
+				var initialEnabled = entry.InitialEnabled;
+				if (!renderer.HasPropertyBlock()) {
+					ClearAllAppliedMasks(renderer);
+				}
+				if (rawCount == 0) {
+					// Preserve slot-block mode while temporarily empty so a 2->0->1 sequence still detects any retained slot-0 block.
+					newUseSlotBlock = oldUseSlotBlock;
+				} else if (oldUseSlotBlock && rawCount == 1) {
+					if (entry.InsertLight == null) {
+						// Keep targeting slot 0 whenever either the renderer-wide block or slot 0 already holds overrides:
+						// this leaves unrelated renderer-wide properties intact and prevents slot-0 precedence from freezing updates.
+						_slotCheckBlock ??= new MaterialPropertyBlock();
+						renderer.GetPropertyBlock(_slotCheckBlock);
+						var wholeNonEmpty = !_slotCheckBlock.isEmpty;
+						renderer.GetPropertyBlock(_slotCheckBlock, 0);
+						var slot0NonEmpty = !_slotCheckBlock.isEmpty;
+						newUseSlotBlock = wholeNonEmpty || slot0NonEmpty;
+					} else {
+						newUseSlotBlock = true;
+					}
+				}
+				// Never wipe the renderer-wide block when growing to multi-slot: instead, seed any empty per-slot
+				// block from the renderer-wide block (so unrelated renderer-wide overrides keep rendering under Unity's
+				// exclusive per-slot block rule) and restore only our written lamp properties on newly added slots.
+				// Slots that already have their own per-slot block are already isolated from the renderer-wide block.
+				var hasWholeBlock = false;
+				if (newUseSlotBlock && renderer.HasPropertyBlock()) {
+					_slotCheckBlock ??= new MaterialPropertyBlock();
+					renderer.GetPropertyBlock(_slotCheckBlock);
+					hasWholeBlock = !_slotCheckBlock.isEmpty;
+				}
+				var wholeMask = hasWholeBlock ? GetWholeBlockAppliedMask(renderer) : (byte)0;
+				if (newUseSlotBlock && hasWholeBlock && rawCount > 0) {
+					_propBlock ??= new MaterialPropertyBlock();
+					renderer.GetPropertyBlock(_propBlock, 0);
+					if (_propBlock.isEmpty) {
+						renderer.SetPropertyBlock(_slotCheckBlock, 0);
+						if (wholeMask != 0) {
+							MarkSlotApplied(renderer, 0, true, wholeMask);
+							ReconcileRetainedOverrides(renderer, 0, true, _slotMaterials[0], _propBlock);
+						}
+					}
+				}
+				var maxTrackedSlot = -1;
+				var hadCanHide = false;
+				for (var j = _materials.Count - 1; j >= 0; j--) {
+					var item = _materials[j];
+					if (item.Renderer != renderer) {
+						continue;
+					}
+					if (item.CanHideRenderer) {
+						hadCanHide = true;
+					}
+					if (item.SlotIndex >= rawCount) {
+						// Keep slot 0 alive even when sharedMaterials is temporarily emptied (rawCount == 0)
+						// so re-assigning a material later continues to be tracked without a hierarchy change.
+						if (item.SlotIndex == 0) {
+							if (!renderer.HasPropertyBlock()) {
+								ClearAllAppliedMasks(renderer);
+							}
+							item.CachedSlotCount = 0;
+							item.UseSlotBlock = newUseSlotBlock;
+							ApplyMaterialMetadata(item, null, 0f, false, false);
+							maxTrackedSlot = 0;
+							continue;
+						}
+						ClearSlotAppliedMask(renderer, item.SlotIndex);
+						_materials.RemoveAt(j);
+						if (j < i) {
+							i--;
+						}
+						continue;
+					}
+					item.CachedSlotCount = rawCount;
+					item.UseSlotBlock = newUseSlotBlock;
+					if (item.SlotIndex > maxTrackedSlot) {
+						maxTrackedSlot = item.SlotIndex;
+					}
+				}
+				for (var s = maxTrackedSlot + 1; s < rawCount; s++) {
+					var mat = _slotMaterials[s];
+					var intensity = mat != null ? RenderPipeline.Current.MaterialConverter.GetEmissiveIntensity(mat) : 0f;
+					var hasLampLevel = mat != null && mat.HasProperty(InsertLampLevel);
+					var isFaux = IsOpaqueFauxBulb(mat, intensity, hasLampLevel);
+					var added = new MaterialEntry {
+						Renderer = renderer,
+						SlotIndex = s,
+						CachedSlotCount = rawCount,
+						UseSlotBlock = newUseSlotBlock,
+						InitialEnabled = initialEnabled,
+					};
+					ApplyMaterialMetadata(added, mat, intensity, hasLampLevel, isFaux);
+					_materials.Add(added);
+					_propBlock ??= new MaterialPropertyBlock();
+					renderer.GetPropertyBlock(_propBlock, s);
+					var slotBlockEmpty = _propBlock.isEmpty;
+					if (slotBlockEmpty && hasWholeBlock && wholeMask != 0) {
+						// Seed from the renderer-wide block so unrelated overrides keep affecting this slot,
+						// then overwrite only the lamp properties we wrote to the renderer-wide block with mat's authored values.
+						renderer.SetPropertyBlock(_slotCheckBlock, s);
+						MarkSlotApplied(renderer, s, newUseSlotBlock, wholeMask);
+						RestoreLampProperties(renderer, s, newUseSlotBlock, mat, wholeMask, _propBlock);
+					} else {
+						ReconcileRetainedOverrides(renderer, s, newUseSlotBlock, mat, _propBlock);
+					}
+					if (hasLampLevel) {
+						// Initialize both level and color so a newly added hybrid slot never receives only half the lamp state.
+						GetLampPropertyBlock(renderer, newUseSlotBlock, s, _propBlock);
+						_propBlock.SetVector(InsertLampColor, (Vector4)_color.linear);
+						_propBlock.SetFloat(InsertLampLevel, _materialLevel);
+						SetLampPropertyBlock(renderer, newUseSlotBlock, s, _propBlock);
+						MarkSlotApplied(renderer, s, newUseSlotBlock, WroteInsertLamp);
+					}
+				}
+				_slotMaterials.Clear();
+				RecomputeCanHideForRenderer(renderer, previouslyCouldHide: hadCanHide);
+				// Clamp loop index if shrinking removed entries beyond current i.
+				if (i > _materials.Count) {
+					i = _materials.Count;
 				}
 			}
 		}
@@ -618,17 +1005,31 @@ namespace VisualPinball.Unity
 				return false;
 			}
 #endif
+			var wasHasInsertLampLevel = entry.HasInsertLampLevel;
 			var emissiveIntensity = current != null
 				? RenderPipeline.Current.MaterialConverter.GetEmissiveIntensity(current)
 				: 0f;
 			var hasInsertLampLevel = current != null && current.HasProperty(InsertLampLevel);
 			var isFauxBulb = IsOpaqueFauxBulb(current, emissiveIntensity, hasInsertLampLevel);
 			ApplyMaterialMetadata(entry, current, emissiveIntensity, hasInsertLampLevel, isFauxBulb);
+			if (current != null) {
+				_propBlock ??= new MaterialPropertyBlock();
+				SeedSlotBlockFromWholeIfNeeded(entry.Renderer, entry.SlotIndex, entry.UseSlotBlock, _propBlock);
+			}
 			if (!hasInsertLampLevel && emissiveIntensity <= 0f) {
 				RestoreLampProperties(entry, current, AllWroteMask);
 			} else if (hasInsertLampLevel) {
 				// Restore any prior non-hybrid emission or faux-bulb base-color overrides so they do not darken/tint a hybrid shader.
 				RestoreLampProperties(entry, current, WroteEmission | WroteBaseColor | WroteColor);
+				var controlledByApi = entry.SlotIndex == 0 && entry.InsertLight != null && entry.InsertLight.IsControlledByApi;
+				if (!wasHasInsertLampLevel && !controlledByApi && (entry.SlotIndex > 0 || entry.InsertLight == null || !entry.InsertLight.isActiveAndEnabled)) {
+					_propBlock ??= new MaterialPropertyBlock();
+					GetLampPropertyBlock(entry.Renderer, entry.UseSlotBlock, entry.SlotIndex, _propBlock);
+					_propBlock.SetVector(InsertLampColor, (Vector4)_color.linear);
+					_propBlock.SetFloat(InsertLampLevel, _materialLevel);
+					SetLampPropertyBlock(entry.Renderer, entry.UseSlotBlock, entry.SlotIndex, _propBlock);
+					MarkSlotApplied(entry.Renderer, entry.SlotIndex, entry.UseSlotBlock, WroteInsertLamp);
+				}
 			} else if (!isFauxBulb) {
 				RestoreLampProperties(entry, current, WroteBaseColor | WroteColor);
 			}
@@ -654,7 +1055,7 @@ namespace VisualPinball.Unity
 		}
 #endif
 
-		private void RecomputeCanHideForRenderer(Renderer renderer)
+		private void RecomputeCanHideForRenderer(Renderer renderer, bool previouslyCouldHide = false)
 		{
 			if (renderer == null) {
 				return;
@@ -681,12 +1082,17 @@ namespace VisualPinball.Unity
 			_slotMaterials.Clear();
 
 			var canHide = hasAnyNonNull && allNonNullAreFaux;
-			var wasCanHide = false;
+			var wasCanHide = previouslyCouldHide;
 			var initialEnabled = renderer.enabled;
+			var hasInitialEnabled = false;
 			for (var i = 0; i < _materials.Count; i++) {
 				var item = _materials[i];
 				if (item.Renderer != renderer) {
 					continue;
+				}
+				if (!hasInitialEnabled) {
+					initialEnabled = item.InitialEnabled;
+					hasInitialEnabled = true;
 				}
 				if (item.CanHideRenderer) {
 					wasCanHide = true;
@@ -717,7 +1123,7 @@ namespace VisualPinball.Unity
 							entry.Renderer.enabled = entry.InitialEnabled;
 						}
 						if (!entry.HasInsertLampLevel || entry.InsertLight == null || !entry.InsertLight.isActiveAndEnabled) {
-							RestoreLampProperties(entry, entry.CachedMaterial);
+							RestoreLampProperties(entry, GetSlotMaterial(entry.Renderer, entry.SlotIndex));
 						}
 					}
 					_materials.RemoveAt(i);
@@ -738,36 +1144,12 @@ namespace VisualPinball.Unity
 				}
 			}
 			if (!found && renderer is MeshRenderer mr) {
-				mr.TryGetComponent<InsertLightComponent>(out var insertLight);
-				if (insertLight != null && insertLight.IsControlledByApi) {
-					return;
-				}
-				mr.TryGetComponent<InsertComponent>(out var insert);
-				var material = mr.sharedMaterial;
-				var emissiveIntensity = material != null ? RenderPipeline.Current.MaterialConverter.GetEmissiveIntensity(material) : 0f;
-				var hasInsertLampLevel = material != null && material.HasProperty(InsertLampLevel);
-				if (emissiveIntensity > 0f || hasInsertLampLevel || insert != null || insertLight != null) {
-					var isFauxBulb = IsOpaqueFauxBulb(material, emissiveIntensity, hasInsertLampLevel);
-					var entry = new MaterialEntry {
-						Renderer = mr,
-						SlotIndex = 0,
-						UseSlotBlock = insert != null,
-						Insert = insert,
-						InsertLight = insertLight,
-						InitialEnabled = mr.enabled,
-						CanHideRenderer = isFauxBulb,
-					};
-					ApplyMaterialMetadata(entry, material, emissiveIntensity, hasInsertLampLevel, isFauxBulb);
-					_materials.Add(entry);
-					_propBlock ??= new MaterialPropertyBlock();
-					ReconcileRetainedOverrides(mr, 0, insert != null, material, _propBlock);
-					_hasLights = true;
-					found = true;
-				}
+				found = TryRegisterRenderer(mr, initializeHybridColor: false);
 			}
 			if (!found) {
 				return;
 			}
+			ReconcileTrackedSlotLayouts(renderer);
 			_propBlock ??= new MaterialPropertyBlock();
 			var clampedValue = Mathf.Clamp01(_materialLevel);
 			for (var i = 0; i < _materials.Count; i++) {
@@ -791,13 +1173,13 @@ namespace VisualPinball.Unity
 				if (entry.HasInsertLampLevel) {
 					_propBlock.SetVector(InsertLampColor, (Vector4)_color.linear);
 					_propBlock.SetFloat(InsertLampLevel, _materialLevel);
-					MarkSlotApplied(entry.Renderer, entry.SlotIndex, WroteInsertLamp);
+					MarkSlotApplied(entry.Renderer, entry.SlotIndex, entry.UseSlotBlock, WroteInsertLamp);
 				} else if (_hasExplicitEmissiveColor) {
 					RenderPipeline.Current.MaterialConverter.SetEmissiveColor(_propBlock, _color * (entry.Intensity * _brightness));
-					MarkSlotApplied(entry.Renderer, entry.SlotIndex, WroteEmission);
+					MarkSlotApplied(entry.Renderer, entry.SlotIndex, entry.UseSlotBlock, WroteEmission);
 				} else {
 					RenderPipeline.Current.MaterialConverter.SetEmissiveIntensity(entry.CachedMaterial, _propBlock, _materialLevel * entry.Intensity * _brightness);
-					MarkSlotApplied(entry.Renderer, entry.SlotIndex, WroteEmission);
+					MarkSlotApplied(entry.Renderer, entry.SlotIndex, entry.UseSlotBlock, WroteEmission);
 				}
 				if (entry.IsFauxBulb) {
 					if (entry.CanHideRenderer) {
@@ -811,11 +1193,11 @@ namespace VisualPinball.Unity
 					);
 					if (entry.HasBaseColor) {
 						_propBlock.SetColor(BaseColor, faded);
-						MarkSlotApplied(entry.Renderer, entry.SlotIndex, WroteBaseColor);
+						MarkSlotApplied(entry.Renderer, entry.SlotIndex, entry.UseSlotBlock, WroteBaseColor);
 					}
 					if (entry.HasColor) {
 						_propBlock.SetColor(ColorProperty, faded);
-						MarkSlotApplied(entry.Renderer, entry.SlotIndex, WroteColor);
+						MarkSlotApplied(entry.Renderer, entry.SlotIndex, entry.UseSlotBlock, WroteColor);
 					}
 				}
 				SetLampPropertyBlock(entry.Renderer, entry.UseSlotBlock, entry.SlotIndex, _propBlock);
@@ -843,7 +1225,8 @@ namespace VisualPinball.Unity
 				entry = new MaterialEntry {
 					Renderer = renderer,
 					SlotIndex = 0,
-					UseSlotBlock = insert != null,
+					CachedSlotCount = 1,
+					UseSlotBlock = true,
 					Insert = insert,
 					InsertLight = light,
 					InitialEnabled = renderer.enabled,
@@ -852,7 +1235,13 @@ namespace VisualPinball.Unity
 				ApplyMaterialMetadata(entry, material, emissiveIntensity, hasInsertLampLevel, isFauxBulb);
 				_materials.Add(entry);
 				_propBlock ??= new MaterialPropertyBlock();
-				ReconcileRetainedOverrides(renderer, 0, insert != null, material, _propBlock);
+				renderer.GetSharedMaterials(_slotMaterials);
+				var rawCount = _slotMaterials.Count;
+				_slotMaterials.Clear();
+				if (rawCount > 0) {
+					SeedSlotBlockFromWholeIfNeeded(renderer, 0, entry.UseSlotBlock, _propBlock);
+				}
+				ReconcileRetainedOverrides(renderer, 0, entry.UseSlotBlock, material, _propBlock);
 				_hasLights = true;
 			} else {
 				entry.InsertLight = light;
@@ -1007,6 +1396,7 @@ namespace VisualPinball.Unity
 			}
 			var runtimePlaying = IsRuntimePlaying;
 			var clampedValue = Mathf.Clamp01(value);
+			ReconcileTrackedSlotLayouts();
 			for (var i = _materials.Count - 1; i >= 0; i--) {
 				var entry = _materials[i];
 				if (!OwnsRenderer(entry.Renderer)) {
@@ -1032,10 +1422,10 @@ namespace VisualPinball.Unity
 						entry.InsertLight.Intensity = math.saturate(value);
 					}
 					_propBlock.SetFloat(InsertLampLevel, value);
-					MarkSlotApplied(entry.Renderer, entry.SlotIndex, WroteInsertLamp);
+					MarkSlotApplied(entry.Renderer, entry.SlotIndex, entry.UseSlotBlock, WroteInsertLamp);
 				} else {
 					RenderPipeline.Current.MaterialConverter.SetEmissiveIntensity(entry.CachedMaterial, _propBlock, value * entry.Intensity * _brightness);
-					MarkSlotApplied(entry.Renderer, entry.SlotIndex, WroteEmission);
+					MarkSlotApplied(entry.Renderer, entry.SlotIndex, entry.UseSlotBlock, WroteEmission);
 				}
 				if (entry.IsFauxBulb) {
 					if (!runtimePlaying) {
@@ -1054,11 +1444,11 @@ namespace VisualPinball.Unity
 						);
 						if (entry.HasBaseColor) {
 							_propBlock.SetColor(BaseColor, faded);
-							MarkSlotApplied(entry.Renderer, entry.SlotIndex, WroteBaseColor);
+							MarkSlotApplied(entry.Renderer, entry.SlotIndex, entry.UseSlotBlock, WroteBaseColor);
 						}
 						if (entry.HasColor) {
 							_propBlock.SetColor(ColorProperty, faded);
-							MarkSlotApplied(entry.Renderer, entry.SlotIndex, WroteColor);
+							MarkSlotApplied(entry.Renderer, entry.SlotIndex, entry.UseSlotBlock, WroteColor);
 						}
 					}
 				}
@@ -1073,8 +1463,20 @@ namespace VisualPinball.Unity
 		// and multi-material standalone renderers use per-slot blocks so slots don't overwrite each other.
 		private static void GetLampPropertyBlock(Renderer renderer, bool useSlotBlock, int slotIndex, MaterialPropertyBlock block)
 		{
-			if (useSlotBlock) { renderer.GetPropertyBlock(block, slotIndex); }
-			else { renderer.GetPropertyBlock(block); }
+			if (useSlotBlock) {
+				renderer.GetPropertyBlock(block, slotIndex);
+				if (block.isEmpty && renderer.HasPropertyBlock()) {
+					renderer.GetPropertyBlock(block);
+					if (!block.isEmpty) {
+						var wholeMask = GetWholeBlockAppliedMask(renderer);
+						if (wholeMask != 0) {
+							MarkSlotApplied(renderer, slotIndex, true, wholeMask);
+						}
+					}
+				}
+			} else {
+				renderer.GetPropertyBlock(block);
+			}
 		}
 
 		private static void SetLampPropertyBlock(Renderer renderer, bool useSlotBlock, int slotIndex, MaterialPropertyBlock block)
