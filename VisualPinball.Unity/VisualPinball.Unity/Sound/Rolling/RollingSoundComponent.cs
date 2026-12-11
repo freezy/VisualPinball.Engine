@@ -36,30 +36,70 @@ namespace VisualPinball.Unity
 		[Min(0)] public float RampVolume = 0.5f;
 		public bool MaterialTransitionSounds = true;
 		[Min(1024)] public int TransitionCapacity = 4096;
+		private const int DefaultRollingPoolSize = 8;
 		private readonly List<RollingSoundMaterialAsset> _materials = new() { null };
+		private readonly List<string> _materialNames = new() { null };
 		private readonly Dictionary<int, Session> _sessions = new();
 		private readonly Dictionary<string, Dictionary<int, int>> _slots = new();
 		private readonly List<Control> _staged = new(128);
 		private readonly List<RollingTransition> _transitions = new(4096);
 		private readonly List<int> _removed = new();
-		private readonly List<OneShot> _oneShots = new();
+		private readonly List<OneShot> _oneShots = new(32);
+		private readonly Queue<AudioSource> _sourcePool = new(DefaultRollingPoolSize);
+		private readonly Stack<Voice> _voicePool = new(DefaultRollingPoolSize);
+		private readonly Stack<Session> _sessionPool = new(8);
 		private readonly HashSet<(RollingSoundMaterialAsset, BallSoundMaterialAsset)> _missingResponses = new();
 		private PhysicsEngineContext _context;
 		private Player _player;
+		private PcmAudioRenderer _pcmRenderer;
+		private Transform _cachedParent;
+		private int _pcmRendererVersion = -1;
 		private long _overflow;
 		private bool _lostTransitions;
 		private bool _resuming = true;
 		private bool _paused;
+		private bool _destroying;
 		public long TransitionOverflows { get; private set; }
 		public long LoopStarts { get; private set; }
 		public long PitchClamps { get; private set; }
+		internal int TotalCreatedAudioSources { get; private set; }
+		internal int TotalDestroyedAudioSources { get; private set; }
+		internal int PooledAudioSourceCount => _sourcePool.Count;
 
 		internal void Prepare(PhysicsEngineContext context)
 		{
 			_context = context; _player = GetComponent<Player>();
 			_materials.Clear(); _materials.Add(null);
+			_materialNames.Clear(); _materialNames.Add(null);
+			_pcmRendererVersion = -1;
+			GetPcmRenderer();
+			WarmUpPool(DefaultRollingPoolSize);
 			context.Rolling = new RollingPhysicsState(128, System.Math.Max(TransitionCapacity, 1024), Allocator.Persistent);
 			context.RollingRenderer = this;
+		}
+
+		internal void WarmUpPool(int count)
+		{
+			while (_sourcePool.Count < count) {
+				var source = CreatePooledSource();
+				source.gameObject.SetActive(false);
+				_sourcePool.Enqueue(source);
+			}
+			while (_voicePool.Count < count) {
+				_voicePool.Push(new Voice());
+			}
+		}
+
+		private PcmAudioRenderer GetPcmRenderer()
+		{
+			var version = PcmAudioRenderer.TopologyVersion;
+			var parent = transform.parent;
+			if (_pcmRendererVersion != version || !ReferenceEquals(_cachedParent, parent) || (!ReferenceEquals(_pcmRenderer, null) && _pcmRenderer == null)) {
+				_pcmRenderer = GetComponentInParent<PcmAudioRenderer>();
+				_pcmRendererVersion = version;
+				_cachedParent = parent;
+			}
+			return _pcmRenderer;
 		}
 
 		/// <summary>Called while colliders are generated, before the producer starts. Material inheritance ignores PhysicsOverwrite.</summary>
@@ -83,7 +123,9 @@ namespace VisualPinball.Unity
 			if (!surface) return 0;
 			var index = controller._materials.IndexOf(surface);
 			if (index >= 0) return index;
-			controller._materials.Add(surface); return controller._materials.Count - 1;
+			controller._materials.Add(surface);
+			controller._materialNames.Add(surface.name);
+			return controller._materials.Count - 1;
 		}
 
 		// Both methods run on the main thread. Capture is inside PhysicsLock; Apply runs after gameplay callbacks.
@@ -115,8 +157,8 @@ namespace VisualPinball.Unity
 				if (!IsCurrent(control.Ball, control.Generation, out _)) continue;
 				if (control.Frozen) { ForgetBall(control.Ball); continue; }
 				if (!_sessions.TryGetValue(control.Ball, out var session) || session.Generation != control.Generation) {
-					if (session != null) DisposeSession(control.Ball, session);
-					_sessions[control.Ball] = new Session { Generation = control.Generation };
+					if (session != null) { DisposeSession(control.Ball, session); ReturnSession(session); }
+					_sessions[control.Ball] = RentSession(control.Generation);
 				}
 			}
 			// Cross-ball slot ownership must follow the producer's sequence, not native-map enumeration order.
@@ -183,7 +225,13 @@ namespace VisualPinball.Unity
 					session.PendingBank = null; Retarget(session, bank, response, material);
 				}
 			}
-			for (var i = _oneShots.Count - 1; i >= 0; i--) if (!_oneShots[i].Source || !SoundPlayback.IsPlaying(_oneShots[i].Source)) { DisposeVoice(_oneShots[i].Source); _oneShots.RemoveAt(i); }
+			for (var i = _oneShots.Count - 1; i >= 0; i--) {
+				var source = _oneShots[i].Source;
+				if (!source || (!SoundPlayback.IsPlaying(source) && !SoundPlayback.IsPaused(source))) {
+					ReturnSource(source);
+					_oneShots.RemoveAt(i);
+				}
+			}
 		}
 
 		private void Retarget(Session session, SoundEffectAsset bank, RollingSoundResponse response, RollingSoundMaterialAsset material)
@@ -209,30 +257,117 @@ namespace VisualPinball.Unity
 			}
 			session.Outgoing = session.Active;
 			if (session.Outgoing != null) { session.Outgoing.FadeTo(0, response.CrossfadeSeconds); session.Outgoing.ReleaseWhenSilent = true; }
-			var source = CreateSource(bank);
+			var source = RentSource(bank);
 			if (!source) { session.Active = null; return; }
 			if (slot >= 0) source.clip = bank.Clips[slot];
-			session.Active = new Voice { Source = source, Bank = bank, Slot = slot, BaseGain = MechanicalSoundGain.AuthoredLevel(source), BasePitch = source.pitch, Response = response };
-			MechanicalSoundGain.SetAuthoredLevel(source, 0); SoundPlayback.Play(source, bank, null, SoundBuses.Rolling); LoopStarts++;
+			session.Active = RentVoice(source, bank, slot, MechanicalSoundGain.AuthoredLevel(source), source.pitch, response);
+			MechanicalSoundGain.SetAuthoredLevel(source, 0); SoundPlayback.Play(source, bank, GetPcmRenderer(), SoundBuses.Rolling); LoopStarts++;
 		}
 		private static bool Matches(Voice voice, SoundEffectAsset bank, int slot) => voice != null && voice.Bank == bank && voice.Slot == slot;
 		private static int SelectedSlot(SoundEffectAsset bank, RollingSoundMaterialAsset material, int slot)
 			=> material.VariantMode == RollingVariantMode.FirstFreeSlot && bank.Clips != null && slot >= 0 && slot < bank.Clips.Length ? slot : -1;
 
-		private AudioSource CreateSource(SoundEffectAsset bank)
+		private AudioSource CreatePooledSource()
+		{
+			var go = new GameObject("Rolling Voice");
+			go.transform.SetParent(transform, false);
+			var source = go.AddComponent<AudioSource>();
+			source.playOnAwake = false;
+			TotalCreatedAudioSources++;
+			return source;
+		}
+
+		private AudioSource RentSource(SoundEffectAsset bank)
 		{
 			if (!bank || bank.Clips == null || bank.Clips.Length == 0) return null;
-			var go = new GameObject("Rolling: " + bank.name); go.transform.SetParent(transform, false);
-			var source = go.AddComponent<AudioSource>(); bank.ConfigureAudioSource(source); source.dopplerLevel = 0;
-			MechanicalSoundGain.Register(source); return source;
+			AudioSource source = null;
+			while (_sourcePool.Count > 0) {
+				var candidate = _sourcePool.Dequeue();
+				if (candidate != null) {
+					source = candidate;
+					break;
+				}
+			}
+			if (source == null) {
+				source = CreatePooledSource();
+			} else {
+				source.transform.SetAsLastSibling();
+				source.gameObject.SetActive(true);
+				source.transform.localPosition = Vector3.zero;
+				SoundVoiceManager.ResetAudioSource(source);
+				source.enabled = true;
+			}
+			bank.ConfigureAudioSource(source);
+			source.dopplerLevel = 0;
+			MechanicalSoundGain.Register(source);
+			return source;
+		}
+
+		private Voice RentVoice(AudioSource source, SoundEffectAsset bank, int slot, float baseGain, float basePitch, RollingSoundResponse response)
+		{
+			var voice = _voicePool.Count > 0 ? _voicePool.Pop() : new Voice();
+			voice.Source = source;
+			voice.Bank = bank;
+			voice.Response = response;
+			voice.Slot = slot;
+			voice.BaseGain = baseGain;
+			voice.BasePitch = basePitch;
+			voice.Level = 0;
+			voice.Target = 0;
+			voice.FadeSeconds = 0;
+			voice.FadeStart = 0;
+			voice.FadeElapsed = 0;
+			voice.ReleaseWhenSilent = false;
+			return voice;
+		}
+
+		private void ReturnVoice(Voice voice)
+		{
+			if (voice == null) return;
+			voice.Source = null;
+			voice.Bank = null;
+			voice.Response = null;
+			_voicePool.Push(voice);
+		}
+
+		private Session RentSession(uint generation)
+		{
+			var session = _sessionPool.Count > 0 ? _sessionPool.Pop() : new Session();
+			session.Generation = generation;
+			session.Surface = 0;
+			session.Pool = null;
+			session.SlotChanged = false;
+			session.Slot = -1;
+			session.PendingBank = null;
+			session.PendingResponse = null;
+			session.PendingMaterial = null;
+			session.Active = null;
+			session.Outgoing = null;
+			session.BoundaryTimes.Clear();
+			return session;
+		}
+
+		private void ReturnSession(Session session)
+		{
+			if (session == null) return;
+			session.Pool = null;
+			session.PendingBank = null;
+			session.PendingResponse = null;
+			session.PendingMaterial = null;
+			session.Active = null;
+			session.Outgoing = null;
+			session.BoundaryTimes.Clear();
+			_sessionPool.Push(session);
 		}
 
 		private void ChangeSlot(int ball, Session session, int surface)
 		{
-			var material = Material(surface);
-			var pool = material && material.VariantMode == RollingVariantMode.FirstFreeSlot ? material.SlotPool ?? material.name : null;
 			if (session.Surface == surface) return;
 			session.Surface = surface;
+			var material = Material(surface);
+			var pool = material && material.VariantMode == RollingVariantMode.FirstFreeSlot
+				? material.SlotPool ?? (surface > 0 && surface < _materialNames.Count ? _materialNames[surface] : null)
+				: null;
 			if (session.Pool != null && _slots.TryGetValue(session.Pool, out var previous)) previous.Remove(ball);
 			session.Pool = pool; session.Slot = -1; session.SlotChanged = true;
 			if (pool == null) return;
@@ -260,11 +395,11 @@ namespace VisualPinball.Unity
 			var bank = enter ? response.Enter : response.Exit;
 			if (!bank || bank.Loop) return;
 			session.BoundaryTimes[key] = transition.Time;
-			if (_oneShots.Count >= 32) { DisposeVoice(_oneShots[0].Source); _oneShots.RemoveAt(0); }
-			var source = CreateSource(bank); if (!source) return;
+			if (_oneShots.Count >= 32) { ReturnSource(_oneShots[0].Source); _oneShots.RemoveAt(0); }
+			var source = RentSource(bank); if (!source) return;
 			SetPosition(source.transform, transition.Position);
 			MechanicalSoundGain.SetAuthoredLevel(source, MechanicalSoundGain.AuthoredLevel(source) * Volume * (material.Group == RollingSoundGroup.Playfield ? PlayfieldVolume : RampVolume));
-			SoundPlayback.Play(source, bank, null, SoundBuses.Transients); _oneShots.Add(new OneShot { Source = source });
+			SoundPlayback.Play(source, bank, GetPcmRenderer(), SoundBuses.Transients); _oneShots.Add(new OneShot { Source = source });
 		}
 
 		private void Advance(ref Voice voice, float deltaTime)
@@ -273,15 +408,57 @@ namespace VisualPinball.Unity
 			voice.FadeElapsed += deltaTime;
 			voice.Level = math.lerp(voice.FadeStart, voice.Target, math.saturate(voice.FadeElapsed / math.max(0.001f, voice.FadeSeconds)));
 			MechanicalSoundGain.SetAuthoredLevel(voice.Source, voice.Level);
-			if (voice.ReleaseWhenSilent && voice.Level <= 0) { DisposeVoice(voice.Source); voice = null; }
+			if (voice.ReleaseWhenSilent && voice.Level <= 0) { ReturnSource(voice.Source); ReturnVoice(voice); voice = null; }
 		}
 
 		private RollingSoundMaterialAsset Material(int id) => id > 0 && id < _materials.Count ? _materials[id] : null;
 		private void SetPosition(Transform target, float3 position) => target.position = _player ? (Vector3)math.transform(_player.PlayfieldToWorldMatrix, Physics.TranslateToWorld(position.x, position.y, position.z)) : transform.position;
-		private static void DisposeVoice(AudioSource source) { if (!source) return; MechanicalSoundGain.Unregister(source); SoundPlayback.Stop(source); if (Application.isPlaying) Destroy(source.gameObject); else DestroyImmediate(source.gameObject); }
-		private void DisposeSession(int ball, Session session) { if (session.Active != null) DisposeVoice(session.Active.Source); if (session.Outgoing != null) DisposeVoice(session.Outgoing.Source); if (session.Pool != null && _slots.TryGetValue(session.Pool, out var slots)) slots.Remove(ball); }
-		internal void ForgetBall(int ball) { if (_sessions.TryGetValue(ball, out var session)) { DisposeSession(ball, session); _sessions.Remove(ball); } }
-		private void StopAll() { foreach (var pair in _sessions) DisposeSession(pair.Key, pair.Value); _sessions.Clear(); _slots.Clear(); foreach (var shot in _oneShots) DisposeVoice(shot.Source); _oneShots.Clear(); }
+		private void ReturnSource(AudioSource source)
+		{
+			if (!ReferenceEquals(source, null)) {
+				MechanicalSoundGain.Unregister(source);
+				SoundPlayback.Stop(source);
+			}
+			if (!source) return;
+			if (_destroying) {
+				DestroyVoiceObject(source.gameObject);
+				return;
+			}
+			source.clip = null;
+			source.outputAudioMixerGroup = null;
+			source.gameObject.SetActive(false);
+			_sourcePool.Enqueue(source);
+		}
+		private void DestroyVoiceObject(GameObject go)
+		{
+			if (!go) return;
+			TotalDestroyedAudioSources++;
+			if (Application.isPlaying) Destroy(go); else DestroyImmediate(go);
+		}
+		private void DestroyPool()
+		{
+			while (_sourcePool.Count > 0) {
+				var source = _sourcePool.Dequeue();
+				if (source != null) DestroyVoiceObject(source.gameObject);
+			}
+			_voicePool.Clear();
+			_sessionPool.Clear();
+		}
+		private void DisposeSession(int ball, Session session)
+		{
+			if (session.Active != null) { ReturnSource(session.Active.Source); ReturnVoice(session.Active); session.Active = null; }
+			if (session.Outgoing != null) { ReturnSource(session.Outgoing.Source); ReturnVoice(session.Outgoing); session.Outgoing = null; }
+			if (session.Pool != null && _slots.TryGetValue(session.Pool, out var slots)) slots.Remove(ball);
+		}
+		internal void ForgetBall(int ball) { if (_sessions.TryGetValue(ball, out var session)) { DisposeSession(ball, session); _sessions.Remove(ball); ReturnSession(session); } }
+		private void StopAll()
+		{
+			foreach (var pair in _sessions) { DisposeSession(pair.Key, pair.Value); ReturnSession(pair.Value); }
+			_sessions.Clear();
+			_slots.Clear();
+			for (var i = 0; i < _oneShots.Count; i++) ReturnSource(_oneShots[i].Source);
+			_oneShots.Clear();
+		}
 		public void SetPaused(bool paused)
 		{
 			if (_paused == paused) return;
@@ -289,14 +466,15 @@ namespace VisualPinball.Unity
 			foreach (var session in _sessions.Values) {
 				PauseSource(session.Active?.Source, paused); PauseSource(session.Outgoing?.Source, paused);
 			}
-			foreach (var shot in _oneShots) PauseSource(shot.Source, paused);
+			for (var i = 0; i < _oneShots.Count; i++) PauseSource(_oneShots[i].Source, paused);
 			if (!paused) _resuming = true;
 		}
 		private static void PauseSource(AudioSource source, bool paused) { if (!source) return; if (paused) SoundPlayback.Pause(source); else SoundPlayback.UnPause(source); }
 		private void OnApplicationPause(bool paused) => SetPaused(paused);
-		private void OnEnable() { _resuming = true; _paused = false; }
-		private void OnDisable() => StopAll();
-		private void OnDestroy() => StopAll();
+		private void OnTransformParentChanged() { _pcmRendererVersion = -1; _pcmRenderer = null; _cachedParent = null; }
+		private void OnEnable() { _resuming = true; _paused = false; _pcmRendererVersion = -1; }
+		private void OnDisable() { _pcmRendererVersion = -1; StopAll(); }
+		private void OnDestroy() { _destroying = true; StopAll(); DestroyPool(); _pcmRenderer = null; _cachedParent = null; }
 
 		[Serializable] private struct Data { public float Volume, PlayfieldVolume, RampVolume; public bool Transitions; public int Capacity; }
 		public byte[] Pack() => PackageApi.Packer.Pack(new Data { Volume = Volume, PlayfieldVolume = PlayfieldVolume, RampVolume = RampVolume, Transitions = MaterialTransitionSounds, Capacity = TransitionCapacity });

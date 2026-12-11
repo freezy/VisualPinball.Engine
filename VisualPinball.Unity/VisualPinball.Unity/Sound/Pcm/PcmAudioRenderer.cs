@@ -13,6 +13,7 @@ namespace VisualPinball.Unity
 	public sealed class PcmAudioRenderer : MonoBehaviour
 	{
 		private static readonly HashSet<PcmAudioRenderer> Active = new();
+		internal static int TopologyVersion { get; private set; }
 		private static readonly float[] GlobalLevels = { 1, 1, 1, 1, 1, 1, 1 };
 		private static AudioProcessingSettings GlobalProcessing = AudioProcessingSettings.Preset("reference");
 		private static float GlobalTransitionGain = 1;
@@ -20,6 +21,7 @@ namespace VisualPinball.Unity
 		private static readonly NLog.Logger Logger = NLog.LogManager.GetCurrentClassLogger();
 		private readonly Dictionary<AudioClip, int> _clips = new(), _monoClips = new();
 		private readonly HashSet<string> _diagnostics = new();
+		private readonly HashSet<string> _unknownBuses = new();
 		private readonly float[] _busLevels = { 1, 1, 1, 1, 1, 1, 1 };
 		private readonly float[] _meters = new float[12];
 		private readonly float[] _processingMeters = new float[16];
@@ -200,8 +202,16 @@ namespace VisualPinball.Unity
 			_busLevels[index] = gain;
 			if (_session != null && _session.Context != IntPtr.Zero) NativePcmSession.VpePcmSetBusGain(_session.Context, index, gain);
 		}
+		[RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+		private static void ResetStatics()
+		{
+			Active.Clear();
+			TopologyVersion = 0;
+		}
+		private void Awake() => TopologyVersion++;
 		private void OnEnable()
 		{
+			TopologyVersion++;
 			if (!Application.isPlaying) return;
 			try {
 				if (AudioSettings.GetConfiguration().speakerMode != AudioSpeakerMode.Stereo) throw new InvalidOperationException("Central playback currently requires Stereo; discrete output is not yet enabled.");
@@ -576,6 +586,7 @@ namespace VisualPinball.Unity
 				try { if (_rom.Fault != null) throw new InvalidOperationException(_rom.Fault); _rom.PublishGain(); }
 				catch (Exception error) { RomStatus = error.Message; _rom.Dispose(); _rom = null; Diagnose(RomStatus); }
 			}
+			SoundVoiceManager.SyncAllFollowPositions();
 			SoundPlayback.Synchronize(this);
 			NativePcmSession.VpePcmMetrics(_session.Context, _meters, _meters.Length);
 			_session.ProcessingMeters(_processingMeters);
@@ -594,6 +605,7 @@ namespace VisualPinball.Unity
 			if (!IsReady || !asset) return false;
 			var clips = mono ? _monoClips : _clips;
 			if (clips.TryGetValue(asset, out clip)) return clip >= 0;
+			clip = -1;
 			if (asset.loadState != AudioDataLoadState.Loaded) {
 				BypassedVoices++; Diagnose("A clip still loading uses Reference playback; later plays will retry the central route.");
 				return false;
@@ -643,6 +655,7 @@ namespace VisualPinball.Unity
 			return source.panStereo;
 		}
 		internal void Diagnose(string message) { if (_diagnostics.Add(message)) Logger.Warn("Audio routing: {Message:l}", message); }
+		internal void DiagnoseUnknownBus(string busId) { if (_unknownBuses.Add(busId)) Diagnose("Unknown bus '" + busId + "' retained; using the asset's compatible default."); }
 		private void ConfigurationChanged(bool changed)
 		{
 			_session?.Preview(0, false);
@@ -673,9 +686,11 @@ namespace VisualPinball.Unity
 			_rom?.SetPaused(outputPaused);
 		}
 		private void OnDisable() => Shutdown();
+		private void OnDestroy() => TopologyVersion++;
 		public void StopRouting() => Shutdown();
 		private void Shutdown()
 		{
+			TopologyVersion++;
 			Active.Remove(this);
 			AudioSettings.OnAudioConfigurationChanged -= ConfigurationChanged;
 			_rom?.Dispose(); _rom = null; _romAttempted = false;

@@ -8,17 +8,35 @@ namespace VisualPinball.Unity
 	/// <summary>Existing source settings remain authored units; central voices never also play through Unity.</summary>
 	public static class SoundPlayback
 	{
-		private sealed class Voice { public PcmAudioRenderer Owner; public ulong Id; public bool Paused; public int Bus; public bool Listener; }
+		private struct Voice { public PcmAudioRenderer Owner; public ulong Id; public bool Paused; public int Bus; public bool Listener; }
 		private static readonly Dictionary<AudioSource, Voice> Voices = new();
 		private static readonly HashSet<AudioSource> ReferencePaused = new();
 		private static readonly List<AudioSource> Removed = new();
+
+		[RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+		private static void ResetStatics()
+		{
+			Voices.Clear();
+			ReferencePaused.Clear();
+			Removed.Clear();
+		}
+
 		public static void Play(AudioSource source, SoundAsset asset, GameObject owner = null, string automaticBus = null)
+		{
+			if (!source || !source.isActiveAndEnabled) {
+				Stop(source);
+				return;
+			}
+			var renderer = Application.isPlaying ? (owner ? owner : source.gameObject).GetComponentInParent<PcmAudioRenderer>() : null;
+			Play(source, asset, renderer, automaticBus);
+		}
+
+		internal static void Play(AudioSource source, SoundAsset asset, PcmAudioRenderer renderer, string automaticBus = null)
 		{
 			Stop(source);
 			if (!source || !source.isActiveAndEnabled) return;
-			var renderer = Application.isPlaying ? (owner ? owner : source.gameObject).GetComponentInParent<PcmAudioRenderer>() : null;
 			var bus = SoundBuses.Index(SoundBuses.Resolve(asset, automaticBus));
-			if (renderer && renderer.IsReady && !string.IsNullOrEmpty(asset.BusId) && SoundBuses.Index(asset.BusId) < 0) renderer.Diagnose("Unknown bus '" + asset.BusId + "' retained; using the asset's compatible default.");
+			if (renderer && renderer.IsReady && !string.IsNullOrEmpty(asset.BusId) && SoundBuses.Index(asset.BusId) < 0) renderer.DiagnoseUnknownBus(asset.BusId);
 			Start(source, renderer, bus, false);
 		}
 		/// <summary>
@@ -49,6 +67,7 @@ namespace VisualPinball.Unity
 			if (id == 0) { renderer.Diagnose("Central voice capacity exhausted; using Reference playback."); source.Play(); return; }
 			Voices[source] = new Voice { Owner = renderer, Id = id, Bus = bus, Listener = listener };
 		}
+		internal static bool IsCentralVoice(AudioSource source) => source && Voices.ContainsKey(source);
 		public static bool IsPlaying(AudioSource source) => source && (Voices.TryGetValue(source, out var voice) ? voice.Owner && voice.Owner.IsReady && !voice.Paused && NativePcmSession.VpePcmActive(voice.Owner.Session.Context, voice.Id) != 0 : source.isPlaying);
 		public static bool IsPaused(AudioSource source) => source && (ReferencePaused.Contains(source) || Voices.TryGetValue(source, out var voice) && (voice.Paused || voice.Owner && voice.Owner.Paused));
 		public static void Stop(AudioSource source)
@@ -61,12 +80,12 @@ namespace VisualPinball.Unity
 		public static void Pause(AudioSource source)
 		{
 			if (!source) return;
-			if (Voices.TryGetValue(source, out var voice)) voice.Paused = true; else { ReferencePaused.Add(source); source.Pause(); }
+			if (Voices.TryGetValue(source, out var voice)) { voice.Paused = true; Voices[source] = voice; } else { ReferencePaused.Add(source); source.Pause(); }
 		}
 		public static void UnPause(AudioSource source)
 		{
 			if (!source) return;
-			if (Voices.TryGetValue(source, out var voice)) voice.Paused = false; else { ReferencePaused.Remove(source); source.UnPause(); }
+			if (Voices.TryGetValue(source, out var voice)) { voice.Paused = false; Voices[source] = voice; } else { ReferencePaused.Remove(source); source.UnPause(); }
 		}
 		internal static void Synchronize(PcmAudioRenderer owner)
 		{

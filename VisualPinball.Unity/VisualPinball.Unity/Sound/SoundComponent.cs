@@ -16,10 +16,8 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using NLog;
 using UnityEngine;
-using UnityEngine.Serialization;
 using Logger = NLog.Logger;
 
 namespace VisualPinball.Unity
@@ -45,17 +43,79 @@ namespace VisualPinball.Unity
 		public SoundPriority Priority = SoundPriority.Medium;
 		public float CalloutMaxQueueTime = -1;
 
+		private struct VoiceRef
+		{
+			public SoundVoiceManager Manager;
+			public SoundVoiceHandle Handle;
+		}
+
 		private CalloutCoordinator _calloutCoordinator;
 		private MusicCoordinator _musicCoordinator;
-		private readonly List<ISoundComponentSoundPlayer> _soundPlayers = new();
+		private SoundVoiceManager _voiceManager;
+		private PcmAudioRenderer _pcmRenderer;
+		private Transform _cachedParent;
+		private int _pcmRendererVersion = -1;
+		private readonly List<VoiceRef> _voices = new(4);
+		private List<ISoundComponentSoundPlayer> _coordinatorPlayers;
 		private readonly SoundPlaybackContext _playbackContext = new();
 
 		protected static readonly Logger Logger = LogManager.GetCurrentClassLogger();
 		private static readonly LogOncePerKey<int> CannotPlayLog = new();
 
+		internal SoundVoiceManager VoiceManager => _voiceManager;
+
+		internal int ActiveVoiceCount
+		{
+			get
+			{
+				PruneFinishedVoices();
+				return _voices.Count;
+			}
+		}
+
+		internal AudioSource GetActiveAudioSource(int index)
+		{
+			PruneFinishedVoices();
+			if (index < 0 || index >= _voices.Count) {
+				return null;
+			}
+			var voice = _voices[index];
+			return voice.Manager != null ? voice.Manager.GetVoiceAudioSource(voice.Handle) : null;
+		}
+
+		internal SoundVoiceHandle GetActiveVoiceHandle(int index)
+		{
+			PruneFinishedVoices();
+			if (index < 0 || index >= _voices.Count) {
+				return default;
+			}
+			return _voices[index].Handle;
+		}
+
 		public bool IsPlayingOrRequestingSound()
 		{
-			return _soundPlayers.Any(x => x.IsPlayingOrRequestingSound());
+			var anyPlaying = false;
+			for (var i = _voices.Count - 1; i >= 0; i--) {
+				var voice = _voices[i];
+				if (voice.Manager != null && voice.Manager.IsVoiceActive(voice.Handle)) {
+					anyPlaying = true;
+				} else {
+					_voices.RemoveAt(i);
+				}
+			}
+
+			if (_coordinatorPlayers != null) {
+				for (var i = _coordinatorPlayers.Count - 1; i >= 0; i--) {
+					if (_coordinatorPlayers[i].IsPlayingOrRequestingSound()) {
+						anyPlaying = true;
+					} else {
+						_coordinatorPlayers[i].Dispose();
+						_coordinatorPlayers.RemoveAt(i);
+					}
+				}
+			}
+
+			return anyPlaying;
 		}
 
 		#region Packaging
@@ -81,6 +141,9 @@ namespace VisualPinball.Unity
 			base.OnEnableAfterAfterAwake();
 			_calloutCoordinator = GetComponentInParent<CalloutCoordinator>();
 			_musicCoordinator = GetComponentInParent<MusicCoordinator>();
+			_pcmRendererVersion = -1;
+			_pcmRenderer = null;
+			GetPcmRenderer();
 			// only sounds that need a coordinator care whether there is one
 			if (SoundAsset is CalloutAsset && _calloutCoordinator == null) {
 				Logger.Warn("Sound {Name} plays a callout, but there is no callout coordinator above it. It won't play.", name);
@@ -90,27 +153,35 @@ namespace VisualPinball.Unity
 			}
 		}
 
-		protected void Update()
+		protected virtual void OnTransformParentChanged()
 		{
-			for (int i = _soundPlayers.Count - 1; i >= 0; i--)
-			{
-				if (!_soundPlayers[i].IsPlayingOrRequestingSound())
-				{
-					_soundPlayers[i].Dispose();
-					_soundPlayers.RemoveAt(i);
-				}
-			}
+			_pcmRendererVersion = -1;
+			_pcmRenderer = null;
+			_cachedParent = null;
 		}
 
 		protected virtual void OnDisable()
 		{
-			StopAllSounds(allowFade: true);
+			_pcmRendererVersion = -1;
+			// Deactivating the emitter hierarchy immediately silenced attached AudioSources;
+			// disabling only the SoundComponent allowed looping voices to fade out.
+			StopAllSounds(allowFade: gameObject.activeInHierarchy);
 		}
 
 		protected virtual void OnDestroy()
 		{
 			StopAllSounds(allowFade: false);
-			_soundPlayers.ForEach(x => x.Dispose());
+			_voices.Clear();
+			if (_coordinatorPlayers != null) {
+				for (var i = _coordinatorPlayers.Count - 1; i >= 0; i--) {
+					_coordinatorPlayers[i].Dispose();
+				}
+				_coordinatorPlayers.Clear();
+			}
+			_voiceManager = null;
+			_pcmRenderer = null;
+			_cachedParent = null;
+			_pcmRendererVersion = -1;
 		}
 
 		protected void StartSound() => StartSound(SoundAsset, 1f);
@@ -133,48 +204,76 @@ namespace VisualPinball.Unity
 				return;
 			}
 
-			if (IsPlayingOrRequestingSound())
+			if (asset is MusicAsset)
 			{
-				if (asset is MusicAsset)
+				if (IsPlayingOrRequestingSound())
 				{
 					// We never want to have multiple active music requests. Makes no sense.
 					StopAllSounds(allowFade: true);
 				}
-				else
+			}
+			else if (EffectiveMultiPlayMode != MultiPlayMode.PlayInParallel && IsPlayingOrRequestingSound())
+			{
+				switch (EffectiveMultiPlayMode)
 				{
-					switch (EffectiveMultiPlayMode)
-					{
-						case MultiPlayMode.PlayInParallel:
-							// Don't need to do anything.
-							break;
-						case MultiPlayMode.DoNotPlay:
-							return;
-						case MultiPlayMode.FadeOutPrevious:
-							StopAllSounds(allowFade: true);
-							break;
-						case MultiPlayMode.StopPrevious:
-							StopAllSounds(allowFade: false);
-							break;
-					}
+					case MultiPlayMode.DoNotPlay:
+						return;
+					case MultiPlayMode.FadeOutPrevious:
+						StopAllSounds(allowFade: true);
+						break;
+					case MultiPlayMode.StopPrevious:
+						StopAllSounds(allowFade: false);
+						break;
 				}
 			}
 
-			var player = CreateSoundPlayer(asset, gain);
+			if (asset is SoundEffectAsset effectAsset)
+			{
+				var manager = GetOrCreateVoiceManager();
+				if (manager.TryPlay(this, effectAsset, gameObject, _playbackContext, Volume * gain, default, GetPcmRenderer(), out var handle)) {
+					_voices.Add(new VoiceRef { Manager = manager, Handle = handle });
+				}
+				return;
+			}
+
+			if (_coordinatorPlayers != null) {
+				PruneFinishedCoordinatorPlayers();
+			}
+			var player = CreateCoordinatorPlayer(asset, gain);
 			player.StartSound(Volume * gain);
-			_soundPlayers.Add(player);
+			_coordinatorPlayers ??= new List<ISoundComponentSoundPlayer>(2);
+			_coordinatorPlayers.Add(player);
 		}
 
 		protected virtual void StartImpactSound(SoundEffectAsset asset, float gain, SoundEffectPlayback playback)
 		{
 			if (!isActiveAndEnabled || !asset || !playback.Clip || gain <= 0) return;
-			var player = new SoundComponentSoundEffectPlayer(asset, gameObject, _playbackContext, playback);
-			player.StartSound(Volume * gain);
-			_soundPlayers.Add(player);
+			var manager = GetOrCreateVoiceManager();
+			if (manager.TryPlay(this, asset, gameObject, _playbackContext, Volume * gain, playback, GetPcmRenderer(), out var handle)) {
+				_voices.Add(new VoiceRef { Manager = manager, Handle = handle });
+			}
 		}
 
 		protected void StopAllSounds(bool allowFade)
 		{
-			_soundPlayers.ForEach(x => x.StopSound(allowFade));
+			for (var i = _voices.Count - 1; i >= 0; i--) {
+				var voice = _voices[i];
+				if (voice.Manager != null) {
+					voice.Manager.StopVoice(voice.Handle, allowFade);
+				} else {
+					_voices.RemoveAt(i);
+				}
+			}
+			if (_coordinatorPlayers != null) {
+				for (var i = _coordinatorPlayers.Count - 1; i >= 0; i--) {
+					var player = _coordinatorPlayers[i];
+					player.StopSound(allowFade);
+					if (!player.IsPlayingOrRequestingSound()) {
+						player.Dispose();
+						_coordinatorPlayers.RemoveAt(i);
+					}
+				}
+			}
 			// An explicitly stopped loop must be able to follow the next active mechanism state.
 			// Keep cooldowns for one-shots and uninterrupted loop starts.
 			if (!allowFade && SoundAsset is SoundEffectAsset { Loop: true } loop) {
@@ -182,19 +281,65 @@ namespace VisualPinball.Unity
 			}
 		}
 
+		internal void OnVoiceReleased(SoundVoiceManager manager, SoundVoiceHandle handle)
+		{
+			for (var i = _voices.Count - 1; i >= 0; i--) {
+				if (ReferenceEquals(_voices[i].Manager, manager) && _voices[i].Handle == handle) {
+					_voices.RemoveAt(i);
+					return;
+				}
+			}
+		}
+
+		internal SoundVoiceManager GetOrCreateVoiceManager()
+		{
+			var scene = gameObject.scene;
+			if (_voiceManager != null && (_voiceManager.IsEditorManager || _voiceManager.ManagedScene == scene)) {
+				return _voiceManager;
+			}
+			_voiceManager = SoundVoiceManager.GetOrCreate(scene);
+			return _voiceManager;
+		}
+
+		internal PcmAudioRenderer GetPcmRenderer()
+		{
+			var version = PcmAudioRenderer.TopologyVersion;
+			var parent = transform.parent;
+			if (_pcmRendererVersion != version || !ReferenceEquals(_cachedParent, parent) || (!ReferenceEquals(_pcmRenderer, null) && _pcmRenderer == null)) {
+				_pcmRenderer = GetComponentInParent<PcmAudioRenderer>();
+				_pcmRendererVersion = version;
+				_cachedParent = parent;
+			}
+			return _pcmRenderer;
+		}
+
+		private void PruneFinishedCoordinatorPlayers()
+		{
+			if (_coordinatorPlayers == null) {
+				return;
+			}
+			for (var i = _coordinatorPlayers.Count - 1; i >= 0; i--) {
+				if (!_coordinatorPlayers[i].IsPlayingOrRequestingSound()) {
+					_coordinatorPlayers[i].Dispose();
+					_coordinatorPlayers.RemoveAt(i);
+				}
+			}
+		}
+
+		private void PruneFinishedVoices()
+		{
+			for (var i = _voices.Count - 1; i >= 0; i--) {
+				var voice = _voices[i];
+				if (voice.Manager == null || !voice.Manager.IsVoiceActive(voice.Handle)) {
+					_voices.RemoveAt(i);
+				}
+			}
+		}
+
 		protected virtual MultiPlayMode EffectiveMultiPlayMode => MultiPlayMode;
 
-		private ISoundComponentSoundPlayer CreateSoundPlayer(SoundAsset asset, float gain)
+		private ISoundComponentSoundPlayer CreateCoordinatorPlayer(SoundAsset asset, float gain)
 		{
-			if (asset is SoundEffectAsset)
-			{
-				return new SoundComponentSoundEffectPlayer(
-					(SoundEffectAsset)asset,
-					gameObject,
-					_playbackContext
-				);
-			}
-
 			if (asset is CalloutAsset)
 			{
 				var request = new CalloutRequest(
