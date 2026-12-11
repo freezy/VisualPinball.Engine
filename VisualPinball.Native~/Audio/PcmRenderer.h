@@ -108,3 +108,5 @@ VPE_PCM_API unsigned VpePcmOutputLastError();
 // State (0 stopped, 1 playing, 2 waiting for a device), render callbacks, period/buffer/queued/margin ms, underruns, reopens, last HRESULT, rate,
 // seconds of the first and last underrun since creation, longest gap between device wake-ups in ms.
 VPE_PCM_API int VpePcmOutputMetrics(void* output, float* values, int count);
+// Whether a live output is currently running in exclusive mode (1) or shared mode (0); -1 when null or unsupported.
+VPE_PCM_API int VpePcmOutputIsExclusive(void* output);

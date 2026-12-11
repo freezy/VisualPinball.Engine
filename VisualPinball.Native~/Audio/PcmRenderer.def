@@ -39,6 +39,7 @@ EXPORTS
  VpePcmOutputSetPaused
  VpePcmOutputLastError
  VpePcmOutputMetrics
+ VpePcmOutputIsExclusive
  VpePcmRoutingAbi
  VpePcmSetRouting
  VpePcmOutputChannels
