@@ -859,7 +859,7 @@ namespace VisualPinball.Unity.Test
 			}
 		}
 
-		private struct GcAllocProbe : IDisposable
+		private sealed class GcAllocProbe : IDisposable
 		{
 			private ProfilerRecorder _recorder;
 			private bool _useRecorder;
@@ -924,6 +924,7 @@ namespace VisualPinball.Unity.Test
 				if (_useRecorder && _recorder.Valid) {
 					_recorder.Dispose();
 				}
+				_useRecorder = false;
 			}
 		}
 
