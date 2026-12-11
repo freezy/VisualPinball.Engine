@@ -119,19 +119,18 @@ namespace VisualPinball.Unity
 				ActiveSourceIndex = state.ActiveSourceIndex,
 				Position = state.RawPosition,
 				Velocity = state.RawVelocity,
-				Sensor0 = FromSensor(state, 0),
-				Sensor1 = FromSensor(state, 1),
-				Sensor2 = FromSensor(state, 2),
-				Sensor3 = FromSensor(state, 3)
+				Sensor0 = FromSensor(in state.Sensor0, state.IsSensorEnabled(0)),
+				Sensor1 = FromSensor(in state.Sensor1, state.IsSensorEnabled(1)),
+				Sensor2 = FromSensor(in state.Sensor2, state.IsSensorEnabled(2)),
+				Sensor3 = FromSensor(in state.Sensor3, state.IsSensorEnabled(3))
 			};
 			return telemetry;
 		}
 
-		private static Sensor FromSensor(in PlungerInputState state, int index)
+		private static Sensor FromSensor(in PlungerSensorState sensor, bool enabled)
 		{
-			var sensor = state.GetSensor(index);
 			return new Sensor {
-				Enabled = state.IsSensorEnabled(index),
+				Enabled = enabled,
 				PositionMapped = sensor.IsPositionMapped,
 				VelocityMapped = sensor.IsVelocityMapped,
 				Active = sensor.IsActive,

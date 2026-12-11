@@ -1901,7 +1901,7 @@ namespace VisualPinball.Unity.Test
 		internal InsideOfs InsideOfs;
 		internal NativeQueue<EventData> EventQueue;
 
-		private PhysicsEnv _env;
+		private PhysicsStepEnv _env;
 		private NativeOctree<int> _octree;
 		private NativeColliders _colliders;
 		private bool _ownsColliders;
@@ -1946,7 +1946,7 @@ namespace VisualPinball.Unity.Test
 		internal PhysicsState CreateState()
 		{
 			var events = EventQueue.AsParallelWriter();
-			return new PhysicsState(ref _env, ref _octree, ref _colliders, ref _kinematicColliders,
+			return new PhysicsState(in _env, ref _octree, ref _colliders, ref _kinematicColliders,
 				ref _kinematicCollidersAtIdentity, ref KinematicTransforms, ref _kinematicTargetTransforms,
 				ref _nonTransformableColliderTransforms, ref _kinematicColliderLookups, ref events,
 				ref InsideOfs, ref Balls, ref _bumperStates, ref _dropTargetStates, ref _flipperStates, ref _gateStates,

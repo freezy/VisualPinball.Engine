@@ -448,9 +448,7 @@ namespace VisualPinball.Unity
 			var table = GetComponentInParent<TableComponent>();
 			var nudgeTime = table != null ? table.NudgeTime : 5f;
 			lock (_ctx.PhysicsLock) {
-				var nudge = _ctx.PhysicsEnv.Nudge;
-				nudge.Keyboard.Configure(KeyboardNudgeMode, KeyboardNudgeStrength, nudgeTime, KeyboardCabinetDamping);
-				_ctx.PhysicsEnv.Nudge = nudge;
+				_ctx.PhysicsEnv.Nudge.Keyboard.Configure(KeyboardNudgeMode, KeyboardNudgeStrength, nudgeTime, KeyboardCabinetDamping);
 			}
 		}
 
@@ -468,9 +466,7 @@ namespace VisualPinball.Unity
 			}
 
 			lock (_ctx.PhysicsLock) {
-				var plumb = _ctx.PhysicsEnv.Plumb;
-				plumb.Configure(SimulatedPlumb, PlumbDamping, PlumbThresholdAngle);
-				_ctx.PhysicsEnv.Plumb = plumb;
+				_ctx.PhysicsEnv.Plumb.Configure(SimulatedPlumb, PlumbDamping, PlumbThresholdAngle);
 			}
 		}
 
@@ -517,12 +513,11 @@ namespace VisualPinball.Unity
 				lock (_ctx.PendingNudgeSensorSamplesLock) {
 					_ctx.PendingNudgeSensorSamples.Clear();
 				}
-				var nudge = _ctx.PhysicsEnv.Nudge;
+				ref var nudge = ref _ctx.PhysicsEnv.Nudge;
 				nudge.ConfigureSensors(configs.Length);
 				for (var i = 0; i < configs.Length; i++) {
 					nudge.ConfigureSensor(i, configs[i], enabled[i]);
 				}
-				_ctx.PhysicsEnv.Nudge = nudge;
 			}
 		}
 
@@ -615,12 +610,11 @@ namespace VisualPinball.Unity
 				lock (_ctx.PendingPlungerSensorSamplesLock) {
 					_ctx.PendingPlungerSensorSamples.Clear();
 				}
-				var plunger = _ctx.PhysicsEnv.Plunger;
+				ref var plunger = ref _ctx.PhysicsEnv.Plunger;
 				plunger.ConfigureSensors(positionMapped.Length);
 				for (var i = 0; i < positionMapped.Length; i++) {
 					plunger.ConfigureSensor(i, positionMapped[i], velocityMapped[i], enabled[i] && available[i]);
 				}
-				_ctx.PhysicsEnv.Plunger = plunger;
 			}
 		}
 
@@ -691,9 +685,7 @@ namespace VisualPinball.Unity
 				return;
 			}
 			lock (_ctx.PhysicsLock) {
-				var plunger = _ctx.PhysicsEnv.Plunger;
-				plunger.SetExternalPlunger(enableOverride, velocity, position);
-				_ctx.PhysicsEnv.Plunger = plunger;
+				_ctx.PhysicsEnv.Plunger.SetExternalPlunger(enableOverride, velocity, position);
 			}
 		}
 
@@ -742,9 +734,7 @@ namespace VisualPinball.Unity
 		public void NudgeSensorStatus(out float x, out float y)
 		{
 			using (SimulationTrace.Lock(_ctx.PhysicsLock, SimulationTrace.LockSite.NudgeStatus)) {
-				var nudge = _ctx.PhysicsEnv.Nudge;
-				var acceleration = nudge.ReadAndResetMaxCabinetAcceleration();
-				_ctx.PhysicsEnv.Nudge = nudge;
+				var acceleration = _ctx.PhysicsEnv.Nudge.ReadAndResetMaxCabinetAcceleration();
 				x = acceleration.x;
 				y = acceleration.y;
 			}
@@ -756,9 +746,7 @@ namespace VisualPinball.Unity
 		public void NudgeTiltStatus(out float plumbX, out float plumbY, out float tiltPercent)
 		{
 			using (SimulationTrace.Lock(_ctx.PhysicsLock, SimulationTrace.LockSite.TiltStatus)) {
-				var plumb = _ctx.PhysicsEnv.Plumb;
-				var status = plumb.ReadAndResetTiltStatus();
-				_ctx.PhysicsEnv.Plumb = plumb;
+				var status = _ctx.PhysicsEnv.Plumb.ReadAndResetTiltStatus();
 				plumbX = status.x;
 				plumbY = status.y;
 				tiltPercent = status.z;
@@ -776,8 +764,8 @@ namespace VisualPinball.Unity
 			}
 
 			using (SimulationTrace.Lock(_ctx.PhysicsLock, SimulationTrace.LockSite.NudgeTelemetry)) {
-				var nudge = _ctx.PhysicsEnv.Nudge;
-				var plumb = _ctx.PhysicsEnv.Plumb;
+				ref var nudge = ref _ctx.PhysicsEnv.Nudge;
+				ref var plumb = ref _ctx.PhysicsEnv.Plumb;
 				var threshold = plumb.TiltThresholdRad;
 				var tiltPercent = 0f;
 				if (threshold > 0f && plumb.PoleLength > 0f) {
@@ -813,12 +801,11 @@ namespace VisualPinball.Unity
 		internal void DrainPlumbTiltEvents(List<bool> destination)
 		{
 			lock (_ctx.PhysicsLock) {
-				var plumb = _ctx.PhysicsEnv.Plumb;
+				ref var plumb = ref _ctx.PhysicsEnv.Plumb;
 				for (var i = 0; i < plumb.PendingTiltStates.Length; i++) {
 					destination.Add(plumb.PendingTiltStates[i] != 0);
 				}
 				plumb.ClearPendingTiltEvents();
-				_ctx.PhysicsEnv.Plumb = plumb;
 			}
 		}
 

@@ -130,7 +130,7 @@ namespace VisualPinball.Unity.Test
 				references.Add(new PlaneCollider(new float3(0, 0, 1), 0, new ColliderInfo { ItemId = 99, ItemType = ItemType.Playfield, RollingSurfaceId = 3 }));
 				harness.SetStaticColliders(ref references);
 				var state = harness.CreateState(); state.Rolling = rolling; state.DisabledCollisionItems = disabled; var playfieldObject = new GameObject("rolling test playfield");
-				try { state.Env = new PhysicsEnv(0, playfieldObject.AddComponent<PlayfieldComponent>(), 1); } finally { Object.DestroyImmediate(playfieldObject); }
+				try { state.Env = new PhysicsEnv(0, playfieldObject.AddComponent<PlayfieldComponent>(), 1).ToStepEnv(); } finally { Object.DestroyImmediate(playfieldObject); }
 				var ball = new BallState { Id = 1, Radius = 25, Mass = 1, Position = new float3(0, 0, 25), Velocity = new float3(10, 0, .1f), IsFrozen = frozen, AttachedMagnetId = 17 };
 				harness.Balls[1] = ball; rolling.Balls[1] = new RollingBallState { BallId = 1, Generation = 2, Surface = 2, ReservedSurface = 2 };
 				var evt = CollisionEventData.None; evt.SetCollider(0, false); evt.IsContact = true; evt.HitNormal = new float3(0, 0, 1);

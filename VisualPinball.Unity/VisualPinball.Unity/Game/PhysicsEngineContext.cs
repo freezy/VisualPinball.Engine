@@ -99,6 +99,7 @@ namespace VisualPinball.Unity
 		public NativeParallelHashMap<int, NativeColliderIds> ColliderLookups; // only used for editor debug
 		public NativeParallelHashSet<int> OverlappingColliders = new(0, Allocator.Persistent);
 		public PhysicsEnv PhysicsEnv;
+		internal PhysicsState PhysicsState;
 		public bool SwapBallCollisionHandling;
 		public RollingPhysicsState Rolling;
 		public RollingSoundComponent RollingRenderer;
@@ -346,24 +347,40 @@ namespace VisualPinball.Unity
 		#region Methods
 
 		/// <summary>
+		/// Refresh the persistent <see cref="PhysicsState"/> in place and return a
+		/// reference to it, avoiding per-tick struct value copies.
+		/// </summary>
+		internal ref PhysicsState UpdateState()
+		{
+			PopulateState(ref PhysicsState);
+			return ref PhysicsState;
+		}
+
+		/// <summary>
 		/// Create a <see cref="PhysicsState"/> snapshot that references the
-		/// live native containers. Used by both the simulation thread and
-		/// the single-threaded main-thread path.
+		/// live native containers. Used by callers that need an isolated state
+		/// copy (e.g. reentrant mutations or unit tests).
 		/// </summary>
 		internal PhysicsState CreateState()
 		{
-			var events = EventQueue.Ref.AsParallelWriter();
-			var state = new PhysicsState(ref PhysicsEnv, ref Octree, ref Colliders, ref KinematicColliders,
-				ref KinematicCollidersAtIdentity, ref KinematicTransforms.Ref, ref KinematicTargetTransforms.Ref,
-				ref NonTransformableColliderTransforms.Ref, ref KinematicColliderLookups, ref events,
-				ref InsideOfs, ref BallStates.Ref, ref BumperStates.Ref, ref DropTargetStates.Ref, ref FlipperStates.Ref, ref GateStates.Ref,
-				ref HitTargetStates.Ref, ref KickerStates.Ref, ref MagnetStates.Ref, ref PlungerStates.Ref, ref SpinnerStates.Ref,
-				ref SpringHingeStates.Ref,
-				ref SurfaceStates.Ref, ref TurntableStates.Ref, ref TriggerStates.Ref, ref DisabledCollisionItems.Ref, ref SwapBallCollisionHandling,
-				ref ElasticityOverVelocityLUTs, ref FrictionOverVelocityLUTs, ref KinematicVelocities.Ref,
-				ref KinematicItemsOutOfOctree.Ref, ref KinematicMovingItemBounds.Ref);
-			state.Rolling = Rolling;
+			var state = default(PhysicsState);
+			PopulateState(ref state);
 			return state;
+		}
+
+		private void PopulateState(ref PhysicsState state)
+		{
+			var env = PhysicsEnv.ToStepEnv();
+			var events = EventQueue.Ref.AsParallelWriter();
+			state.Update(in env, in Rolling, in Octree, in Colliders, in KinematicColliders,
+				in KinematicCollidersAtIdentity, in KinematicTransforms.Ref, in KinematicTargetTransforms.Ref,
+				in NonTransformableColliderTransforms.Ref, in KinematicColliderLookups, in events,
+				in InsideOfs, in BallStates.Ref, in BumperStates.Ref, in DropTargetStates.Ref, in FlipperStates.Ref, in GateStates.Ref,
+				in HitTargetStates.Ref, in KickerStates.Ref, in MagnetStates.Ref, in PlungerStates.Ref, in SpinnerStates.Ref,
+				in SpringHingeStates.Ref,
+				in SurfaceStates.Ref, in TurntableStates.Ref, in TriggerStates.Ref, in DisabledCollisionItems.Ref, SwapBallCollisionHandling,
+				in ElasticityOverVelocityLUTs, in FrictionOverVelocityLUTs, in KinematicVelocities.Ref,
+				in KinematicItemsOutOfOctree.Ref, in KinematicMovingItemBounds.Ref);
 		}
 
 		/// <summary>
