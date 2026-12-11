@@ -65,7 +65,6 @@ namespace VisualPinball.Unity.Test
 					var bounds = new AABB(new float3(-100f), new float3(200f));
 					Context.Octree = new NativeOctree<int>(bounds, 16, 8, Allocator.Persistent);
 					Context.KinematicOctree = new NativeOctree<int>(bounds, 16, 8, Allocator.Persistent);
-					Context.BallOctree = new NativeOctree<int>(bounds, 16, 8, Allocator.Persistent);
 					Context.PhysicsCycle = new PhysicsCycle(Allocator.Persistent);
 					Context.SimulationNativeResourcesCreated = true;
 					Context.IsInitialized = true;
@@ -131,7 +130,6 @@ namespace VisualPinball.Unity.Test
 				ref context.PhysicsEnv,
 				ref context.OverlappingColliders,
 				ref context.KinematicOctree,
-				ref context.BallOctree,
 				ref context.PhysicsCycle,
 				15000UL);
 
