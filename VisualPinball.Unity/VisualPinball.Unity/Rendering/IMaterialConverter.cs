@@ -68,9 +68,13 @@ namespace VisualPinball.Unity
 
 		void SetEmissiveColor(MaterialPropertyBlock propBlock, Color color);
 
+		void SetEmissiveColor(Material target, Color color) { }
+
 		Color? GetEmissiveColor(Material material);
 
 		void SetEmissiveIntensity(Material material, MaterialPropertyBlock propBlock, float intensity);
+
+		void SetEmissiveIntensity(Material source, Material target, float intensity) { }
 
 		float GetEmissiveIntensity(Material material);
 	}
