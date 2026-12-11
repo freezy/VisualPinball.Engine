@@ -131,6 +131,7 @@ namespace VisualPinball.Unity
 		private static readonly int SpreadId = Shader.PropertyToID("_OpticalSpread");
 		private static readonly int EmissionId = Shader.PropertyToID("_EmissiveColor");
 		private MeshRenderer _renderer;
+		private InsertComponent _insert;
 		private LightComponent _driver;
 		private TableComponent _table;
 		private MaterialPropertyBlock _properties;
@@ -147,6 +148,71 @@ namespace VisualPinball.Unity
 		private int _fadedFrame = -1;
 		private string _patternSource;
 		private bool[] _pattern = { true, false };
+
+		// Manager bookkeeping (O(1) swap-remove indices, zero allocations).
+		internal int ManagerRegistryIndex = -1;
+		internal int ManagerDirtyIndex = -1;
+		internal int ManagerFadeIndex = -1;
+		internal int LastFlushedFrame = -1;
+		private bool IsRuntimePlaying => Application.IsPlaying(gameObject);
+
+		// Parent LightComponent drive state (replaces MPB read-back in PlayMode).
+		private bool _hasParentLevel;
+		private float _parentLevel;
+		private bool _hasParentColor;
+		private Color _parentColor = UnityEngine.Color.white;
+
+		// Cached body & cover material property presence and static values.
+		private Material _cachedBodyMaterial;
+		private Material _cachedCoverMaterial;
+		private Material _cachedBodySource;
+		private Material _cachedCoverSource;
+		private bool _hasBodyLuminosity;
+		private bool _hasBodyEmission;
+		private bool _hasBodySpread;
+		private bool _hasCoverTint;
+		private float _cachedLuminosity;
+		private Color _cachedEmission = UnityEngine.Color.white;
+		private float _cachedSpread;
+		private readonly bool[] _hasBodyLamp = new bool[MaxBulbs];
+		private readonly Vector4[] _cachedLamps = new Vector4[MaxBulbs];
+		private readonly bool[] _bulbActive = new bool[MaxBulbs];
+
+		// Last applied body & cover dynamic values for diffing.
+		private bool _appliedValid;
+		private float _appliedLevel;
+		private Color _appliedColor;
+		private float _appliedTint;
+		private float _appliedOutput;
+		private readonly Vector4[] _appliedBulbDrives = new Vector4[MaxBulbs - 1];
+		private readonly Vector4[] _workingBulbDrives = new Vector4[MaxBulbs - 1];
+		private bool _coverStaticSynced;
+		private bool _coverTintAppliedValid;
+		private float _appliedCoverLevel;
+		private Color _appliedCoverColor;
+		private float _appliedCoverTint;
+		private readonly Vector4[] _appliedCoverBulbDrives = new Vector4[MaxBulbs - 1];
+
+		// Cached spill light state and pipeline light handle.
+		private Light _cachedSpillLight;
+		private object _spillLightHandle;
+		private bool _spillStateInitialized;
+		private bool _spillColorRangeInitialized;
+		private bool _appliedSpillEnabled;
+		private float _appliedSpillIntensity;
+		private Color _appliedSpillColor;
+		private float _appliedSpillRange;
+		private float _appliedSpillLumens;
+
+		private Material _runtimeBulbOverrideSource;
+		private byte _runtimeBulbRadiusMask;
+		private byte _runtimeBulbPositionMask;
+		private readonly Vector4[] _runtimeBulbOverrideLamps = new Vector4[MaxBulbs];
+
+#if UNITY_EDITOR
+		private int _cachedBodyDirtyCount = -1;
+		private int _cachedCoverDirtyCount = -1;
+#endif
 
 		public IApiLamp GetApi(Player player) => _api ??= new InsertLightApi(this);
 		public IEnumerable<Light> LightSources => SpillLight != null ? new[] { SpillLight } : Array.Empty<Light>();
@@ -192,9 +258,13 @@ namespace VisualPinball.Unity
 		/// <summary>Changes the material's active bulb count, preserving disabled bulbs' places.</summary>
 		public bool SetBulbCount(int count)
 		{
-			var material = BulbMaterial();
+			var material = MutableBulbMaterial();
 			if (material == null || !material.HasProperty(LuminosityId)) {
 				return false;
+			}
+			var recordRuntimeOverride = IsRuntimePlaying;
+			if (recordRuntimeOverride) {
+				EnsureRuntimeBulbOverrideSource();
 			}
 			count = math.clamp(count, 1, MaxBulbs);
 			var first = material.GetVector(LampIds[0]);
@@ -202,6 +272,9 @@ namespace VisualPinball.Unity
 			if (first.w <= 0f) {
 				first.w = radius;
 				material.SetVector(LampIds[0], first);
+				if (recordRuntimeOverride) {
+					RecordRuntimeBulbRadius(0, radius);
+				}
 			}
 			for (var i = 1; i < LampIds.Length; i++) {
 				if (!material.HasProperty(LampIds[i])) {
@@ -214,12 +287,18 @@ namespace VisualPinball.Unity
 						value.x = previous.x;
 						value.y = previous.y;
 						value.z = previous.z + radius * 2.5f;
+						if (recordRuntimeOverride) {
+							RecordRuntimeBulbPosition(i, value);
+						}
 					}
 					value.w = radius;
 				} else {
 					value.w = 0f;
 				}
 				material.SetVector(LampIds[i], value);
+				if (recordRuntimeOverride) {
+					RecordRuntimeBulbRadius(i, value.w);
+				}
 			}
 			Apply();
 			return true;
@@ -228,7 +307,7 @@ namespace VisualPinball.Unity
 		/// <summary>Moves one virtual bulb in the material, in insert-local millimetres.</summary>
 		public bool SetBulbPosition(int bulb, Vector3 millimetres)
 		{
-			var material = BulbMaterial();
+			var material = MutableBulbMaterial();
 			if (material == null || bulb < 0 || bulb >= LampIds.Length || !material.HasProperty(LampIds[bulb])) {
 				return false;
 			}
@@ -237,14 +316,107 @@ namespace VisualPinball.Unity
 			value.y = millimetres.y * 0.001f;
 			value.z = millimetres.z * 0.001f;
 			material.SetVector(LampIds[bulb], value);
+			if (IsRuntimePlaying) {
+				EnsureRuntimeBulbOverrideSource();
+				RecordRuntimeBulbPosition(bulb, value);
+			}
 			Apply();
 			return true;
+		}
+
+		private void EnsureRuntimeBulbOverrideSource()
+		{
+			var insert = _insert != null ? _insert : GetComponent<InsertComponent>();
+			var source = insert != null ? insert.SourceBodyMaterial : BulbMaterial();
+			if (source != _runtimeBulbOverrideSource) {
+				_runtimeBulbOverrideSource = source;
+				_runtimeBulbRadiusMask = 0;
+				_runtimeBulbPositionMask = 0;
+			}
+		}
+
+		private void RecordRuntimeBulbRadius(int bulb, float radius)
+		{
+			_runtimeBulbRadiusMask |= (byte)(1 << bulb);
+			var saved = _runtimeBulbOverrideLamps[bulb];
+			saved.w = radius;
+			_runtimeBulbOverrideLamps[bulb] = saved;
+		}
+
+		private void RecordRuntimeBulbPosition(int bulb, Vector4 value)
+		{
+			_runtimeBulbPositionMask |= (byte)(1 << bulb);
+			var saved = _runtimeBulbOverrideLamps[bulb];
+			saved.x = value.x;
+			saved.y = value.y;
+			saved.z = value.z;
+			_runtimeBulbOverrideLamps[bulb] = saved;
+		}
+
+		internal void ClearRuntimeBulbOverrides()
+		{
+			_runtimeBulbOverrideSource = null;
+			_runtimeBulbRadiusMask = 0;
+			_runtimeBulbPositionMask = 0;
+		}
+
+		internal bool RestoreRuntimeBulbOverrides(Material runtimeBody, Material sourceBody)
+		{
+			var mask = (byte)(_runtimeBulbRadiusMask | _runtimeBulbPositionMask);
+			if (mask == 0 || runtimeBody == null || sourceBody == null || sourceBody != _runtimeBulbOverrideSource) {
+				return false;
+			}
+			var applied = false;
+			for (var i = 0; i < LampIds.Length; i++) {
+				var bit = 1 << i;
+				if ((mask & bit) == 0 || !runtimeBody.HasProperty(LampIds[i])) {
+					continue;
+				}
+				var current = runtimeBody.GetVector(LampIds[i]);
+				var saved = _runtimeBulbOverrideLamps[i];
+				if ((_runtimeBulbPositionMask & bit) != 0) {
+					current.x = saved.x;
+					current.y = saved.y;
+					current.z = saved.z;
+				}
+				if ((_runtimeBulbRadiusMask & bit) != 0) {
+					current.w = saved.w;
+				}
+				runtimeBody.SetVector(LampIds[i], current);
+				applied = true;
+			}
+			return applied;
 		}
 
 		private Material BulbMaterial()
 		{
 			var renderer = _renderer != null ? _renderer : GetComponent<MeshRenderer>();
 			return renderer != null ? renderer.sharedMaterial : null;
+		}
+
+		private Material MutableBulbMaterial()
+		{
+			var renderer = _renderer != null ? _renderer : GetComponent<MeshRenderer>();
+			if (renderer == null) {
+				return null;
+			}
+			if (IsRuntimePlaying) {
+				var current = renderer.sharedMaterial;
+				var insert = _insert != null ? _insert : GetComponent<InsertComponent>();
+				var ownsFallbackHere = current != null
+					&& LightComponent.TryUnwrapOwnedClone(current, out _, out var cloneRenderer, out _)
+					&& ReferenceEquals(cloneRenderer, renderer);
+				if (ownsFallbackHere && !isActiveAndEnabled && (insert == null || !insert.isActiveAndEnabled)) {
+					// Both insert components are disabled and a parent LightComponent owns slot 0:
+					// edit the parent-owned fallback clone in place instead of spawning an orphan clone.
+					return current;
+				}
+				if (insert != null) {
+					return insert.GetOrCreateRuntimeBodyMaterial(renderer);
+				}
+				return ownsFallbackHere ? current : null;
+			}
+			return renderer.sharedMaterial;
 		}
 
 		/// <summary>
@@ -259,7 +431,24 @@ namespace VisualPinball.Unity
 		/// A brightness of its own for this insert, instead of the table's: set at runtime by a host that
 		/// dims or boosts a group of lamps the insert belongs to (the flashers, say). Not saved.
 		/// </summary>
-		[NonSerialized] public float? BrightnessOverride;
+		[NonSerialized] private float? _brightnessOverride;
+
+		public float? BrightnessOverride {
+			get => _brightnessOverride;
+			set {
+				if (_brightnessOverride == value) {
+					return;
+				}
+				_brightnessOverride = value;
+				if (IsRuntimePlaying) {
+					MarkDirty();
+				} else {
+					Apply();
+				}
+			}
+		}
+
+		internal bool UsesTableBrightness(TableComponent table) => !_brightnessOverride.HasValue && _table == table;
 
 		/// <summary>
 		/// How many bulbs the material has switched on: the first and those
@@ -339,6 +528,10 @@ namespace VisualPinball.Unity
 			AreExtraBulbColorsControlledByApi = false;
 			_driven = false;
 			_status = LampStatus.Off;
+			InsertLightManager.SetFading(this, false);
+			if (IsRuntimePlaying) {
+				MarkDirty();
+			}
 		}
 
 		/// <summary>
@@ -370,7 +563,7 @@ namespace VisualPinball.Unity
 				_status = _target > 0f ? LampStatus.On : LampStatus.Off;
 			}
 			Intensity = _target;
-			Apply();
+			NotifyStateChanged();
 		}
 
 		internal void SetLampColor(Color value)
@@ -378,7 +571,7 @@ namespace VisualPinball.Unity
 			IsControlledByApi = true;
 			IsColorControlledByApi = true;
 			Color = new Color(value.r, value.g, value.b, Color.a);
-			Apply();
+			NotifyStateChanged();
 		}
 
 		internal void SetLampStatus(LampStatus status)
@@ -388,7 +581,7 @@ namespace VisualPinball.Unity
 			_target = status == LampStatus.Off ? 0f : 1f;
 			Intensity = _target;
 			_blinkStarted = Time.time;
-			Apply();
+			NotifyStateChanged();
 		}
 
 		/// <summary>The level shown while the game drives the lamp, on its way to what the status asks for.</summary>
@@ -462,7 +655,7 @@ namespace VisualPinball.Unity
 			}
 			AreExtraBulbsControlledByApi = true;
 			ExtraBulb(bulb).Intensity = math.saturate(value);
-			Apply();
+			NotifyStateChanged();
 		}
 
 		internal void SetBulbColor(int bulb, Color value)
@@ -475,7 +668,7 @@ namespace VisualPinball.Unity
 			AreExtraBulbColorsControlledByApi = true;
 			var extra = ExtraBulb(bulb);
 			extra.Color = new Color(value.r, value.g, value.b, extra.Color.a);
-			Apply();
+			NotifyStateChanged();
 		}
 
 		internal void SetBulbStatus(int bulb, LampStatus status)
@@ -528,9 +721,29 @@ namespace VisualPinball.Unity
 		{
 			RegisterWithPlayer();
 			_renderer = GetComponent<MeshRenderer>();
+			_insert = GetComponent<InsertComponent>();
 			_driver = GetComponentInParent<LightComponent>();
 			_table = GetComponentInParent<TableComponent>(true);
-			_properties ??= new MaterialPropertyBlock();
+			if (IsRuntimePlaying) {
+				var rawSlot0 = _renderer != null ? _renderer.sharedMaterial : null;
+				LightComponent.ReleaseOwnedCloneForRenderer(rawSlot0, _renderer);
+				if (_driver != null) {
+					_driver.ReleaseOwnedRuntimeMaterialForRenderer(_renderer);
+				}
+			}
+			_cachedBodyMaterial = null;
+			_cachedCoverMaterial = null;
+			_cachedBodySource = null;
+			_cachedCoverSource = null;
+			_appliedValid = false;
+			_coverStaticSynced = false;
+			_coverTintAppliedValid = false;
+			_spillStateInitialized = false;
+			_spillColorRangeInitialized = false;
+			InsertLightManager.Register(this);
+			if (IsRuntimePlaying && _driver != null) {
+				_driver.ReapplyToRenderer(_renderer);
+			}
 			Apply();
 		}
 
@@ -538,52 +751,206 @@ namespace VisualPinball.Unity
 		{
 			_driver = GetComponentInParent<LightComponent>();
 			_table = GetComponentInParent<TableComponent>(true);
+			_hasParentLevel = false;
+			_hasParentColor = false;
+			NotifyStateChanged();
 		}
 
-		private void LateUpdate() => Apply();
-
-		/// <summary>Apply authoring changes immediately, or follow the current VPE lamp state.</summary>
-		public void Apply()
+		private void NotifyStateChanged()
 		{
-			if (!isActiveAndEnabled) { return; }
-			var material = _renderer != null ? _renderer.sharedMaterial : null;
-			if (material == null || !material.HasProperty(LuminosityId)) {
-				if (SpillLight != null) {
-					SpillLight.enabled = false;
+			if (IsRuntimePlaying) {
+				MarkDirty();
+			} else {
+				Apply();
+			}
+		}
+
+		internal void MarkDirty()
+		{
+			if (IsRuntimePlaying) {
+				if (isActiveAndEnabled) {
+					InsertLightManager.QueueDirty(this);
 				}
-				// A body that stopped being the hybrid one takes its tint off the cover too.
-				TintCover(0f, UnityEngine.Color.white, tint: false);
+			} else {
+				Apply();
+			}
+		}
+
+		internal void SetParentLevel(float value)
+		{
+			var clamped = math.saturate(value);
+			Intensity = clamped;
+			if (_hasParentLevel && _parentLevel == clamped) {
 				return;
 			}
-			_properties ??= new MaterialPropertyBlock();
-			_renderer.GetPropertyBlock(_properties, 0);
+			_hasParentLevel = true;
+			_parentLevel = clamped;
+			if (IsRuntimePlaying) {
+				MarkDirty();
+			}
+		}
+
+		internal void SetParentColor(Color value)
+		{
+			Color = value;
+			var linear = value.linear;
+			if (_hasParentColor && _parentColor == linear) {
+				return;
+			}
+			_hasParentColor = true;
+			_parentColor = linear;
+			if (IsRuntimePlaying) {
+				MarkDirty();
+			}
+		}
+
+		internal void RecordParentLevel(float value)
+		{
+			var clamped = math.saturate(value);
+			Intensity = clamped;
+			_hasParentLevel = true;
+			_parentLevel = clamped;
+		}
+
+		internal void RecordParentColor(Color value)
+		{
+			Color = value;
+			_hasParentColor = true;
+			_parentColor = value.linear;
+		}
+
+		internal void NotifyMaterialsChanged()
+		{
+			_cachedBodyMaterial = null;
+			_cachedCoverMaterial = null;
+			_cachedBodySource = null;
+			_cachedCoverSource = null;
+			_appliedValid = false;
+			_coverStaticSynced = false;
+			_coverTintAppliedValid = false;
+			if (IsRuntimePlaying) {
+				MarkDirty();
+			} else if (isActiveAndEnabled) {
+				Apply();
+			}
+		}
+
+		internal void NotifyCoverPropertyBlockCleared()
+		{
+			_coverStaticSynced = false;
+			_coverTintAppliedValid = false;
+		}
+
+		internal bool NeedsCoverTintInEditMode => _hasCoverTint && !_coverTintAppliedValid;
+
+		/// <summary>
+		/// Populates slot 1's property block in EditMode when <see cref="InsertComponent"/>
+		/// is already writing cover projection or thickness, so slot 1 is written at most once.
+		/// </summary>
+		internal void PopulateCoverPropertyBlockIfDirty(MaterialPropertyBlock block)
+		{
+			if (IsRuntimePlaying || block == null || !_hasCoverTint || (_coverStaticSynced && _coverTintAppliedValid)) {
+				return;
+			}
+			var tintActive = _hasBodyLuminosity;
+			var level = tintActive ? (_appliedValid ? _appliedLevel : math.saturate(Intensity)) : 0f;
+			var color = tintActive ? (_appliedValid ? _appliedColor : Color.linear) : UnityEngine.Color.white;
+			var tint = tintActive && TintWithLamp ? math.saturate(LampTint) : 0f;
+			block.SetFloat(LevelId, level);
+			block.SetVector(ColorId, (Vector4)color);
+			block.SetFloat(TintId, tint);
+			for (var i = 0; i < LampIds.Length; i++) {
+				block.SetVector(LampIds[i], _hasBodyLamp[i] ? _cachedLamps[i] : Vector4.zero);
+			}
+			block.SetFloat(SpreadId, _hasBodySpread ? _cachedSpread : 0f);
+			for (var i = 0; i < BulbColorIds.Length; i++) {
+				var drive = _appliedValid ? _appliedBulbDrives[i] : GetCurrentExtraBulbDrive(i);
+				block.SetVector(BulbColorIds[i], drive);
+				_appliedCoverBulbDrives[i] = drive;
+			}
+			_appliedCoverLevel = level;
+			_appliedCoverColor = color;
+			_appliedCoverTint = tint;
+			_coverStaticSynced = true;
+			_coverTintAppliedValid = true;
+		}
+
+		private Vector4 GetCurrentExtraBulbDrive(int index)
+		{
+			var bulb = ExtraBulbs != null && index < ExtraBulbs.Length ? ExtraBulbs[index] : null;
+			var drive = bulb != null ? bulb.Color.linear : UnityEngine.Color.white;
+			var bulbLevel = bulb != null ? math.saturate(bulb.Intensity) : 0f;
+			return new Vector4(drive.r, drive.g, drive.b, bulbLevel);
+		}
+
+		/// <summary>Apply authoring changes immediately, or follow the current VPE lamp state.</summary>
+		public void Apply() => Flush(forceMaterialRefresh: true);
+
+		internal void FlushFromManager() => Flush(forceMaterialRefresh: false);
+
+		private void Flush(bool forceMaterialRefresh)
+		{
+			if (!isActiveAndEnabled) { return; }
+			InsertLightManager.DequeueDirty(this);
+			LastFlushedFrame = Time.frameCount;
+			InsertLightManager.FlushCount++;
+
+			if (_renderer == null) {
+				_renderer = GetComponent<MeshRenderer>();
+			}
+			if (_insert == null) {
+				_insert = GetComponent<InsertComponent>();
+			}
+			if (_renderer == null) {
+				InsertLightManager.SetFading(this, false);
+				return;
+			}
+
+			var runtimePlaying = IsRuntimePlaying;
+			RefreshMaterialCache(forceMaterialRefresh, runtimePlaying);
+			if (runtimePlaying && _hasBodyLuminosity && _driver != null && !IsControlledByApi && (forceMaterialRefresh || !_hasParentLevel)) {
+				_driver.SyncParentStateForInsertLight(this, _renderer);
+			}
+			if (runtimePlaying && forceMaterialRefresh && _insert != null && !_insert.UsesPackagedMesh && _insert.CoverMaterial != null) {
+				_insert.UpdateCover(false);
+			}
+
+			if (!_hasBodyLuminosity) {
+				if (runtimePlaying) {
+					InsertComponent.ClearAllPropertyBlocks(_renderer, _materials.Count);
+				}
+				DisableSpillLight(forceMaterialRefresh);
+				// A body that stopped being the hybrid one takes its tint off the cover too.
+				TintCover(0f, UnityEngine.Color.white, tint: false);
+				InsertLightManager.SetFading(this, false);
+				return;
+			}
+
 			var level = math.saturate(Intensity);
 			var color = Color.linear;
 			// The game drives the lamp: by a Light above it, whose own fading and
 			// blinking it follows, or through its own status, towards which it
 			// fades at its own pace. Outside the game, what is authored shows.
-			var game = Application.isPlaying && (_driven || IsControlledByApi);
+			var game = runtimePlaying && (_driven || IsControlledByApi);
 			var fadeStep = game && Time.frameCount != _fadedFrame ? Time.deltaTime : 0f;
 			if (game) {
 				_fadedFrame = Time.frameCount;
 			}
-			if (Application.isPlaying && _driver != null && !IsControlledByApi) {
-				level = _properties.HasFloat(LevelId) ? math.saturate(_properties.GetFloat(LevelId)) : 0f;
-				color = _properties.HasVector(ColorId) ? (Color)_properties.GetVector(ColorId) : UnityEngine.Color.white;
-			} else {
-				if (game) {
-					_level = Fade(_level, Wanted(), FadeSpeedUp, FadeSpeedDown, fadeStep);
-					level = _level;
-				}
-				_properties.SetFloat(LevelId, level);
-				_properties.SetVector(ColorId, (Vector4)color);
+			var useParentDriver = runtimePlaying && _driver != null && !IsControlledByApi;
+			if (useParentDriver) {
+				level = _hasParentLevel ? _parentLevel : 0f;
+				color = _hasParentColor ? _parentColor : UnityEngine.Color.white;
+			} else if (game) {
+				_level = Fade(_level, Wanted(), FadeSpeedUp, FadeSpeedDown, fadeStep);
+				level = _level;
 			}
-			_properties.SetFloat(TintId, TintWithLamp ? math.saturate(LampTint) : 0f);
+
+			var tint = TintWithLamp ? math.saturate(LampTint) : 0f;
 			// The table's insert brightness scales the bulb, in the shader and the spill alike.
 			var output = math.max(0f, Output) * InsertBrightness;
-			_properties.SetFloat(OutputId, output);
 			var spillLevel = level;
 			var spillColor = color * level;
+			var bulbsChanged = !_appliedValid;
 			for (var i = 0; i < BulbColorIds.Length; i++) {
 				var bulb = ExtraBulbs != null && i < ExtraBulbs.Length ? ExtraBulbs[i] : null;
 				var drive = bulb != null ? bulb.Color.linear : UnityEngine.Color.white;
@@ -592,76 +959,462 @@ namespace VisualPinball.Unity
 					_bulbLevels[i] = Fade(_bulbLevels[i], bulbLevel, FadeSpeedUp, FadeSpeedDown, fadeStep);
 					bulbLevel = _bulbLevels[i];
 				}
-				_properties.SetVector(BulbColorIds[i], new Vector4(drive.r, drive.g, drive.b, bulbLevel));
+				var bulbDrive = new Vector4(drive.r, drive.g, drive.b, bulbLevel);
+				_workingBulbDrives[i] = bulbDrive;
+				if (!bulbsChanged && bulbDrive != _appliedBulbDrives[i]) {
+					bulbsChanged = true;
+				}
 				// Match the shader's active slots; disabled bulbs retain their authoring state.
-				if (SpillLight != null && material.HasProperty(LampIds[i + 1]) && material.GetVector(LampIds[i + 1]).w > 0f) {
+				if (SpillLight != null && _bulbActive[i + 1]) {
 					spillLevel += bulbLevel;
 					spillColor += drive * bulbLevel;
 				}
 			}
-			_renderer.SetPropertyBlock(_properties, 0);
+
+			var levelChanged = !_appliedValid || level != _appliedLevel;
+			var colorChanged = !_appliedValid || color != _appliedColor;
+			var tintChanged = !_appliedValid || tint != _appliedTint;
+			var outputChanged = !_appliedValid || output != _appliedOutput;
+			var bodyChanged = levelChanged || colorChanged || tintChanged || outputChanged || bulbsChanged;
+
+			if (bodyChanged) {
+				if (runtimePlaying) {
+					var bodyMat = _insert != null ? _insert.GetOrCreateRuntimeBodyMaterial(_renderer) : null;
+					if (bodyMat != null) {
+						_cachedBodyMaterial = bodyMat;
+						if (levelChanged) {
+							bodyMat.SetFloat(LevelId, level);
+						}
+						if (colorChanged) {
+							bodyMat.SetVector(ColorId, (Vector4)color);
+						}
+						if (tintChanged) {
+							bodyMat.SetFloat(TintId, tint);
+						}
+						if (outputChanged) {
+							bodyMat.SetFloat(OutputId, output);
+						}
+						if (bulbsChanged) {
+							for (var i = 0; i < BulbColorIds.Length; i++) {
+								if (!_appliedValid || _workingBulbDrives[i] != _appliedBulbDrives[i]) {
+									bodyMat.SetVector(BulbColorIds[i], _workingBulbDrives[i]);
+								}
+							}
+						}
+						InsertLightManager.BodyWriteCount++;
+					}
+				} else {
+					_properties ??= new MaterialPropertyBlock();
+					_renderer.GetPropertyBlock(_properties, 0);
+					_properties.SetFloat(LevelId, level);
+					_properties.SetVector(ColorId, (Vector4)color);
+					_properties.SetFloat(TintId, tint);
+					_properties.SetFloat(OutputId, output);
+					for (var i = 0; i < BulbColorIds.Length; i++) {
+						_properties.SetVector(BulbColorIds[i], _workingBulbDrives[i]);
+					}
+					_renderer.SetPropertyBlock(_properties, 0);
+					InsertLightManager.BodyWriteCount++;
+				}
+			}
+
+			_appliedLevel = level;
+			_appliedColor = color;
+			_appliedTint = tint;
+			_appliedOutput = output;
+			for (var i = 0; i < BulbColorIds.Length; i++) {
+				_appliedBulbDrives[i] = _workingBulbDrives[i];
+			}
+			_appliedValid = true;
+
 			TintCover(level, color);
-			if (SpillLight == null) {
+			UpdateSpillLight(spillLevel, spillColor, color, output, forceReconcileEnabled: forceMaterialRefresh);
+			InsertLightManager.SetFading(this, NeedsContinuousUpdate());
+		}
+
+		private bool NeedsContinuousUpdate()
+		{
+			if (!IsRuntimePlaying || !(_driven || IsControlledByApi)) {
+				return false;
+			}
+			if (_driver == null || IsControlledByApi) {
+				if (_status == LampStatus.Blinking || _level != Wanted()) {
+					return true;
+				}
+			}
+			for (var i = 0; i < _bulbLevels.Length; i++) {
+				var bulb = ExtraBulbs != null && i < ExtraBulbs.Length ? ExtraBulbs[i] : null;
+				var target = bulb != null ? math.saturate(bulb.Intensity) : 0f;
+				if (_bulbLevels[i] != target) {
+					return true;
+				}
+			}
+			return false;
+		}
+
+		private void RefreshMaterialCache(bool forceStaticRead, bool runtimePlaying)
+		{
+			_renderer.GetSharedMaterials(_materials);
+			var body = _materials.Count > 0 ? _materials[0] : null;
+			var cover = _materials.Count > 1 ? _materials[1] : null;
+			var bodyRefChanged = body != _cachedBodyMaterial;
+			var coverRefChanged = cover != _cachedCoverMaterial;
+
+			if (!forceStaticRead && !bodyRefChanged && !coverRefChanged && _cachedBodyMaterial != null) {
 				return;
 			}
-			// The material owns its base brightness so its inspector remains live.
-			// Match that factor in the spill without overriding it on the renderer.
-			var brightness = math.max(0f, material.GetFloat(LuminosityId));
-			var tint = material.GetColor(EmissionId);
+
+			if (runtimePlaying && _insert != null) {
+				if (bodyRefChanged) {
+					_insert.SyncExternalBodySlotSwap(body);
+				}
+				if (coverRefChanged) {
+					_insert.SyncExternalCoverSlotSwap(cover);
+					_renderer.GetSharedMaterials(_materials);
+					body = _materials.Count > 0 ? _materials[0] : null;
+					cover = _materials.Count > 1 ? _materials[1] : null;
+				}
+			}
+
+			if (bodyRefChanged) {
+				_appliedValid = false;
+				_coverStaticSynced = false;
+			}
+			if (coverRefChanged) {
+				_coverStaticSynced = false;
+				_coverTintAppliedValid = false;
+			}
+
+			_cachedBodyMaterial = body;
+			_cachedCoverMaterial = cover;
+			_cachedBodySource = _insert != null ? _insert.SourceBodyMaterial : body;
+			_cachedCoverSource = _insert != null ? _insert.SourceCoverMaterial : cover;
+			if (_runtimeBulbOverrideSource != null && _cachedBodySource != _runtimeBulbOverrideSource) {
+				ClearRuntimeBulbOverrides();
+			}
+			if (runtimePlaying && _insert != null && body != null && body.HasProperty(LuminosityId)) {
+				var runtimeBody = _insert.GetOrCreateRuntimeBodyMaterial(_renderer);
+				if (runtimeBody != null) {
+					if (_runtimeBulbOverrideSource != null && _cachedBodySource == _runtimeBulbOverrideSource) {
+						RestoreRuntimeBulbOverrides(runtimeBody, _cachedBodySource);
+					}
+					body = runtimeBody;
+					_cachedBodyMaterial = runtimeBody;
+				}
+			}
+			var readBody = body;
+			if (body != null && _insert == null) {
+				var ownsFallback = LightComponent.TryUnwrapOwnedClone(body, out _, out var ownerRenderer, out _)
+					&& ReferenceEquals(ownerRenderer, _renderer);
+				if (!ownsFallback) {
+					readBody = LightComponent.UnwrapSourceMaterial(body);
+				}
+			}
+
+			_hasBodyLuminosity = readBody != null && readBody.HasProperty(LuminosityId);
+			_hasCoverTint = cover != null && cover.HasProperty(TintId);
+
+			if (_hasBodyLuminosity) {
+				_cachedLuminosity = math.max(0f, readBody.GetFloat(LuminosityId));
+				_hasBodyEmission = readBody.HasProperty(EmissionId);
+				_cachedEmission = _hasBodyEmission ? readBody.GetColor(EmissionId) : UnityEngine.Color.white;
+				var hasSpread = readBody.HasProperty(SpreadId);
+				var spread = hasSpread ? readBody.GetFloat(SpreadId) : 0f;
+				if (hasSpread != _hasBodySpread || spread != _cachedSpread) {
+					_hasBodySpread = hasSpread;
+					_cachedSpread = spread;
+					_coverStaticSynced = false;
+				}
+				for (var i = 0; i < LampIds.Length; i++) {
+					var hasLamp = readBody.HasProperty(LampIds[i]);
+					var lamp = hasLamp ? readBody.GetVector(LampIds[i]) : Vector4.zero;
+					if (hasLamp != _hasBodyLamp[i] || lamp != _cachedLamps[i]) {
+						_hasBodyLamp[i] = hasLamp;
+						_cachedLamps[i] = lamp;
+						_coverStaticSynced = false;
+					}
+					_bulbActive[i] = hasLamp && lamp.w > 0f;
+				}
+			} else {
+				_cachedLuminosity = 0f;
+				_hasBodyEmission = false;
+				_cachedEmission = UnityEngine.Color.white;
+				_hasBodySpread = false;
+				_cachedSpread = 0f;
+				for (var i = 0; i < LampIds.Length; i++) {
+					_hasBodyLamp[i] = false;
+					_cachedLamps[i] = Vector4.zero;
+					_bulbActive[i] = false;
+				}
+			}
+
+#if UNITY_EDITOR
+			_cachedBodyDirtyCount = _cachedBodySource != null ? UnityEditor.EditorUtility.GetDirtyCount(_cachedBodySource) : -1;
+			_cachedCoverDirtyCount = _cachedCoverSource != null ? UnityEditor.EditorUtility.GetDirtyCount(_cachedCoverSource) : -1;
+#endif
+		}
+
+		private void UpdateSpillLight(float spillLevel, Color spillColor, Color fallbackColor, float output, bool forceReconcileEnabled)
+		{
+			if (SpillLight == null) {
+				_cachedSpillLight = null;
+				_spillLightHandle = null;
+				_spillStateInitialized = false;
+				_spillColorRangeInitialized = false;
+				return;
+			}
+			if (SpillLight != _cachedSpillLight) {
+				_cachedSpillLight = SpillLight;
+				_spillLightHandle = null;
+				_spillStateInitialized = false;
+				_spillColorRangeInitialized = false;
+			}
+
+			var brightness = _cachedLuminosity;
+			var tint = _cachedEmission;
 			var peak = math.max(tint.maxColorComponent, 1e-6f);
-			var converter = RenderPipeline.Current.LightConverter;
 			// Average the linear colours and add levels so one shared light emits their sum.
-			spillColor = spillLevel > 0f ? spillColor / spillLevel : color;
-			converter.SetColor(SpillLight, (spillColor * (tint / peak)).gamma);
-			converter.SetRange(SpillLight, math.max(0.001f, SpillRange));
-			converter.SetIntensity(SpillLight, math.max(0f, SpillLumens) * brightness * output * spillLevel);
-			SpillLight.enabled = brightness * output * spillLevel * SpillLumens > 0f && spillColor.maxColorComponent > 0f;
+			spillColor = spillLevel > 0f ? spillColor / spillLevel : fallbackColor;
+			var lumens = math.max(0f, SpillLumens);
+			_appliedSpillLumens = lumens;
+			var spillIntensity = lumens * brightness * output * spillLevel;
+			var wantEnabled = spillIntensity > 0f && spillColor.maxColorComponent > 0f;
+
+			if (!wantEnabled) {
+				DisableSpillLight(forceReconcileEnabled);
+				return;
+			}
+
+			var spillRange = math.max(0.001f, SpillRange);
+			var spillColorGamma = (spillColor * (tint / peak)).gamma;
+			var colorChanged = !_spillColorRangeInitialized || spillColorGamma != _appliedSpillColor;
+			var rangeChanged = !_spillColorRangeInitialized || spillRange != _appliedSpillRange;
+			var intensityChanged = !_spillStateInitialized || spillIntensity != _appliedSpillIntensity;
+			var enabledChanged = !_spillStateInitialized || !_appliedSpillEnabled || (forceReconcileEnabled && !SpillLight.enabled);
+
+			if (!colorChanged && !rangeChanged && !intensityChanged && !enabledChanged) {
+				return;
+			}
+
+			var converter = RenderPipeline.Current.LightConverter;
+			if (colorChanged) {
+				converter.SetColor(SpillLight, spillColorGamma, ref _spillLightHandle);
+				InsertLightManager.LightConverterCallCount++;
+				_appliedSpillColor = spillColorGamma;
+			}
+			if (rangeChanged) {
+				converter.SetRange(SpillLight, spillRange, ref _spillLightHandle);
+				InsertLightManager.LightConverterCallCount++;
+				_appliedSpillRange = spillRange;
+			}
+			if (intensityChanged) {
+				converter.SetIntensity(SpillLight, spillIntensity, ref _spillLightHandle);
+				InsertLightManager.LightConverterCallCount++;
+				_appliedSpillIntensity = spillIntensity;
+			}
+			if (enabledChanged) {
+				SpillLight.enabled = true;
+				_appliedSpillEnabled = true;
+			}
+			_spillStateInitialized = true;
+			_spillColorRangeInitialized = true;
+			InsertLightManager.SpillWriteCount++;
+		}
+
+		private void DisableSpillLight(bool forceReconcileEnabled)
+		{
+			if (SpillLight == null) {
+				_cachedSpillLight = null;
+				_spillLightHandle = null;
+				_spillStateInitialized = false;
+				_spillColorRangeInitialized = false;
+				return;
+			}
+			if (SpillLight != _cachedSpillLight) {
+				_cachedSpillLight = SpillLight;
+				_spillLightHandle = null;
+				_spillStateInitialized = false;
+				_spillColorRangeInitialized = false;
+			}
+
+			var intensityChanged = !_spillStateInitialized || _appliedSpillIntensity != 0f;
+			var enabledChanged = !_spillStateInitialized || _appliedSpillEnabled || (forceReconcileEnabled && SpillLight.enabled);
+			if (!intensityChanged && !enabledChanged) {
+				return;
+			}
+			if (intensityChanged) {
+				RenderPipeline.Current.LightConverter.SetIntensity(SpillLight, 0f, ref _spillLightHandle);
+				InsertLightManager.LightConverterCallCount++;
+				_appliedSpillIntensity = 0f;
+			}
+			if (enabledChanged) {
+				SpillLight.enabled = false;
+				_appliedSpillEnabled = false;
+			}
+			_spillStateInitialized = true;
+			InsertLightManager.SpillWriteCount++;
 		}
 
 		/// <summary>
 		/// Hands the lamp's level and colour, and how much of its hue to take,
-		/// to the clear cover in the renderer's second slot, through that slot's
-		/// own property block, which the insert's playfield-normal projection
-		/// shares: both read the block before writing it.
+		/// to the clear cover in the renderer's second slot: directly onto the
+		/// per-insert runtime cover material in PlayMode (SRP Batcher eligible),
+		/// or through slot 1's property block in EditMode.
 		/// </summary>
 		private void TintCover(float level, Color color, bool tint = true)
 		{
-			// Into a list: the array property copies on every read, every frame.
-			_renderer.GetSharedMaterials(_materials);
-			if (_materials.Count < 2 || _materials[1] == null || !_materials[1].HasProperty(TintId)) {
+			if (!_hasCoverTint) {
 				return;
 			}
-			_coverProperties ??= new MaterialPropertyBlock();
-			_renderer.GetPropertyBlock(_coverProperties, 1);
-			_coverProperties.SetFloat(LevelId, level);
-			_coverProperties.SetVector(ColorId, (Vector4)color);
-			_coverProperties.SetFloat(TintId, tint && TintWithLamp ? math.saturate(LampTint) : 0f);
-			// The body's bulbs, where they sit, their spread and how the others
-			// are driven, so the haze can take the nearest one's colour.
-			var body = _materials[0];
-			for (var i = 0; i < LampIds.Length; i++) {
-				_coverProperties.SetVector(LampIds[i], body != null && body.HasProperty(LampIds[i]) ? body.GetVector(LampIds[i]) : Vector4.zero);
+			var coverTint = tint && TintWithLamp ? math.saturate(LampTint) : 0f;
+			var levelChanged = !_coverTintAppliedValid || level != _appliedCoverLevel;
+			var colorChanged = !_coverTintAppliedValid || color != _appliedCoverColor;
+			var tintChanged = !_coverTintAppliedValid || coverTint != _appliedCoverTint;
+			var bulbsChanged = !_coverTintAppliedValid;
+			if (!bulbsChanged) {
+				for (var i = 0; i < BulbColorIds.Length; i++) {
+					var drive = _appliedValid ? _appliedBulbDrives[i] : new Vector4(1f, 1f, 1f, 0f);
+					if (drive != _appliedCoverBulbDrives[i]) {
+						bulbsChanged = true;
+						break;
+					}
+				}
 			}
-			_coverProperties.SetFloat(SpreadId, body != null && body.HasProperty(SpreadId) ? body.GetFloat(SpreadId) : 0f);
+
+			if (_coverStaticSynced && !levelChanged && !colorChanged && !tintChanged && !bulbsChanged) {
+				return;
+			}
+
+			if (IsRuntimePlaying) {
+				var coverMat = _insert != null ? _insert.GetOrCreateRuntimeCoverMaterial(_renderer) : null;
+				if (coverMat == null) {
+					return;
+				}
+				_cachedCoverMaterial = coverMat;
+				if (!_coverStaticSynced) {
+					for (var i = 0; i < LampIds.Length; i++) {
+						coverMat.SetVector(LampIds[i], _hasBodyLamp[i] ? _cachedLamps[i] : Vector4.zero);
+					}
+					coverMat.SetFloat(SpreadId, _hasBodySpread ? _cachedSpread : 0f);
+					_coverStaticSynced = true;
+				}
+				if (levelChanged) {
+					coverMat.SetFloat(LevelId, level);
+				}
+				if (colorChanged) {
+					coverMat.SetVector(ColorId, (Vector4)color);
+				}
+				if (tintChanged) {
+					coverMat.SetFloat(TintId, coverTint);
+				}
+				if (bulbsChanged) {
+					for (var i = 0; i < BulbColorIds.Length; i++) {
+						var drive = _appliedValid ? _appliedBulbDrives[i] : new Vector4(1f, 1f, 1f, 0f);
+						if (!_coverTintAppliedValid || drive != _appliedCoverBulbDrives[i]) {
+							coverMat.SetVector(BulbColorIds[i], drive);
+						}
+					}
+				}
+			} else {
+				_coverProperties ??= new MaterialPropertyBlock();
+				_renderer.GetPropertyBlock(_coverProperties, 1);
+				_coverProperties.SetFloat(LevelId, level);
+				_coverProperties.SetVector(ColorId, (Vector4)color);
+				_coverProperties.SetFloat(TintId, coverTint);
+				for (var i = 0; i < LampIds.Length; i++) {
+					_coverProperties.SetVector(LampIds[i], _hasBodyLamp[i] ? _cachedLamps[i] : Vector4.zero);
+				}
+				_coverProperties.SetFloat(SpreadId, _hasBodySpread ? _cachedSpread : 0f);
+				for (var i = 0; i < BulbColorIds.Length; i++) {
+					var drive = _appliedValid ? _appliedBulbDrives[i] : new Vector4(1f, 1f, 1f, 0f);
+					_coverProperties.SetVector(BulbColorIds[i], drive);
+				}
+				_renderer.SetPropertyBlock(_coverProperties, 1);
+				_coverStaticSynced = true;
+			}
+
+			_appliedCoverLevel = level;
+			_appliedCoverColor = color;
+			_appliedCoverTint = coverTint;
 			for (var i = 0; i < BulbColorIds.Length; i++) {
-				_coverProperties.SetVector(BulbColorIds[i], _properties.HasVector(BulbColorIds[i]) ? _properties.GetVector(BulbColorIds[i]) : new Vector4(1f, 1f, 1f, 0f));
+				_appliedCoverBulbDrives[i] = _appliedValid ? _appliedBulbDrives[i] : new Vector4(1f, 1f, 1f, 0f);
 			}
-			_renderer.SetPropertyBlock(_coverProperties, 1);
+			_coverTintAppliedValid = true;
+			InsertLightManager.CoverWriteCount++;
 		}
 
 		private void OnDisable()
 		{
+			InsertLightManager.Unregister(this);
 			if (SpillLight != null) {
 				SpillLight.enabled = false;
 			}
-			if (_renderer != null && _renderer.sharedMaterial != null && _properties != null) {
+			_spillLightHandle = null;
+			_cachedSpillLight = null;
+			_spillStateInitialized = false;
+			_spillColorRangeInitialized = false;
+			_appliedValid = false;
+			_coverStaticSynced = false;
+			_coverTintAppliedValid = false;
+
+			if (_renderer == null) {
+				return;
+			}
+
+			if (IsRuntimePlaying) {
+				// If InsertComponent is already disabled, both components are now disabled so release its clones immediately.
+				if (_insert != null && !_insert.enabled) {
+					_insert.ReleaseRuntimeMaterials(restoreSharedMaterials: true);
+					if (gameObject.activeInHierarchy && _driver != null && !IsControlledByApi) {
+						_driver.ReapplyToRenderer(_renderer);
+					}
+					return;
+				}
+				// Never mutate shared source material assets; only reset runtime clones still owned by InsertComponent.
+				if (_insert != null && _insert.HasRuntimeBodyMaterial) {
+					var runtimeBody = _insert.GetRuntimeBodyMaterialIfOwned();
+					var sourceBody = _insert.SourceBodyMaterial;
+					if (runtimeBody != null && runtimeBody.HasProperty(LuminosityId)) {
+						if (IsControlledByApi) {
+							runtimeBody.SetFloat(LevelId, 0f);
+						} else if (_driver == null && sourceBody != null) {
+							runtimeBody.SetFloat(LevelId, sourceBody.GetFloat(LevelId));
+							runtimeBody.SetVector(ColorId, sourceBody.GetVector(ColorId));
+						}
+						if (AreExtraBulbsControlledByApi) {
+							foreach (var id in BulbColorIds) {
+								var drive = runtimeBody.HasProperty(id) ? runtimeBody.GetVector(id) : new Vector4(1f, 1f, 1f, 0f);
+								drive.w = 0f;
+								runtimeBody.SetVector(id, drive);
+							}
+						} else if (_driver == null && sourceBody != null) {
+							foreach (var id in BulbColorIds) {
+								if (sourceBody.HasProperty(id)) {
+									runtimeBody.SetVector(id, sourceBody.GetVector(id));
+								}
+							}
+						}
+					}
+				}
+				if (_insert != null && _insert.HasRuntimeCoverMaterial) {
+					var runtimeCover = _insert.GetRuntimeCoverMaterialIfOwned();
+					if (runtimeCover != null && runtimeCover.HasProperty(TintId)) {
+						runtimeCover.SetFloat(LevelId, 0f);
+						runtimeCover.SetVector(ColorId, (Vector4)UnityEngine.Color.white);
+						runtimeCover.SetFloat(TintId, 0f);
+					}
+				}
+				return;
+			}
+
+			if (_renderer.sharedMaterial != null && _properties != null) {
 				var material = _renderer.sharedMaterial;
 				_renderer.GetPropertyBlock(_properties, 0);
 				if (material.HasProperty(LuminosityId)) {
 					// Each bulb the game drove goes off; the others go back to the material's own.
 					if (IsControlledByApi) {
 						_properties.SetFloat(LevelId, 0f);
-					} else if (!Application.isPlaying || _driver == null) {
+					} else if (_driver == null) {
 						_properties.SetFloat(LevelId, material.GetFloat(LevelId));
 						_properties.SetVector(ColorId, material.GetVector(ColorId));
 					}
@@ -671,7 +1424,7 @@ namespace VisualPinball.Unity
 							drive.w = 0f;
 							_properties.SetVector(id, drive);
 						}
-					} else if (!Application.isPlaying || _driver == null) {
+					} else if (_driver == null) {
 						foreach (var id in BulbColorIds) {
 							if (material.HasProperty(id)) {
 								_properties.SetVector(id, material.GetVector(id));
@@ -684,12 +1437,70 @@ namespace VisualPinball.Unity
 			// The cover does not stay tinted by a light that is gone, whatever
 			// drives the body still holds; its projection properties in the same
 			// block are left as they are.
-			if (_renderer != null) {
-				TintCover(0f, UnityEngine.Color.white, tint: false);
+			if (_hasCoverTint) {
+				_coverProperties ??= new MaterialPropertyBlock();
+				_renderer.GetPropertyBlock(_coverProperties, 1);
+				_coverProperties.SetFloat(LevelId, 0f);
+				_coverProperties.SetVector(ColorId, (Vector4)UnityEngine.Color.white);
+				_coverProperties.SetFloat(TintId, 0f);
+				_renderer.SetPropertyBlock(_coverProperties, 1);
 			}
 		}
 
+		private void OnDestroy()
+		{
+			InsertLightManager.Unregister(this);
+		}
+
 #if UNITY_EDITOR
+		internal void PollEditorChanges()
+		{
+			if (_renderer == null) {
+				return;
+			}
+			var body = _renderer.sharedMaterial;
+			if (body != _cachedBodyMaterial) {
+				Apply();
+				return;
+			}
+			_renderer.GetSharedMaterials(_materials);
+			var cover = _materials.Count > 1 ? _materials[1] : null;
+			if (cover != _cachedCoverMaterial) {
+				Apply();
+				return;
+			}
+			if (body != null && UnityEditor.EditorUtility.GetDirtyCount(body) != _cachedBodyDirtyCount) {
+				Apply();
+				return;
+			}
+			if (cover != null && UnityEditor.EditorUtility.GetDirtyCount(cover) != _cachedCoverDirtyCount) {
+				Apply();
+				return;
+			}
+			if (!_hasBodyLuminosity) {
+				return;
+			}
+			var level = math.saturate(Intensity);
+			var color = Color.linear;
+			var tint = TintWithLamp ? math.saturate(LampTint) : 0f;
+			var output = math.max(0f, Output) * InsertBrightness;
+			if (!_appliedValid || level != _appliedLevel || color != _appliedColor || tint != _appliedTint || output != _appliedOutput
+				|| SpillLight != _cachedSpillLight) {
+				Apply();
+				return;
+			}
+			for (var i = 0; i < BulbColorIds.Length; i++) {
+				if (GetCurrentExtraBulbDrive(i) != _appliedBulbDrives[i]) {
+					Apply();
+					return;
+				}
+			}
+			if (SpillLight != null && (_appliedSpillLumens != math.max(0f, SpillLumens)
+				|| (_spillColorRangeInitialized && _appliedSpillRange != math.max(0.001f, SpillRange)))) {
+				Apply();
+			}
+		}
+
 		private void OnValidate()
 		{
 			UnityEditor.EditorApplication.delayCall += () => {

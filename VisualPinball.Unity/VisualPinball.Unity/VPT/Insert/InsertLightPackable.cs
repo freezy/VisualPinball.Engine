@@ -70,6 +70,9 @@ namespace VisualPinball.Unity
 			light.LampTint = data.LampTint;
 			light.SpillLumens = data.SpillLumens;
 			light.SpillRange = data.SpillRange;
+			if (light.isActiveAndEnabled) {
+				light.MarkDirty();
+			}
 		}
 
 		public static byte[] PackReferences(InsertLightComponent light, PackagedRefs refs)
@@ -84,6 +87,9 @@ namespace VisualPinball.Unity
 			// At runtime the spot sits on glTFast's orientation helpers below the node. Missing it
 			// leaves the spill as it was exported, lit whatever the lamp does.
 			light.SpillLight = VpeLightRestore.FindLight(node);
+			if (light.isActiveAndEnabled) {
+				light.MarkDirty();
+			}
 		}
 	}
 

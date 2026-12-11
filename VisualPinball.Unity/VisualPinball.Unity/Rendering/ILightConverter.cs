@@ -40,12 +40,22 @@ namespace VisualPinball.Unity
 		/// <param name="color">New color</param>
 		void SetColor(Light light, Color color);
 
+		/// <summary>
+		/// Sets the color of a light using an optional pipeline-owned cache handle to avoid per-call component lookups.
+		/// </summary>
+		void SetColor(Light light, Color color, ref object handle) => SetColor(light, color);
+
 		void SetShadow(Light light, bool enabled, bool isDynamic, float nearPlane = 0.01f);
 
 		void CaptureShadowSettings(Light light, ref HdrpLightSourcePackable data) { }
 		void RestoreShadowSettings(Light light, HdrpLightSourcePackable data) { }
 
 		void SetRange(Light light, float range);
+
+		/// <summary>
+		/// Sets the range of a light using an optional pipeline-owned cache handle to avoid per-call component lookups.
+		/// </summary>
+		void SetRange(Light light, float range, ref object handle) => SetRange(light, range);
 
 		/// <summary>
 		/// Makes the light an insert's spill: a wide spot, cheaper than a point
@@ -69,6 +79,11 @@ namespace VisualPinball.Unity
 		/// <param name="light">Which light to update</param>
 		/// <param name="intensityLumen">Intensity in Lumen</param>
 		void SetIntensity(Light light, float intensityLumen);
+
+		/// <summary>
+		/// Sets the intensity of a light using an optional pipeline-owned cache handle.
+		/// </summary>
+		void SetIntensity(Light light, float intensityLumen, ref object handle) => SetIntensity(light, intensityLumen);
 
 		void SetTemperature(Light light, float temperature);
 
