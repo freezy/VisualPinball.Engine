@@ -248,7 +248,7 @@ namespace VisualPinball.Unity
 			ApplyPendingKinematicTransforms(currentTimeUsec);
 			var kinematicDoneTicks = Stopwatch.GetTimestamp();
 
-			var state = _ctx.CreateState();
+			ref var state = ref _ctx.UpdateState();
 
 			// Rebuild kinematic octree only when transforms have changed.
 			var rebuildUsec = 0L;
@@ -339,7 +339,7 @@ namespace VisualPinball.Unity
 		/// input callbacks, but the cabinet model is mutated only while the physics
 		/// thread owns <see cref="PhysicsEngineContext.PhysicsEnv"/>.
 		/// </remarks>
-		private void ProcessPendingKeyboardNudges()
+		internal void ProcessPendingKeyboardNudges()
 		{
 			_pendingKeyboardNudges.Clear();
 
@@ -349,10 +349,11 @@ namespace VisualPinball.Unity
 				}
 			}
 
-			foreach (var nudge in _pendingKeyboardNudges) {
-				var nudgeState = _ctx.PhysicsEnv.Nudge;
-				nudgeState.ApplyKeyboardImpulse(nudge.AngleDeg, nudge.Force);
-				_ctx.PhysicsEnv.Nudge = nudgeState;
+			if (_pendingKeyboardNudges.Count > 0) {
+				ref var nudgeState = ref _ctx.PhysicsEnv.Nudge;
+				foreach (var nudge in _pendingKeyboardNudges) {
+					nudgeState.ApplyKeyboardImpulse(nudge.AngleDeg, nudge.Force);
+				}
 			}
 		}
 
@@ -366,7 +367,7 @@ namespace VisualPinball.Unity
 		/// millisecond steps, and each step consumes the samples up to its own
 		/// time, so a release inside one frame keeps its shape.
 		/// </remarks>
-		private void ProcessPendingPlungerSensorSamples(ulong batchEndUsec)
+		internal void ProcessPendingPlungerSensorSamples(ulong batchEndUsec)
 		{
 			_pendingPlungerSensorSamples.Clear();
 			lock (_ctx.PendingPlungerSensorSamplesLock) {
@@ -375,7 +376,7 @@ namespace VisualPinball.Unity
 				}
 			}
 
-			var plunger = _ctx.PhysicsEnv.Plunger;
+			ref var plunger = ref _ctx.PhysicsEnv.Plunger;
 			foreach (var command in _pendingPlungerSensorSamples) {
 				switch (command.Type) {
 					case PlungerSensorCommandType.Sample:
@@ -390,7 +391,6 @@ namespace VisualPinball.Unity
 				}
 			}
 			plunger.EndStaging(batchEndUsec);
-			_ctx.PhysicsEnv.Plunger = plunger;
 		}
 
 		/// <summary>
@@ -424,7 +424,7 @@ namespace VisualPinball.Unity
 		/// are replayed in queue order so the sensor filters retain native timing
 		/// information while still mutating state on the physics thread.
 		/// </remarks>
-		private void ProcessPendingNudgeSensorSamples()
+		internal void ProcessPendingNudgeSensorSamples()
 		{
 			_pendingNudgeSensorSamples.Clear();
 
@@ -434,14 +434,15 @@ namespace VisualPinball.Unity
 				}
 			}
 
-			foreach (var sample in _pendingNudgeSensorSamples) {
-				var nudgeState = _ctx.PhysicsEnv.Nudge;
-				if (sample.IsConfiguration) {
-					nudgeState.ConfigureSensor(sample.SensorIndex, sample.Configuration, sample.Enabled);
-				} else {
-					nudgeState.ApplySensorSample(sample.SensorIndex, sample.Channel, sample.Value, sample.TimestampUsec);
+			if (_pendingNudgeSensorSamples.Count > 0) {
+				ref var nudgeState = ref _ctx.PhysicsEnv.Nudge;
+				foreach (var sample in _pendingNudgeSensorSamples) {
+					if (sample.IsConfiguration) {
+						nudgeState.ConfigureSensor(sample.SensorIndex, sample.Configuration, sample.Enabled);
+					} else {
+						nudgeState.ApplySensorSample(sample.SensorIndex, sample.Channel, sample.Value, sample.TimestampUsec);
+					}
 				}
-				_ctx.PhysicsEnv.Nudge = nudgeState;
 			}
 		}
 
@@ -586,7 +587,7 @@ namespace VisualPinball.Unity
 			_ctx.KinematicTransforms.Ref[itemId] = matrix;
 			_ctx.KinematicTargetTransforms.Ref[itemId] = matrix; // keep in sync, stepping skips equal poses
 
-			var state = _ctx.CreateState();
+			ref var state = ref _ctx.UpdateState();
 			if (_ctx.KinematicColliderLookups.TryGetValue(itemId, out var colliderLookups)) {
 				for (var i = 0; i < colliderLookups.Length; i++) {
 					state.TransformKinematicColliders(colliderLookups[i], matrix);
@@ -1166,7 +1167,7 @@ namespace VisualPinball.Unity
 			ProcessHeldKinematicPoses(currentTimeUsec);
 			ProcessKinematicOctreeReturns(currentTimeUsec);
 
-			var state = _ctx.CreateState();
+			ref var state = ref _ctx.UpdateState();
 
 			// Rebuild kinematic octree only when transforms have changed.
 			if (_ctx.KinematicOctreeDirty) {

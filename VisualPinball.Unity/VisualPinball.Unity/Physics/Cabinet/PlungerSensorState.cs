@@ -163,32 +163,32 @@ namespace VisualPinball.Unity
 			Configure(positionMapped, velocityMapped);
 		}
 
-		public bool IsPositionMapped => _positionMapped != 0;
-		public bool IsVelocityMapped => _velocityMapped != 0;
+		public readonly bool IsPositionMapped => _positionMapped != 0;
+		public readonly bool IsVelocityMapped => _velocityMapped != 0;
 
 		/// <summary>True for ten seconds after the plunger last left its rest position.</summary>
-		public bool IsActive => _deactivationDelay > 0;
+		public readonly bool IsActive => _deactivationDelay > 0;
 
 		/// <summary>Filtered position in p.u.</summary>
-		public float RawPosition => _position;
+		public readonly float RawPosition => _position;
 
 		/// <summary>Filtered velocity in p.u./s.</summary>
-		public float RawVelocity => _emaVelocity.Value;
+		public readonly float RawVelocity => _emaVelocity.Value;
 
 		/// <summary>Latest position reading, as mapped, before filtering.</summary>
-		public float PositionReading => _positionValue;
+		public readonly float PositionReading => _positionValue;
 
 		/// <summary>Latest velocity reading, as mapped.</summary>
-		public float VelocityReading => _velocityValue;
+		public readonly float VelocityReading => _velocityValue;
 
-		public bool HasPositionReading => _hasPositionValue != 0;
-		public int PendingCount => _pendingCount;
+		public readonly bool HasPositionReading => _hasPositionValue != 0;
+		public readonly int PendingCount => _pendingCount;
 
 		/// <summary>Number of times staging overflowed and reset the clock.</summary>
-		public int OverflowCount => _overflowCount;
+		public readonly int OverflowCount => _overflowCount;
 
 		/// <summary>Number of clock resets, for any reason.</summary>
-		public int ClockResetCount => _clockResetCount;
+		public readonly int ClockResetCount => _clockResetCount;
 
 		/// <summary>
 		/// Sets the mapped channels and clears all state, including activation.
@@ -424,15 +424,18 @@ namespace VisualPinball.Unity
 		/// the highest position of the last 100 ms is assumed, which yields the
 		/// same speed a keyboard plunger pulled that far would.
 		/// </remarks>
-		public float GetHitVelocity(float restPos)
+		public readonly float GetHitVelocity(float restPos)
 		{
 			if (_velocityMapped != 0) {
 				return _velocityValue * (1f - restPos);
 			}
 
-			var releaseApex = _prevPosition[0];
-			for (var i = 1; i < PositionHistoryLength; i++) {
-				releaseApex = math.max(releaseApex, _prevPosition[i]);
+			float releaseApex;
+			fixed (float* prevPosition = _prevPosition) {
+				releaseApex = prevPosition[0];
+				for (var i = 1; i < PositionHistoryLength; i++) {
+					releaseApex = math.max(releaseApex, prevPosition[i]);
+				}
 			}
 			if (_position > releaseApex - 0.1f) {
 				return 0f;
@@ -442,14 +445,16 @@ namespace VisualPinball.Unity
 		}
 
 		/// <summary>Highest filtered position of the last 100 ms, in p.u.</summary>
-		public float ReleaseApex
+		public readonly float ReleaseApex
 		{
 			get {
-				var apex = _prevPosition[0];
-				for (var i = 1; i < PositionHistoryLength; i++) {
-					apex = math.max(apex, _prevPosition[i]);
+				fixed (float* prevPosition = _prevPosition) {
+					var apex = prevPosition[0];
+					for (var i = 1; i < PositionHistoryLength; i++) {
+						apex = math.max(apex, prevPosition[i]);
+					}
+					return apex;
 				}
-				return apex;
 			}
 		}
 

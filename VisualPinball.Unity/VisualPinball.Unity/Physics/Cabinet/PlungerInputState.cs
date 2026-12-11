@@ -66,22 +66,22 @@ namespace VisualPinball.Unity
 		private float _rawVelocity;
 
 		/// <summary>Position of the active source in p.u.</summary>
-		public float RawPosition => _position;
+		public readonly float RawPosition => _position;
 
 		/// <summary>Velocity of the active source in p.u./s.</summary>
-		public float RawVelocity => _rawVelocity;
+		public readonly float RawVelocity => _rawVelocity;
 
 		/// <summary>Sensor index the current reading comes from, or <see cref="NoSource"/> / <see cref="ExternalSource"/>.</summary>
-		public int ActiveSourceIndex => _activeSlot switch {
+		public readonly int ActiveSourceIndex => _activeSlot switch {
 			0 => NoSource,
 			-1 => ExternalSource,
 			_ => _activeSlot - 1
 		};
 
 		/// <summary>True if any source currently drives the plunger.</summary>
-		public bool HasSensor => _activeSlot != 0;
+		public readonly bool HasSensor => _activeSlot != 0;
 
-		public bool IsExternalOverride => _externalOverride != 0;
+		public readonly bool IsExternalOverride => _externalOverride != 0;
 
 		/// <summary>
 		/// Sets the number of sensor slots and clears the slots beyond it.
@@ -135,7 +135,7 @@ namespace VisualPinball.Unity
 			UpdateActiveSource();
 		}
 
-		public bool IsSensorEnabled(int index)
+		public readonly bool IsSensorEnabled(int index)
 		{
 			return index switch {
 				0 => _sensorEnabled0 != 0,
@@ -149,7 +149,7 @@ namespace VisualPinball.Unity
 		/// <summary>
 		/// Returns a copy of one sensor slot, for telemetry.
 		/// </summary>
-		public PlungerSensorState GetSensor(int index)
+		public readonly PlungerSensorState GetSensor(int index)
 		{
 			return index switch {
 				0 => Sensor0,
@@ -246,7 +246,7 @@ namespace VisualPinball.Unity
 		/// 0 maps to the rest position, +1 to fully retracted, and the same scale
 		/// continues forward of rest, clamped at fully extended.
 		/// </remarks>
-		public float GetPosition(float restPos)
+		public readonly float GetPosition(float restPos)
 		{
 			return math.saturate(math.lerp(restPos, 1f, _position));
 		}
@@ -254,7 +254,7 @@ namespace VisualPinball.Unity
 		/// <summary>
 		/// Velocity at which the plunger hits a ball, in t.u./s, 0 if none.
 		/// </summary>
-		public float GetHitVelocity(float restPos)
+		public readonly float GetHitVelocity(float restPos)
 		{
 			if (_externalOverride != 0) {
 				return _externalVelocity * (1f - restPos);

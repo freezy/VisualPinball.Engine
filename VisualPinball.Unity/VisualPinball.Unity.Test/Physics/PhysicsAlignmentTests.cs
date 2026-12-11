@@ -349,7 +349,7 @@ namespace VisualPinball.Unity.Test
 			var state = harness.CreateState();
 			var playfield = new GameObject("playfield");
 			try {
-				state.Env = new PhysicsEnv(0, playfield.AddComponent<PlayfieldComponent>(), 1f);
+				state.Env = new PhysicsEnv(0, playfield.AddComponent<PlayfieldComponent>(), 1f).ToStepEnv();
 				SimulateBallContacts(ref state);
 
 				var expectedVelocity = (a.Mass * a.Velocity + b.Mass * b.Velocity) / (a.Mass + b.Mass);
@@ -397,7 +397,7 @@ namespace VisualPinball.Unity.Test
 					harness.Balls.Add(ball.Id, ball);
 				}
 				var state = harness.CreateState();
-				state.Env = env;
+				state.Env = env.ToStepEnv();
 				SimulateBallContacts(ref state, hasFloor: true);
 
 				Assert.That(harness.Balls[1].Position.z, Is.GreaterThanOrEqualTo(25f - PhysicsConstants.PhysTouch));
@@ -436,7 +436,7 @@ namespace VisualPinball.Unity.Test
 					harness.Balls.Add(ball.Id, ball);
 				}
 				var state = harness.CreateState();
-				state.Env = env;
+				state.Env = env.ToStepEnv();
 				SimulateBallContacts(ref state, hasFloor: true);
 
 				Assert.That(harness.Balls[1].Velocity.y, Is.LessThanOrEqualTo(Tolerance), "the stop holds the first ball");

@@ -1,4 +1,4 @@
-﻿// Visual Pinball Engine
+// Visual Pinball Engine
 // Copyright (C) 2023 freezy and VPE Team
 //
 // This program is free software: you can redistribute it and/or modify
@@ -27,7 +27,7 @@ namespace VisualPinball.Unity
 {
 	internal struct PhysicsState
 	{
-		internal PhysicsEnv Env;
+		internal PhysicsStepEnv Env;
 		internal RollingPhysicsState Rolling;
 
 		/// <summary>
@@ -118,7 +118,7 @@ namespace VisualPinball.Unity
 		/// <para><c>int</c> is the <see cref="ColliderComponent{TData,TMainComponent}.ItemId"/> of the collider.</para>
 		/// <para><c>float4x4</c> LocalToPlayfieldMatrixInVpx of the item.</para>
 		/// </remarks>
-		private readonly NativeParallelHashMap<int, float4x4> _nonTransformableColliderTransforms;
+		private NativeParallelHashMap<int, float4x4> _nonTransformableColliderTransforms;
 
 		/// <summary>
 		/// Maps an item ID to a list of collider IDs that reference this item, for all kinematic items.
@@ -173,7 +173,7 @@ namespace VisualPinball.Unity
 		[MarshalAs(UnmanagedType.U1)]
 		internal bool SwapBallCollisionHandling;
 
-		public PhysicsState(ref PhysicsEnv env, ref NativeOctree<int> octree, ref NativeColliders colliders,
+		public PhysicsState(in PhysicsStepEnv env, ref NativeOctree<int> octree, ref NativeColliders colliders,
 			ref NativeColliders kinematicColliders, ref NativeColliders kinematicCollidersAtIdentity,
 			ref NativeParallelHashMap<int, float4x4> kinematicTransforms,
 			ref NativeParallelHashMap<int, float4x4> kinematicTargetTransforms,
@@ -195,8 +195,44 @@ namespace VisualPinball.Unity
 			ref NativeParallelHashSet<int> kinematicItemsOutOfOctree,
 			ref NativeParallelHashMap<int, Aabb> kinematicMovingItemBounds)
 		{
+			this = default;
+			var rolling = default(RollingPhysicsState);
+			Update(in env, in rolling, in octree, in colliders, in kinematicColliders, in kinematicCollidersAtIdentity,
+				in kinematicTransforms, in kinematicTargetTransforms, in nonTransformableColliderTransforms,
+				in kinematicColliderLookups, in eventQueue, in insideOfs, in balls, in bumperStates, in dropTargetStates,
+				in flipperStates, in gateStates, in hitTargetStates, in kickerStates, in magnetStates,
+				in plungerStates, in spinnerStates, in springHingeStates, in surfaceStates, in turntableStates,
+				in triggerStates, in disabledCollisionItems, swapBallCollisionHandling,
+				in elasticityOverVelocityLUTs, in frictionOverVelocityLUTs, in kinematicVelocities,
+				in kinematicItemsOutOfOctree, in kinematicMovingItemBounds);
+		}
+
+		internal void Update(in PhysicsStepEnv env, in RollingPhysicsState rolling,
+			in NativeOctree<int> octree, in NativeColliders colliders,
+			in NativeColliders kinematicColliders, in NativeColliders kinematicCollidersAtIdentity,
+			in NativeParallelHashMap<int, float4x4> kinematicTransforms,
+			in NativeParallelHashMap<int, float4x4> kinematicTargetTransforms,
+			in NativeParallelHashMap<int, float4x4> nonTransformableColliderTransforms,
+			in NativeParallelHashMap<int, NativeColliderIds> kinematicColliderLookups,
+			in NativeQueue<EventData>.ParallelWriter eventQueue,
+			in InsideOfs insideOfs, in NativeParallelHashMap<int, BallState> balls,
+			in NativeParallelHashMap<int, BumperState> bumperStates, in NativeParallelHashMap<int, DropTargetState> dropTargetStates,
+			in NativeParallelHashMap<int, FlipperState> flipperStates, in NativeParallelHashMap<int, GateState> gateStates,
+			in NativeParallelHashMap<int, HitTargetState> hitTargetStates, in NativeParallelHashMap<int, KickerState> kickerStates,
+			in NativeParallelHashMap<int, MagnetState> magnetStates,
+			in NativeParallelHashMap<int, PlungerState> plungerStates, in NativeParallelHashMap<int, SpinnerState> spinnerStates,
+			in NativeParallelHashMap<int, SpringHingeState> springHingeStates,
+			in NativeParallelHashMap<int, SurfaceState> surfaceStates, in NativeParallelHashMap<int, TurntableState> turntableStates,
+			in NativeParallelHashMap<int, TriggerState> triggerStates,
+			in NativeParallelHashSet<int> disabledCollisionItems, bool swapBallCollisionHandling,
+			in NativeParallelHashMap<int, FixedList512Bytes<float>> elasticityOverVelocityLUTs,
+			in NativeParallelHashMap<int, FixedList512Bytes<float>> frictionOverVelocityLUTs,
+			in NativeParallelHashMap<int, KinematicVelocityState> kinematicVelocities,
+			in NativeParallelHashSet<int> kinematicItemsOutOfOctree,
+			in NativeParallelHashMap<int, Aabb> kinematicMovingItemBounds)
+		{
 			Env = env;
-			Rolling = default;
+			Rolling = rolling;
 			Octree = octree;
 			Colliders = colliders;
 			KinematicColliders = kinematicColliders;

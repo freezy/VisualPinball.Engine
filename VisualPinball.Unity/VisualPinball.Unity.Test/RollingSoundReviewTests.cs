@@ -118,7 +118,7 @@ namespace VisualPinball.Unity.Test
 				var colliders = new NativeColliders(ref references,Allocator.Temp);
 				try {
 					var state=harness.CreateState(); if(kinematic)state.KinematicColliders=colliders;else state.Colliders=colliders;
-					state.Rolling=rolling;state.DisabledCollisionItems=disabled;state.Env=new PhysicsEnv(0,playfield.AddComponent<PlayfieldComponent>(),.5f);
+					state.Rolling=rolling;state.DisabledCollisionItems=disabled;state.Env=new PhysicsEnv(0,playfield.AddComponent<PlayfieldComponent>(),.5f).ToStepEnv();
 					rolling.SupportFrames[99]=new RollingSupportFrame { LocalDirection=new float3(1,0,0),StaticDirection=currentTransform ? new float3(0,0,1) : new float3(0,0,-1) };
 					if(currentTransform)harness.KinematicTransforms[99]=float4x4.RotateY(math.PI/2);
 					harness.Balls[1]=new BallState { Id=1,Radius=25,Mass=1,Position=new float3(0,0,25),Velocity=new float3(10,0,0) };rolling.RegisterBall(1,1);
