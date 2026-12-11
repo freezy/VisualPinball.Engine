@@ -15,6 +15,7 @@
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Threading;
 using NUnit.Framework;
@@ -23,6 +24,7 @@ using UnityEngine;
 using UnityEngine.Events;
 using UnityEngine.Rendering;
 using UnityEngine.Splines;
+using UnityEngine.TestTools;
 using Object = UnityEngine.Object;
 
 namespace VisualPinball.Unity.Test
@@ -41,6 +43,20 @@ namespace VisualPinball.Unity.Test
 
 		[TearDown]
 		public void TearDown()
+		{
+			CleanupTrackedObjects();
+		}
+
+		[UnityTearDown]
+		public IEnumerator LeavePlayModeAfterEachTest()
+		{
+			if (Application.isPlaying) {
+				CleanupTrackedObjects();
+				yield return new ExitPlayMode();
+			}
+		}
+
+		private void CleanupTrackedObjects()
 		{
 			for (var i = _cleanup.Count - 1; i >= 0; i--) {
 				var obj = _cleanup[i];
@@ -1614,6 +1630,194 @@ namespace VisualPinball.Unity.Test
 			Assert.That(ownedMesh == null, Is.True);
 			Assert.That(container == null, Is.True, "Container moved outside the table must still be destroyed when table owner is destroyed.");
 			Assert.That(r1 != null && r1.enabled, Is.True, "Surviving source renderer moved outside the table must be re-enabled.");
+		}
+
+		[UnityTest]
+		public IEnumerator PlayMode_RestoreAndSameFrameReconsolidation_RestoresImmediatelyAndDestroysOldAssetsNextFrame()
+		{
+			Assert.That(Application.isPlaying, Is.False);
+			yield return new EnterPlayMode();
+			Assert.That(Application.isPlaying, Is.True);
+
+			try {
+				var table = Track(new GameObject("PlayModeRestoreTable"));
+				var mat = CreateSafeMaterial("PlayModeSharedMat");
+				var mesh = CreateQuadMesh("PlayModeQuad");
+				var r1 = AddStaticChild(table.transform, "Static1", mesh, mat, new Vector3(0.01f, 0f, 0f));
+				var r2 = AddStaticChild(table.transform, "Static2", mesh, mat, new Vector3(0.02f, 0f, 0f));
+
+				var first = StaticMeshConsolidator.Consolidate(table, new StaticMeshConsolidationOptions {
+					CellSize = 1f,
+					MarkNoLongerReadable = false,
+				});
+				Assert.That(first.ConsolidatedRenderers, Is.EqualTo(2));
+				Assert.That(first.CreatedChunks, Is.EqualTo(1));
+
+				var owner = table.GetComponent<StaticMeshConsolidationOwner>();
+				Assert.That(owner, Is.Not.Null);
+				var firstMesh = owner.OwnedMeshes[0];
+				var firstContainer = owner.OwnedContainers[0];
+				var firstChunkRenderer = firstContainer.GetComponentInChildren<MeshRenderer>(true);
+				Assert.That(firstMesh != null && firstContainer != null && firstChunkRenderer != null, Is.True);
+				Assert.That(r1.enabled || r2.enabled, Is.False);
+				Assert.That(firstContainer.activeSelf && firstChunkRenderer.enabled, Is.True);
+
+				// RestoreAndDispose in PlayMode must synchronously restore sources and deactivate old chunks,
+				// while deferring Mesh and container destruction until end of frame.
+				owner.RestoreAndDispose();
+				Assert.That(owner.IsConsolidated, Is.False);
+				Assert.That(r1.enabled && r2.enabled, Is.True, "Sources must be re-enabled immediately on the same frame.");
+				Assert.That(firstContainer.activeSelf, Is.False, "Old chunk container must be deactivated immediately to prevent same-frame double-rendering.");
+				Assert.That(firstChunkRenderer.enabled, Is.False, "Old chunk renderer must be disabled immediately.");
+				Assert.That(firstMesh != null && firstContainer != null, Is.True, "PlayMode Destroy is deferred until end of frame.");
+
+				// Same-frame reconsolidation must ignore the pending-destroy container and create fresh assets.
+				var second = StaticMeshConsolidator.Consolidate(table, new StaticMeshConsolidationOptions {
+					CellSize = 1f,
+					MarkNoLongerReadable = false,
+				});
+				Assert.That(second.ConsolidatedRenderers, Is.EqualTo(2));
+				Assert.That(second.CreatedChunks, Is.EqualTo(1));
+				Assert.That(r1.enabled || r2.enabled, Is.False);
+
+				var secondMesh = owner.OwnedMeshes[0];
+				var secondContainer = owner.OwnedContainers[0];
+				Assert.That(secondMesh != null && secondMesh != firstMesh, Is.True);
+				Assert.That(secondContainer != null && secondContainer != firstContainer, Is.True);
+				Assert.That(secondContainer.activeInHierarchy, Is.True);
+
+				yield return null;
+
+				Assert.That(firstMesh == null, Is.True, "Old merged Mesh must be destroyed after the frame completes.");
+				Assert.That(firstContainer == null, Is.True, "Old chunk container must be destroyed after the frame completes.");
+				Assert.That(secondMesh != null, Is.True, "Reconsolidated Mesh must remain alive.");
+				Assert.That(secondContainer != null && secondContainer.activeInHierarchy, Is.True, "Reconsolidated container must remain active.");
+			} finally {
+				CleanupTrackedObjects();
+			}
+
+			yield return new ExitPlayMode();
+			Assert.That(Application.isPlaying, Is.False);
+		}
+
+		[UnityTest]
+		public IEnumerator PlayMode_DirectOwnerDestroy_RestoresRenderersImmediatelyOnDestroyAndCleansUpAssetsNextFrame()
+		{
+			Assert.That(Application.isPlaying, Is.False);
+			yield return new EnterPlayMode();
+			Assert.That(Application.isPlaying, Is.True);
+
+			try {
+				var table = Track(new GameObject("PlayModeOwnerDestroyTable"));
+				var mat = CreateSafeMaterial("PlayModeSharedMat");
+				var mesh = CreateQuadMesh("PlayModeQuad");
+				var r1 = AddStaticChild(table.transform, "Static1", mesh, mat, new Vector3(0.01f, 0f, 0f));
+				var r2 = AddStaticChild(table.transform, "Static2", mesh, mat, new Vector3(0.02f, 0f, 0f));
+
+				var cabinetGo = new GameObject("CabinetScope");
+				cabinetGo.transform.SetParent(table.transform, false);
+				cabinetGo.AddComponent<CabinetComponent>();
+				var c1 = AddStaticChild(cabinetGo.transform, "Cab1", mesh, mat, new Vector3(0.03f, 0f, 0f));
+				var c2 = AddStaticChild(cabinetGo.transform, "Cab2", mesh, mat, new Vector3(0.04f, 0f, 0f));
+
+				var result = StaticMeshConsolidator.Consolidate(table, new StaticMeshConsolidationOptions {
+					CellSize = 1f,
+					MarkNoLongerReadable = false,
+				});
+				Assert.That(result.CreatedChunks, Is.EqualTo(2));
+				Assert.That(r1.enabled || r2.enabled || c1.enabled || c2.enabled, Is.False,
+					"All four consolidated source renderers must be disabled before owner destruction.");
+
+				var owner = table.GetComponent<StaticMeshConsolidationOwner>();
+				var rootMesh = owner.OwnedMeshes[0];
+				var cabMesh = owner.OwnedMeshes[1];
+				var rootContainer = table.transform.Find(StaticMeshConsolidator.BatchContainerName)?.gameObject;
+				var cabContainer = cabinetGo.transform.Find(StaticMeshConsolidator.BatchContainerName)?.gameObject;
+				var rootChunkRenderer = rootContainer != null ? rootContainer.GetComponentInChildren<MeshRenderer>(true) : null;
+				var cabChunkRenderer = cabContainer != null ? cabContainer.GetComponentInChildren<MeshRenderer>(true) : null;
+				Assert.That(rootContainer != null && cabContainer != null && rootChunkRenderer != null && cabChunkRenderer != null, Is.True);
+
+				// Hide the cabinet scope before destroying only the owner component via PlayMode Destroy().
+				cabinetGo.SetActive(false);
+				Object.Destroy(owner);
+
+				// First frame: Unity executes deferred Destroy(owner) -> owner.OnDestroy() runs.
+				yield return null;
+
+				Assert.That(owner == null, Is.True);
+				Assert.That(r1.enabled && r2.enabled, Is.True, "Root source renderers must be restored as soon as owner OnDestroy runs.");
+				Assert.That(c1.enabled && c2.enabled, Is.True, "Hidden cabinet source renderers must be restored as soon as owner OnDestroy runs.");
+				if (rootContainer != null) {
+					Assert.That(rootContainer.activeSelf, Is.False, "Root batch container must be deactivated immediately when owner OnDestroy runs.");
+				}
+				if (rootChunkRenderer != null) {
+					Assert.That(rootChunkRenderer.enabled, Is.False);
+				}
+				if (cabContainer != null) {
+					Assert.That(cabContainer.activeSelf, Is.False, "Hidden scope container must be deactivated immediately when owner OnDestroy runs.");
+				}
+				if (cabChunkRenderer != null) {
+					Assert.That(cabChunkRenderer.enabled, Is.False);
+				}
+
+				// Second frame: deferred Destroy(container) and Destroy(mesh) queued from inside OnDestroy complete.
+				yield return null;
+
+				Assert.That(rootMesh == null && cabMesh == null, Is.True, "All owned merged Meshes must be destroyed after the next frame.");
+				Assert.That(rootContainer == null && cabContainer == null, Is.True, "All owned chunk containers must be destroyed after the next frame.");
+				Assert.That(table.transform.Find(StaticMeshConsolidator.BatchContainerName), Is.Null);
+				Assert.That(cabinetGo.transform.Find(StaticMeshConsolidator.BatchContainerName), Is.Null);
+			} finally {
+				CleanupTrackedObjects();
+			}
+
+			yield return new ExitPlayMode();
+			Assert.That(Application.isPlaying, Is.False);
+		}
+
+		[UnityTest]
+		public IEnumerator PlayMode_UnloadInactiveTable_DestroysOwnedMeshesAndContainersAfterNextFrame()
+		{
+			Assert.That(Application.isPlaying, Is.False);
+			yield return new EnterPlayMode();
+			Assert.That(Application.isPlaying, Is.True);
+
+			try {
+				var table = Track(new GameObject("PlayModeInactiveUnloadTable"));
+				var mat = CreateSafeMaterial("PlayModeSharedMat");
+				var mesh = CreateQuadMesh("PlayModeQuad");
+				var r1 = AddStaticChild(table.transform, "Static1", mesh, mat, new Vector3(0.01f, 0f, 0f));
+				var r2 = AddStaticChild(table.transform, "Static2", mesh, mat, new Vector3(0.02f, 0f, 0f));
+
+				var result = StaticMeshConsolidator.Consolidate(table, new StaticMeshConsolidationOptions {
+					CellSize = 1f,
+					MarkNoLongerReadable = false,
+				});
+				Assert.That(result.CreatedChunks, Is.EqualTo(1));
+
+				var owner = table.GetComponent<StaticMeshConsolidationOwner>();
+				var ownedMesh = owner.OwnedMeshes[0];
+				var container = owner.OwnedContainers[0];
+				Assert.That(r1.enabled || r2.enabled, Is.False);
+				Assert.That(ownedMesh != null && container != null, Is.True);
+
+				// Deactivate the table before unloading via PlayMode Destroy(table).
+				table.SetActive(false);
+				Object.Destroy(table);
+
+				// First frame: table and child container are destroyed and owner.OnDestroy() queues Destroy(ownedMesh).
+				yield return null;
+				Assert.That(table == null && container == null, Is.True);
+
+				// Second frame: deferred Destroy(ownedMesh) queued inside OnDestroy completes.
+				yield return null;
+				Assert.That(ownedMesh == null, Is.True, "Owned merged Mesh must be destroyed with zero leaks after unloading an inactive table in PlayMode.");
+			} finally {
+				CleanupTrackedObjects();
+			}
+
+			yield return new ExitPlayMode();
+			Assert.That(Application.isPlaying, Is.False);
 		}
 
 		[Test]
