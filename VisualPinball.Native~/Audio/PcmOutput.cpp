@@ -92,7 +92,7 @@ struct Output {
 	vpe::ExclusiveRecovery recovery{}; // render thread only: exclusive/demotion/step-up state
 	UINT32 requestedFrames = 0; // exclusive period in frames, 0 for the device's minimum
 	vpe::ExclusivePace pace{}; // render thread only: detects under- or over-clocked exclusive periods
-	std::atomic<int> activeExclusive{0}; // 1 while playing exclusively, 0 while shared
+	std::atomic<int> activeExclusive{2}; // 1 while playing exclusively, 0 while shared, 2 while no endpoint is open
 	std::atomic<int> paused{0};
 	std::atomic<int> opened{0}; // 1 when the first device open succeeded, -1 when it failed
 	std::atomic<unsigned> error{0}; // last failing HRESULT, exact (the float metric rounds it)
@@ -279,7 +279,7 @@ struct Output {
 		opened.store(SUCCEEDED(hr) || waits ? 1 : -1, std::memory_order_release);
 		SetEvent(ready);
 		std::vector<float> scratch(static_cast<size_t>(rate / 100) * 2);
-		auto close = [&] { stream.Close(); if (tap >= 0) VpePcmTapAttach(context, tap, 0); }; // a tap without a device is silent
+		auto close = [&] { activeExclusive.store(2, std::memory_order_release); stream.Close(); if (tap >= 0) VpePcmTapAttach(context, tap, 0); }; // a tap without a device is silent
 		ULONGLONG nextDeviceCheck = GetTickCount64() + 1000, nextRetry = 0;
 		bool running = SUCCEEDED(hr) || waits;
 		while (running) {
@@ -360,7 +360,11 @@ struct Output {
 			}
 			if (FAILED(hr) || (wanted.empty() && now >= nextDeviceCheck && DefaultChanged(enumerator, stream.device))) {
 				// Device lost or the user picked another default output: follow it like Unity does.
-				if (FAILED(hr)) Set(LastError, static_cast<float>(static_cast<unsigned>(hr))); error.store(static_cast<unsigned>(hr));
+				if (FAILED(hr)) {
+					if (signaled != WAIT_TIMEOUT) recovery.OnDeviceLost();
+					Set(LastError, static_cast<float>(static_cast<unsigned>(hr)));
+				}
+				error.store(static_cast<unsigned>(hr));
 				close(); nextRetry = 0;
 			}
 			if (now >= nextDeviceCheck) nextDeviceCheck = now + 1000;
@@ -399,7 +403,7 @@ void* Create(void* context, int rate, int paused, int mode, int bufferFrames, co
 		output->wanted.resize(static_cast<size_t>(length) - 1);
 		MultiByteToWideChar(CP_UTF8, 0, deviceId, -1, output->wanted.data(), length);
 	}
-	output->recovery.Init(mode == 1, demote); output->activeExclusive.store(mode == 1 ? 1 : 0, std::memory_order_relaxed);
+	output->recovery.Init(mode == 1, demote); output->activeExclusive.store(2, std::memory_order_relaxed);
 	output->requestedFrames = static_cast<UINT32>(bufferFrames);
 	for (auto& metric : output->metrics) metric.store(0);
 	output->Set(Rate, static_cast<float>(rate));

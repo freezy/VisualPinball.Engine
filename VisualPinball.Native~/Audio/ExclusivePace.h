@@ -95,6 +95,7 @@ struct ExclusivePace {
 struct ExclusiveRecovery {
 	static constexpr std::int64_t SafePeriod100ns = 100000; // 10 ms
 	static constexpr int UnhealthyTimeoutLimit = 2;
+	static constexpr int HealthyWindowsToClearStall = 4; // ~1 s of uninterrupted healthy playback
 
 	enum class Action { Keep, ReopenExclusive, DemoteShared };
 
@@ -104,7 +105,7 @@ struct ExclusiveRecovery {
 	std::int64_t floor100ns = 0;
 	bool stepUpPending = false;
 	bool stepUpRejected = false;
-	bool sustained = false;
+	int healthyWindows = 0;
 	int unhealthyTimeouts = 0;
 	std::wstring trackedDevice;
 
@@ -116,7 +117,7 @@ struct ExclusiveRecovery {
 		floor100ns = 0;
 		stepUpPending = false;
 		stepUpRejected = false;
-		sustained = false;
+		healthyWindows = 0;
 		unhealthyTimeouts = 0;
 		trackedDevice.clear();
 	}
@@ -130,7 +131,7 @@ struct ExclusiveRecovery {
 			floor100ns = 0;
 			stepUpPending = false;
 			stepUpRejected = false;
-			sustained = false;
+			healthyWindows = 0;
 			unhealthyTimeouts = 0;
 		}
 	}
@@ -144,19 +145,28 @@ struct ExclusiveRecovery {
 
 	void OnExclusiveOpened()
 	{
-		sustained = false;
+		healthyWindows = 0;
 	}
 
 	void OnExclusiveHealthyWindow()
 	{
-		sustained = true;
-		unhealthyTimeouts = 0;
 		stepUpPending = false;
+		if (++healthyWindows >= HealthyWindowsToClearStall) {
+			unhealthyTimeouts = 0;
+		}
+	}
+
+	// Clears stall history on actual device loss while preserving it across WAIT_TIMEOUT reopens.
+	void OnDeviceLost()
+	{
+		healthyWindows = 0;
+		unhealthyTimeouts = 0;
 	}
 
 	Action FailPendingStepUp()
 	{
 		stepUpPending = false;
+		healthyWindows = 0;
 		unhealthyTimeouts = 0;
 		if (demote) {
 			exclusive = false;
@@ -175,11 +185,13 @@ struct ExclusiveRecovery {
 		if (!stepUpRejected && actualDuration100ns < fallback && floor100ns < fallback) {
 			floor100ns = fallback;
 			stepUpPending = true;
+			healthyWindows = 0;
 			unhealthyTimeouts = 0;
 			return Action::ReopenExclusive;
 		}
 		if (demote) {
 			exclusive = false;
+			healthyWindows = 0;
 			unhealthyTimeouts = 0;
 			return Action::DemoteShared;
 		}
@@ -187,10 +199,12 @@ struct ExclusiveRecovery {
 	}
 
 	// Called when an open exclusive stream hits WAIT_TIMEOUT.
-	// If consecutive opens stall before completing a single healthy window, escalate or roll back instead of looping.
+	// An isolated timeout retries once, while recurring stalls (even after a brief healthy window) escalate or roll
+	// back until sustained uninterrupted playback clears the stall history.
 	Action OnExclusiveTimeout(std::int64_t actualDuration100ns, std::int64_t defaultPeriod100ns)
 	{
-		if (!exclusive || sustained) return Action::Keep;
+		if (!exclusive) return Action::Keep;
+		healthyWindows = 0;
 		if (++unhealthyTimeouts < UnhealthyTimeoutLimit) return Action::Keep;
 		unhealthyTimeouts = 0;
 		if (stepUpPending) return FailPendingStepUp();
@@ -209,6 +223,7 @@ struct ExclusiveRecovery {
 		if (demote && standardDemoteError) {
 			exclusive = false;
 			stepUpPending = false;
+			healthyWindows = 0;
 			unhealthyTimeouts = 0;
 			return true;
 		}

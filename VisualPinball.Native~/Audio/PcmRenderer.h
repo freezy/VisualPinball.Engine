@@ -109,4 +109,5 @@ VPE_PCM_API unsigned VpePcmOutputLastError();
 // seconds of the first and last underrun since creation, longest gap between device wake-ups in ms.
 VPE_PCM_API int VpePcmOutputMetrics(void* output, float* values, int count);
 // Whether a live output is currently running in exclusive mode (1) or shared mode (0); -1 when null or unsupported.
+// Returns 1 while the open WASAPI output is playing exclusively, 0 while shared, 2 while no endpoint is open (reconnecting), or -1 if null/unsupported.
 VPE_PCM_API int VpePcmOutputIsExclusive(void* output);

@@ -479,6 +479,8 @@ namespace VisualPinball.Unity
 			}
 		}
 
+		private bool _deviceReconnecting;
+
 		/// <summary>
 		/// Reopens the output with the current <see cref="OutputMode"/>, <see cref="AsioDriver"/> and
 		/// <see cref="OutputBufferFrames"/>, without reloading the table. Main thread only.
@@ -486,6 +488,7 @@ namespace VisualPinball.Unity
 		public void ReopenOutput()
 		{
 			if (_session == null || _session.Context == IntPtr.Zero) return;
+			_deviceReconnecting = false;
 			_session.StopTapOutputs();
 			_session.StopDeviceOutput();
 			DestroyCarrier();
@@ -496,11 +499,13 @@ namespace VisualPinball.Unity
 
 		private void UpdateStatus()
 		{
+			var reconnecting = _session.HasDeviceOutput && ActiveOutputMode != PcmOutputMode.Asio && _deviceReconnecting;
 			var output = !_session.HasDeviceOutput ? "Unity output"
 				: ActiveOutputMode == PcmOutputMode.Asio ? "ASIO output (" + AsioDriver + ")"
+				: reconnecting ? "reconnecting output"
 				: ActiveOutputMode == PcmOutputMode.Exclusive ? "exclusive output" : "low-latency output";
 			// Exclusive can't take a device that Unity's own output is using during play; it usually can when a table loads.
-			var requested = OutputMode != PcmOutputMode.Shared && ActiveOutputMode != OutputMode
+			var requested = !reconnecting && OutputMode != PcmOutputMode.Shared && ActiveOutputMode != OutputMode
 				? " (" + (OutputMode == PcmOutputMode.Asio ? "ASIO" : "exclusive") + " output unavailable, retried when the next table loads)" : "";
 			if (_extraDevices > 0) output += " and " + _extraDevices + (_extraDevices == 1 ? " more device" : " more devices");
 			Status = "Central stereo PCM, " + output + requested + (_session.ProcessingSupported ? "; stereo DSP available" : " (dry); update native plugin to enable effects");
@@ -540,12 +545,20 @@ namespace VisualPinball.Unity
 			if (_callback) Volatile.Write(ref _callback.Paused, paused ? 1 : 0);
 			if (_output && !_output.isPlaying) _output.Play(); // AudioSettings.Reset can stop the carrier; it ignores the listener's pause, the graph pauses game voices itself
 			_session.DeviceOutputMetrics(_outputMetrics);
-			var liveExclusive = _session.DeviceOutputIsExclusive;
-			if (liveExclusive.HasValue) {
-				var liveMode = liveExclusive.Value ? PcmOutputMode.Exclusive : PcmOutputMode.Shared;
-				if (ActiveOutputMode != PcmOutputMode.Asio && ActiveOutputMode != liveMode) {
-					ActiveOutputMode = liveMode;
-					UpdateStatus();
+			var liveState = _session.DeviceOutputModeState;
+			if (ActiveOutputMode != PcmOutputMode.Asio && liveState >= 0) {
+				if (liveState == 2) {
+					if (!_deviceReconnecting) {
+						_deviceReconnecting = true;
+						UpdateStatus();
+					}
+				} else {
+					var liveMode = liveState != 0 ? PcmOutputMode.Exclusive : PcmOutputMode.Shared;
+					if (_deviceReconnecting || ActiveOutputMode != liveMode) {
+						_deviceReconnecting = false;
+						ActiveOutputMode = liveMode;
+						UpdateStatus();
+					}
 				}
 			}
 			WatchTapOutputs();
@@ -666,6 +679,7 @@ namespace VisualPinball.Unity
 			Active.Remove(this);
 			AudioSettings.OnAudioConfigurationChanged -= ConfigurationChanged;
 			_rom?.Dispose(); _rom = null; _romAttempted = false;
+			_deviceReconnecting = false;
 			foreach (var stream in _streams) stream.Detach();
 			_streams.Clear();
 			SoundPlayback.StopOwner(this);

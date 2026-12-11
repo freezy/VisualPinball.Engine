@@ -652,6 +652,29 @@ int main(int argc, char** argv) {
 		Check(rec.exclusive && rec.floor100ns == 0 && !rec.stepUpPending, "switching to replacement default restores exclusive attempt");
 		Check(rec.DurationFor(L"replacement", 0, 30000) == 30000, "replacement default starts at its own minimum");
 
+		// Recovery policy: recurring timeouts after a single healthy window escalate instead of reopening forever.
+		rec.Init(true, true);
+		rec.DurationFor(L"devA", 0, 30000); rec.OnExclusiveOpened(); rec.OnExclusiveHealthyWindow();
+		Check(rec.OnExclusiveTimeout(30000, 100000) == vpe::ExclusiveRecovery::Action::Keep && rec.exclusive, "first timeout after one healthy window retries once");
+		rec.OnExclusiveOpened(); rec.OnExclusiveHealthyWindow();
+		Check(rec.OnExclusiveTimeout(30000, 100000) == vpe::ExclusiveRecovery::Action::ReopenExclusive && rec.floor100ns == 100000, "second recurring timeout after brief healthy window steps up");
+
+		// Recovery policy: sustained uninterrupted playback clears stall history so a later isolated timeout retries.
+		rec.Init(true, true);
+		rec.DurationFor(L"devA", 0, 100000); rec.OnExclusiveOpened();
+		Check(rec.OnExclusiveTimeout(100000, 100000) == vpe::ExclusiveRecovery::Action::Keep && rec.exclusive, "isolated timeout retries");
+		rec.OnExclusiveOpened();
+		for (int i = 0; i < vpe::ExclusiveRecovery::HealthyWindowsToClearStall; ++i) rec.OnExclusiveHealthyWindow();
+		Check(rec.OnExclusiveTimeout(100000, 100000) == vpe::ExclusiveRecovery::Action::Keep && rec.exclusive, "timeout after sustained uninterrupted playback retries again instead of demoting");
+
+		// Recovery policy: actual device loss clears timeout streak so a single timeout after returning does not demote.
+		rec.Init(true, true);
+		rec.DurationFor(L"devA", 0, 100000); rec.OnExclusiveOpened();
+		Check(rec.OnExclusiveTimeout(100000, 100000) == vpe::ExclusiveRecovery::Action::Keep && rec.exclusive, "first timeout before device loss retries");
+		rec.OnExclusiveOpened(); rec.OnDeviceLost();
+		rec.OnExclusiveOpened();
+		Check(rec.OnExclusiveTimeout(100000, 100000) == vpe::ExclusiveRecovery::Action::Keep && rec.exclusive, "timeout after intervening device loss does not immediately demote");
+
 		Check(VpePcmOutputIsExclusive(nullptr) == -1, "null output handle reports -1 exclusive state");
 	}
 	std::printf("Passed %d PCM renderer checks\n",checks);
