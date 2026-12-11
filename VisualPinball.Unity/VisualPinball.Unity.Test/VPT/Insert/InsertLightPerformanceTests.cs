@@ -335,8 +335,8 @@ namespace VisualPinball.Unity.Test
 			Assert.That(InsertLightManager.ActiveFadeCount, Is.EqualTo(1), "Fade down must register in ActiveFadeCount on flush.");
 			Assert.That(runtimeBody.GetFloat("_InsertLampLevel"), Is.LessThan(1f), "Fade down must begin decreasing level on first frame.");
 
-			var timeout = 0;
-			while (InsertLightManager.ActiveFadeCount > 0 && timeout++ < 240) {
+			var deadline = Time.time + 2f;
+			while (InsertLightManager.ActiveFadeCount > 0 && Time.time < deadline) {
 				yield return null;
 			}
 			Assert.That(InsertLightManager.ActiveFadeCount, Is.Zero, "Fade down must finish and unregister from active fades.");
@@ -348,8 +348,8 @@ namespace VisualPinball.Unity.Test
 			player.SetLamp("63", 255f);
 			yield return null;
 			Assert.That(InsertLightManager.ActiveFadeCount, Is.EqualTo(1), "Fade up must register in ActiveFadeCount on flush.");
-			timeout = 0;
-			while (InsertLightManager.ActiveFadeCount > 0 && timeout++ < 240) {
+			deadline = Time.time + 2f;
+			while (InsertLightManager.ActiveFadeCount > 0 && Time.time < deadline) {
 				yield return null;
 			}
 			Assert.That(InsertLightManager.ActiveFadeCount, Is.Zero);
@@ -1005,6 +1005,7 @@ namespace VisualPinball.Unity.Test
 			var pfMesh = Track(CreatePlanarPlayfieldMesh());
 
 			var root = Track(new GameObject("Swap & Cover Test"));
+			root.SetActive(false);
 			root.AddComponent<TableComponent>();
 			var pfGo = new GameObject("Playfield");
 			pfGo.transform.SetParent(root.transform, false);
@@ -1023,6 +1024,7 @@ namespace VisualPinball.Unity.Test
 			control.TintWithLamp = true;
 			control.LampTint = 0.5f;
 			control.Intensity = 0.8f;
+			root.SetActive(true);
 			control.Apply();
 			yield return null;
 
@@ -1188,6 +1190,7 @@ namespace VisualPinball.Unity.Test
 			go.AddComponent<InsertComponent>();
 			go.GetComponent<MeshRenderer>().sharedMaterial = bodyMat;
 			var control = go.AddComponent<InsertLightComponent>();
+			control.Intensity = 0f;
 			control.State = LampStatus.Off;
 			control.SpillLumens = 2f;
 			control.SpillRange = 0.1f;
