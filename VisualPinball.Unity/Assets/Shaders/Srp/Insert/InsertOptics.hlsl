@@ -4,6 +4,22 @@
 #ifndef VPE_INSERT_OPTICS_INCLUDED
 #define VPE_INSERT_OPTICS_INCLUDED
 
+#ifndef UNITY_BRANCH
+#define UNITY_BRANCH
+#endif
+
+// Hoisted sky hemisphere luminance average published per camera/sky by
+// VpeInsertSkyAverage / HdrpInsertSkyAverage. Either a direct scalar
+// (_VpeSkyAverage > 0) or a 1x1 R32_SFloat texture (_VpeSkyAverageValid > 0.5)
+// may be published; when both are 0 (e.g. Shader Graph Preview, ray tracing,
+// unsupported GPUs, or scenes without the updater), InsertSkyAverage() falls
+// back cleanly to the 5-tap sky cubemap average.
+#if !defined(SHADERGRAPH_PREVIEW) && !defined(SHADER_STAGE_RAY_TRACING)
+float _VpeSkyAverage;
+float _VpeSkyAverageValid;
+TEXTURE2D(_VpeSkyAverageTex);
+#endif
+
 // Read the sky in both pipelines, rather than a local reflection probe.
 // Decode URP's environment texture before comparing room brightness.
 float3 InsertSampleRoom(float3 direction, float mip)
@@ -80,14 +96,27 @@ float InsertSurfaceGrainHeight(float3 cells)
 
 // Ray tracing stages have no screen-space derivatives, so the detail stays
 // fully visible there.
-float InsertDetailVisibility(float3 p)
+float InsertPositionFootprint(float3 p)
+{
+#if defined(SHADER_STAGE_RAY_TRACING)
+    return 0.0;
+#else
+    return max(length(ddx(p)), length(ddy(p)));
+#endif
+}
+
+float InsertDetailVisibilityFromFootprint(float footprint)
 {
 #if defined(SHADER_STAGE_RAY_TRACING)
     return 1.0;
 #else
-    float footprint = max(length(ddx(p)), length(ddy(p)));
     return 1.0 - smoothstep(0.35, 1.0, footprint);
 #endif
+}
+
+float InsertDetailVisibility(float3 p)
+{
+    return InsertDetailVisibilityFromFootprint(InsertPositionFootprint(p));
 }
 
 float InsertPixelWidth(float x)
@@ -232,15 +261,30 @@ float3 InsertRoom(float3 ray, float eta, float blur)
 
 // The sky's average brightness round the insert: its most blurred mip
 // straight up and to the four sides, the hemisphere a groove returns.
+// Uses the hoisted _VpeSkyAverage scalar when published (> 0, clamped >= 1e-6)
+// and falls back to the 5-tap cubemap average in Shader Graph Preview or when
+// no sky-average updater has published a valid value yet.
 float InsertSkyAverage()
 {
-    float3 lum = float3(0.2126, 0.7152, 0.0722);
-    float sum = dot(InsertSampleRoom(float3(0.0, 1.0, 0.0), 6.0), lum)
-        + dot(InsertSampleRoom(float3(1.0, 0.0, 0.0), 6.0), lum)
-        + dot(InsertSampleRoom(float3(-1.0, 0.0, 0.0), 6.0), lum)
-        + dot(InsertSampleRoom(float3(0.0, 0.0, 1.0), 6.0), lum)
-        + dot(InsertSampleRoom(float3(0.0, 0.0, -1.0), 6.0), lum);
-    return max(sum * 0.2, 1e-6);
+    float avg = 0.0;
+#if !defined(SHADERGRAPH_PREVIEW) && !defined(SHADER_STAGE_RAY_TRACING)
+    UNITY_BRANCH
+    if (_VpeSkyAverage > 0.0) {
+        avg = max(_VpeSkyAverage, 1e-6);
+    } else if (_VpeSkyAverageValid > 0.5) {
+        avg = max(LOAD_TEXTURE2D(_VpeSkyAverageTex, int2(0, 0)).r, 1e-6);
+    } else
+#endif
+    {
+        float3 lum = float3(0.2126, 0.7152, 0.0722);
+        float sum = dot(InsertSampleRoom(float3(0.0, 1.0, 0.0), 6.0), lum)
+            + dot(InsertSampleRoom(float3(1.0, 0.0, 0.0), 6.0), lum)
+            + dot(InsertSampleRoom(float3(-1.0, 0.0, 0.0), 6.0), lum)
+            + dot(InsertSampleRoom(float3(0.0, 0.0, 1.0), 6.0), lum)
+            + dot(InsertSampleRoom(float3(0.0, 0.0, -1.0), 6.0), lum);
+        avg = max(sum * 0.2, 1e-6);
+    }
+    return avg;
 }
 
 // How much of the room a ray going down into a groove brings back out
@@ -320,6 +364,9 @@ void InsertOptics_float(float3 Position, float3 View, float2 UV,
     float Flecks, float FleckSize, float RoomReturn, float RoomBlur, float RoomReturnEV, float UrpEmissionScale,
     out float3 BaseColor, out float3 NormalTS, out float3 Emission)
 {
+    // Compute screen-space position footprint unconditionally before any
+    // divergent branch so all detail visibility checks remain derivative-safe.
+    float positionFootprint = InsertPositionFootprint(Position);
     // How rough the structure inside the plastic is: smooth facets and
     // channels couple the lamp into crisp ribs and rays, rough ones diffuse
     // it, so the ribs soften and the lamp's rays and image go into the glow.
@@ -365,10 +412,21 @@ void InsertOptics_float(float3 Position, float3 View, float2 UV,
     random = lerp(random, InsertFacetRandom(next, Seed), smoothstep(1.0 - width, 1.0 + width, part));
     float floorMask = (Starburst.z < 0.0 ? 1.0 : step(4.0, Starburst.z)) * smoothstep(0.35, 0.7, response.b)
         * smoothstep(Starburst.w - 0.00015, Starburst.w + 0.00015, Position.y);
-    float3 cells = Position / max(MottleSize * 0.001, 0.0001) + Seed * float3(7.13, 3.71, 5.29);
-    float mottle = (InsertCellular(cells) - 0.5) * InsertDetailVisibility(cells);
-    float3 grainPosition = Position * 4000.0 + Seed * float3(13.1, 17.7, 11.3);
-    float grain = (InsertGrain(grainPosition) - 0.5) * InsertDetailVisibility(grainPosition);
+    float mottleSize = max(MottleSize * 0.001, 0.0001);
+    float mottleVisibility = InsertDetailVisibilityFromFootprint(positionFootprint / mottleSize);
+    float mottle = 0.0;
+    UNITY_BRANCH
+    if (Variation != 0.0 && mottleVisibility > 0.0) {
+        float3 cells = Position / mottleSize + Seed * float3(7.13, 3.71, 5.29);
+        mottle = (InsertCellular(cells) - 0.5) * mottleVisibility;
+    }
+    float grainVisibility = InsertDetailVisibilityFromFootprint(positionFootprint * 4000.0);
+    float grain = 0.0;
+    UNITY_BRANCH
+    if (Grain != 0.0 && grainVisibility > 0.0) {
+        float3 grainPosition = Position * 4000.0 + Seed * float3(13.1, 17.7, 11.3);
+        grain = (InsertGrain(grainPosition) - 0.5) * grainVisibility;
+    }
     float finish = 1.0 + grain * Grain;
     // The flecks of a moulded insert: the ridges between the facets never
     // come out of the mould clean, and under room light every nick and
@@ -382,6 +440,7 @@ void InsertOptics_float(float3 Position, float3 View, float2 UV,
     // unlit, so the dashes are there in any light. Zero leaves a clean
     // moulding.
     float2 fleckSlope = float2(0.0, 0.0);
+    UNITY_BRANCH
     if (Flecks > 0.0) {
         float2 radial = Position.xz - Starburst.xy;
         radial *= rsqrt(max(dot(radial, radial), 1e-10));
@@ -396,21 +455,24 @@ void InsertOptics_float(float3 Position, float3 View, float2 UV,
             + Seed * float3(5.1, 2.3, 8.7);
         float crease = 1.0 - smoothstep(0.0, 0.4, min(part, 1.0 - part));
         float weight = lerp(0.5, 1.0, crease) * floorMask * InsertDetailVisibility(fleckCells);
-        // The value noise, not the cloudy cellular one: the three samples
-        // here cost a fraction of the cellular's twenty-seven cells each,
-        // and thresholded they give the same dashes.
-        float here = smoothstep(0.42, 0.6, InsertGrain(fleckCells));
-        // The slope of the dashes along the tangent and bitangent the normal
-        // map is read in, a tenth of a cell apart, in the stretched cells.
-        float3 tangentOS = normalize(TransformWorldToObjectDir(WorldTangent) + float3(1e-6, 0.0, 0.0));
-        float3 bitangentOS = normalize(TransformWorldToObjectDir(WorldBitangent) + float3(0.0, 1e-6, 0.0));
-        const float stepCells = 0.1;
-        float3 alongT = stepCells * float3(dot(tangentOS.xz, along) * 0.25, tangentOS.y, dot(tangentOS.xz, across));
-        float3 alongB = stepCells * float3(dot(bitangentOS.xz, along) * 0.25, bitangentOS.y, dot(bitangentOS.xz, across));
-        float heightT = smoothstep(0.42, 0.6, InsertGrain(fleckCells + alongT));
-        float heightB = smoothstep(0.42, 0.6, InsertGrain(fleckCells + alongB));
-        fleckSlope = float2(heightT - here, heightB - here) / stepCells * weight;
-        finish *= 1.0 + 0.35 * here * weight * saturate(Flecks);
+        UNITY_BRANCH
+        if (weight > 0.0) {
+            // The value noise, not the cloudy cellular one: the three samples
+            // here cost a fraction of the cellular's twenty-seven cells each,
+            // and thresholded they give the same dashes.
+            float here = smoothstep(0.42, 0.6, InsertGrain(fleckCells));
+            // The slope of the dashes along the tangent and bitangent the normal
+            // map is read in, a tenth of a cell apart, in the stretched cells.
+            float3 tangentOS = normalize(TransformWorldToObjectDir(WorldTangent) + float3(1e-6, 0.0, 0.0));
+            float3 bitangentOS = normalize(TransformWorldToObjectDir(WorldBitangent) + float3(0.0, 1e-6, 0.0));
+            const float stepCells = 0.1;
+            float3 alongT = stepCells * float3(dot(tangentOS.xz, along) * 0.25, tangentOS.y, dot(tangentOS.xz, across));
+            float3 alongB = stepCells * float3(dot(bitangentOS.xz, along) * 0.25, bitangentOS.y, dot(bitangentOS.xz, across));
+            float heightT = smoothstep(0.42, 0.6, InsertGrain(fleckCells + alongT));
+            float heightB = smoothstep(0.42, 0.6, InsertGrain(fleckCells + alongB));
+            fleckSlope = float2(heightT - here, heightB - here) / stepCells * weight;
+            finish *= 1.0 + 0.35 * here * weight * saturate(Flecks);
+        }
     }
     // The facets bend the ray as the bake found them. Flattening steep walls
     // keeps this deliberately artistic ray pointed down.
@@ -676,9 +738,11 @@ void InsertOptics_float(float3 Position, float3 View, float2 UV,
     // and bitangent, taken as differences a tenth of a cell apart, tilts the
     // shading normal after the flattening, which is the top it sits on. It
     // fades out as the cells shrink below a pixel, before it can shimmer.
-    if (SurfaceGrain > 0.0) {
-        float3 cellsPerMetre = 1.0 / max(SurfaceGrainSize * 0.001, 1e-5);
-        float3 grainCells = Position * cellsPerMetre + Seed * float3(3.7, 9.1, 5.3);
+    float surfaceGrainCellsPerMetre = rcp(max(SurfaceGrainSize * 0.001, 1e-5));
+    float surfaceGrainVisibility = InsertDetailVisibilityFromFootprint(positionFootprint * surfaceGrainCellsPerMetre);
+    UNITY_BRANCH
+    if (SurfaceGrain > 0.0 && surfaceGrainVisibility > 0.0) {
+        float3 grainCells = Position * surfaceGrainCellsPerMetre + Seed * float3(3.7, 9.1, 5.3);
         float3 tangentOS = normalize(TransformWorldToObjectDir(WorldTangent) + float3(1e-6, 0.0, 0.0));
         float3 bitangentOS = normalize(TransformWorldToObjectDir(WorldBitangent) + float3(0.0, 1e-6, 0.0));
         const float step = 0.1;
@@ -686,8 +750,7 @@ void InsertOptics_float(float3 Position, float3 View, float2 UV,
         float alongT = InsertSurfaceGrainHeight(grainCells + tangentOS * step);
         float alongB = InsertSurfaceGrainHeight(grainCells + bitangentOS * step);
         float2 slope = float2(alongT - here, alongB - here) / step;
-        float visible = InsertDetailVisibility(grainCells);
-        normalTS.xy -= slope * (0.3 * saturate(SurfaceGrain) * visible);
+        normalTS.xy -= slope * (0.3 * saturate(SurfaceGrain) * surfaceGrainVisibility);
     }
     // The flecks' tilt, after the flattening, on the top they are cut into.
     normalTS.xy -= fleckSlope * (0.25 * saturate(Flecks));
