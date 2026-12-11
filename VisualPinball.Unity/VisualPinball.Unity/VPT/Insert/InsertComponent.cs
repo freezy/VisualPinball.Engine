@@ -584,13 +584,38 @@ namespace VisualPinball.Unity
 		private bool _coverMapped;
 		private bool _coverPropertiesApplied;
 		private bool _coverBlockPendingClear;
+		private bool _coverProjectionPendingRestore;
 		private bool _coverSlotRead;
 		private bool _coverWriteStateValid;
 		private bool _appliedCoverProjection;
 		private Texture _appliedCoverNormalMap;
+		private Vector4 _appliedCoverNormalSt;
 		private float _appliedCoverNormalStrength;
 		private float _appliedCoverThickness;
 		private Material _appliedCoverMaterial;
+#if UNITY_EDITOR
+		private int _cachedCoverDirtyCount = -1;
+
+		internal void PollEditorCoverMaterialChangesInPlayMode()
+		{
+			var renderer = CachedRenderer;
+			if (renderer != null) {
+				renderer.GetSharedMaterials(_slotMaterials);
+				var slotCover = _slotMaterials.Count > 1 ? _slotMaterials[1] : null;
+				_slotMaterials.Clear();
+				if (slotCover != _coverMaterial) {
+					RefreshCover();
+					_cachedCoverDirtyCount = _coverMaterial != null ? UnityEditor.EditorUtility.GetDirtyCount(_coverMaterial) : -1;
+					return;
+				}
+			}
+			var dirtyCount = _coverMaterial != null ? UnityEditor.EditorUtility.GetDirtyCount(_coverMaterial) : -1;
+			if (dirtyCount != _cachedCoverDirtyCount) {
+				_cachedCoverDirtyCount = dirtyCount;
+				UpdateCover(false);
+			}
+		}
+#endif
 
 		private void NotifyInsertLightMaterialsChanged(bool queueDirty = true)
 		{
@@ -631,6 +656,9 @@ namespace VisualPinball.Unity
 			_coverThicknessApplied = false;
 			NotifyInsertLightMaterialsChanged(queueDirty: false);
 			RebuildMesh();
+			if (TryGetComponent<InsertLightComponent>(out var light) && light.isActiveAndEnabled) {
+				light.MarkDirty();
+			}
 		}
 
 		/// <summary>
@@ -729,11 +757,14 @@ namespace VisualPinball.Unity
 						NotifyInsertLightMaterialsChanged(queueDirty: false);
 					}
 					UpdateCover(true);
+					if (slotsChanged && TryGetComponent<InsertLightComponent>(out var light) && light.isActiveAndEnabled) {
+						light.MarkDirty();
+					}
 				} else if (_slotMaterials.Count > 1) {
 					renderer.sharedMaterials = new[] { renderer.sharedMaterial };
-					NotifyInsertLightMaterialsChanged(queueDirty: false);
+					NotifyInsertLightMaterialsChanged(queueDirty: true);
 				} else if (slotsChanged) {
-					NotifyInsertLightMaterialsChanged(queueDirty: false);
+					NotifyInsertLightMaterialsChanged(queueDirty: true);
 				}
 				_slotMaterials.Clear();
 				UpdateBakePreview(renderer);
@@ -1252,6 +1283,14 @@ namespace VisualPinball.Unity
 			}
 		}
 
+		private void OnTransformChildrenChanged()
+		{
+			if (!Application.IsPlaying(gameObject)) {
+				return;
+			}
+			GetComponentInParent<LightComponent>(true)?.HandleHierarchyChanged();
+		}
+
 		/// <summary>Re-evaluates cover slot ownership, playfield normal projection, and thickness.</summary>
 		public void RefreshCover()
 		{
@@ -1265,13 +1304,31 @@ namespace VisualPinball.Unity
 					_coverSlotRead = true;
 					_coverWriteStateValid = false;
 					_coverThicknessApplied = false;
+					if (_usePlayfieldNormals && _coverPlayfield == null && _autoCoverPlayfield == null) {
+						_autoCoverPlayfield = FindCoverPlayfield();
+					}
 					NotifyInsertLightMaterialsChanged(queueDirty: false);
-					UpdateCover(true);
+					UpdateCover(false);
 					if (TryGetComponent<InsertLightComponent>(out var light) && light.isActiveAndEnabled) {
 						light.MarkDirty();
 					}
 					return;
 				}
+			}
+			UpdateCover(false);
+		}
+
+		internal void SyncCoverMaterialFromLight(Material slotCover)
+		{
+			if (slotCover == _coverMaterial) {
+				return;
+			}
+			_coverMaterial = slotCover;
+			_coverSlotRead = true;
+			_coverWriteStateValid = false;
+			_coverThicknessApplied = false;
+			if (_usePlayfieldNormals && _coverPlayfield == null && _autoCoverPlayfield == null) {
+				_autoCoverPlayfield = FindCoverPlayfield();
 			}
 			UpdateCover(false);
 		}
@@ -1465,6 +1522,9 @@ namespace VisualPinball.Unity
 
 		internal void UpdateCover(bool force)
 		{
+#if UNITY_EDITOR
+			_cachedCoverDirtyCount = _coverMaterial != null ? UnityEditor.EditorUtility.GetDirtyCount(_coverMaterial) : -1;
+#endif
 			CoverWarning = null;
 			if (_coverMaterial == null) { return; }
 			var renderer = CachedRenderer;
@@ -1546,6 +1606,7 @@ namespace VisualPinball.Unity
 				return;
 			}
 			_coverBlockPendingClear = false;
+			_coverProjectionPendingRestore = false;
 			_coverProperties ??= new MaterialPropertyBlock();
 			renderer.GetPropertyBlock(_coverProperties, 1);
 			_coverProperties.SetTexture(CoverNormalMapId, texture);
@@ -1560,6 +1621,7 @@ namespace VisualPinball.Unity
 			InsertLightManager.CoverWriteCount++;
 			_appliedCoverMaterial = _coverMaterial;
 			_appliedCoverNormalMap = texture;
+			_appliedCoverNormalSt = new Vector4(1f, 1f, 0f, 0f);
 			_appliedCoverNormalStrength = normalStrength;
 			_appliedCoverThickness = thickness;
 			_appliedCoverProjection = true;
@@ -1608,11 +1670,22 @@ namespace VisualPinball.Unity
 				return;
 			}
 			_coverProperties ??= new MaterialPropertyBlock();
+			var clearedBlock = _coverBlockPendingClear;
+			var restoredProjection = false;
+			Texture restoredNormalMap = null;
+			var restoredNormalSt = Vector4.zero;
+			var restoredNormalStrength = 0f;
 			if (_coverBlockPendingClear) {
 				_coverProperties.Clear();
 				_coverBlockPendingClear = false;
+				_coverProjectionPendingRestore = false;
 			} else {
 				renderer.GetPropertyBlock(_coverProperties, 1);
+				if (_coverProjectionPendingRestore) {
+					RestoreAuthoredCoverProjection(_coverProperties, out restoredNormalMap, out restoredNormalSt, out restoredNormalStrength);
+					_coverProjectionPendingRestore = false;
+					restoredProjection = true;
+				}
 			}
 			_coverProperties.SetFloat(CoverThicknessId, thickness);
 			if (TryGetComponent<InsertLightComponent>(out var light) && light.isActiveAndEnabled) {
@@ -1621,32 +1694,125 @@ namespace VisualPinball.Unity
 			renderer.SetPropertyBlock(_coverProperties, 1);
 			InsertLightManager.CoverWriteCount++;
 			_appliedCoverMaterial = _coverMaterial;
-			_appliedCoverNormalMap = null;
-			_appliedCoverNormalStrength = 0f;
+			if (clearedBlock) {
+				_appliedCoverNormalMap = null;
+				_appliedCoverNormalSt = Vector4.zero;
+				_appliedCoverNormalStrength = 0f;
+			} else if (restoredProjection) {
+				_appliedCoverNormalMap = restoredNormalMap;
+				_appliedCoverNormalSt = restoredNormalSt;
+				_appliedCoverNormalStrength = restoredNormalStrength;
+			}
 			_appliedCoverThickness = thickness;
 			_appliedCoverProjection = false;
 			_coverWriteStateValid = true;
 			_coverThicknessApplied = true;
 		}
 
+		private void ReadAuthoredCoverProjection(out Texture normalMap, out Vector4 normalSt, out float normalStrength)
+		{
+			normalMap = null;
+			normalSt = Vector4.zero;
+			normalStrength = 0f;
+			if (_coverMaterial == null) {
+				return;
+			}
+			if (_coverMaterial.HasProperty(CoverNormalMapId)) {
+				normalMap = _coverMaterial.GetTexture(CoverNormalMapId);
+				if (normalMap != null) {
+					var scale = _coverMaterial.GetTextureScale(CoverNormalMapId);
+					var offset = _coverMaterial.GetTextureOffset(CoverNormalMapId);
+					normalSt = new Vector4(scale.x, scale.y, offset.x, offset.y);
+				}
+			}
+			if (_coverMaterial.HasProperty(PlayfieldNormalStrengthId)) {
+				normalStrength = _coverMaterial.GetFloat(PlayfieldNormalStrengthId);
+			}
+		}
+
+		private void RestoreAuthoredCoverProjection(MaterialPropertyBlock block, out Texture normalMap, out Vector4 normalSt, out float normalStrength)
+		{
+			ReadAuthoredCoverProjection(out normalMap, out normalSt, out normalStrength);
+			if (_coverMaterial == null) {
+				return;
+			}
+			if (normalMap != null) {
+				block.SetTexture(CoverNormalMapId, normalMap);
+				block.SetVector(CoverNormalMapStId, normalSt);
+			}
+			if (_coverMaterial.HasProperty(PlayfieldNormalStrengthId)) {
+				block.SetFloat(PlayfieldNormalStrengthId, normalStrength);
+			}
+		}
+
 		private void ClearCoverProjection(MeshRenderer renderer, Mesh mesh, bool force)
 		{
 			if (_coverPropertiesApplied || force) {
-				var willApplyThickness = _coverMaterial != null && _coverMaterial.HasProperty(CoverThicknessId);
-				if (willApplyThickness) {
-					// Compose projection removal, thickness, and tint into a single slot 1 write in ApplyCoverThickness.
-					_coverBlockPendingClear = true;
-					NotifyInsertLightCoverBlockCleared(queueDirty: false);
-				} else {
-					renderer.SetPropertyBlock(null, 1);
-					InsertLightManager.CoverWriteCount++;
-					NotifyInsertLightCoverBlockCleared(queueDirty: true);
+				var hasNormalMap = _coverMaterial != null && _coverMaterial.HasProperty(CoverNormalMapId);
+				var hasStrength = _coverMaterial != null && _coverMaterial.HasProperty(PlayfieldNormalStrengthId);
+				var needsBlockClear = _coverMaterial == null
+					|| (hasNormalMap && _coverMaterial.GetTexture(CoverNormalMapId) == null);
+				// Only write authored projection properties into slot 1 when projection overrides are actually present;
+				// a cover initialized with normals off has no projection overrides in its block and reads the material directly.
+				var needsInPlaceRestore = _coverPropertiesApplied && !needsBlockClear && (hasNormalMap || hasStrength);
+				var authoredProjectionChanged = false;
+				if (_coverPropertiesApplied) {
+					ReadAuthoredCoverProjection(out var authoredNormal, out var authoredSt, out var authoredStrength);
+					authoredProjectionChanged = authoredNormal != _appliedCoverNormalMap
+						|| authoredSt != _appliedCoverNormalSt
+						|| authoredStrength != _appliedCoverNormalStrength;
 				}
-				_coverPropertiesApplied = false;
-				_coverThicknessApplied = false;
-				_appliedCoverProjection = false;
-				_appliedCoverNormalMap = null;
-				_coverWriteStateValid = false;
+				if (force || !_coverWriteStateValid || _appliedCoverProjection || _appliedCoverMaterial != _coverMaterial || authoredProjectionChanged) {
+					var willApplyThickness = _coverMaterial != null && _coverMaterial.HasProperty(CoverThicknessId);
+					if (needsBlockClear) {
+						if (willApplyThickness) {
+							// Compose projection removal, thickness, and tint into a single slot 1 write in ApplyCoverThickness.
+							_coverBlockPendingClear = true;
+							_coverProjectionPendingRestore = false;
+							NotifyInsertLightCoverBlockCleared(queueDirty: false);
+						} else if (TryGetComponent<InsertLightComponent>(out var light) && light.isActiveAndEnabled) {
+							// Compose projection removal and cover tint into a single slot 1 write when no thickness write follows.
+							_coverProperties ??= new MaterialPropertyBlock();
+							if (light.TryPopulateCoverPropertyBlockAfterClear(_coverProperties)) {
+								renderer.SetPropertyBlock(_coverProperties, 1);
+							} else {
+								renderer.SetPropertyBlock(null, 1);
+							}
+							InsertLightManager.CoverWriteCount++;
+						} else {
+							renderer.SetPropertyBlock(null, 1);
+							InsertLightManager.CoverWriteCount++;
+							NotifyInsertLightCoverBlockCleared(queueDirty: true);
+						}
+						_coverPropertiesApplied = false;
+						_appliedCoverNormalMap = null;
+						_appliedCoverNormalSt = Vector4.zero;
+						_appliedCoverNormalStrength = 0f;
+					} else if (needsInPlaceRestore) {
+						if (willApplyThickness) {
+							_coverProjectionPendingRestore = true;
+						} else {
+							_coverProperties ??= new MaterialPropertyBlock();
+							renderer.GetPropertyBlock(_coverProperties, 1);
+							RestoreAuthoredCoverProjection(_coverProperties, out _appliedCoverNormalMap, out _appliedCoverNormalSt, out _appliedCoverNormalStrength);
+							renderer.SetPropertyBlock(_coverProperties, 1);
+							InsertLightManager.CoverWriteCount++;
+							_appliedCoverMaterial = _coverMaterial;
+							_appliedCoverProjection = false;
+							_coverWriteStateValid = true;
+						}
+						// Keep _coverPropertiesApplied true whenever projection properties remain in slot 1's block
+						// so subsequent cover swaps or in-place material edits reconcile against the active cover material.
+					}
+					if (willApplyThickness || !needsInPlaceRestore) {
+						_coverThicknessApplied = false;
+						_appliedCoverProjection = false;
+						_coverWriteStateValid = !willApplyThickness && !needsBlockClear;
+						if (_coverWriteStateValid) {
+							_appliedCoverMaterial = _coverMaterial;
+						}
+					}
+				}
 			}
 			if (_coverMapped) {
 				InsertCoverUv.ApplyLocal(mesh, _coverFirstVertex);
