@@ -375,16 +375,24 @@ namespace VisualPinball.Unity.Test
 				}
 
 				var allocAfterHits = GC.GetAllocatedBytesForCurrentThread();
+				var activeAfterHits = manager.ActiveVoiceCount;
+				var allocBeforeTick = GC.GetAllocatedBytesForCurrentThread();
 				for (var frame = 0; frame < 10; frame++) {
 					manager.Tick(0.016f);
 				}
 				var allocAfterTick = GC.GetAllocatedBytesForCurrentThread();
+				var activeBeforeStop = manager.ActiveVoiceCount;
+				var allocBeforeStop = GC.GetAllocatedBytesForCurrentThread();
 				sound.StopAll(false);
 				var allocAfterStop = GC.GetAllocatedBytesForCurrentThread();
 
+				Assert.That(activeAfterHits, Is.EqualTo(200), "all 200 overlapping hits must be active simultaneously");
+				Assert.That(activeBeforeStop, Is.EqualTo(200), "all 200 overlapping hits must still be active before StopAll");
+				Assert.That(sound.ActiveVoiceCount, Is.Zero);
+				Assert.That(manager.ActiveVoiceCount, Is.Zero);
 				Assert.That(allocAfterHits - allocBeforeHits, Is.Zero, "200 overlapping mechanical + positional hits must allocate 0 B after warm-up");
-				Assert.That(allocAfterTick - allocAfterHits, Is.Zero, "SoundVoiceManager.Tick must allocate 0 B per frame");
-				Assert.That(allocAfterStop - allocAfterTick, Is.Zero, "Stopping 200 pooled voices must allocate 0 B");
+				Assert.That(allocAfterTick - allocBeforeTick, Is.Zero, "SoundVoiceManager.Tick must allocate 0 B per frame");
+				Assert.That(allocAfterStop - allocBeforeStop, Is.Zero, "Stopping 200 pooled voices must allocate 0 B");
 				Assert.That(manager.TotalCreatedAudioSources, Is.EqualTo(createdBefore), "0 runtime AddComponent<AudioSource> after pool warm-up");
 				Assert.That(manager.TotalDestroyedAudioSources, Is.EqualTo(destroyedBefore), "0 runtime Destroy after pool warm-up");
 				Assert.That(obj.GetComponents<AudioSource>(), Is.Empty);
@@ -674,6 +682,47 @@ namespace VisualPinball.Unity.Test
 				Assert.That(sound.GetPcmRenderer(), Is.SameAs(disabledChildRenderer));
 				Object.DestroyImmediate(disabledChildRenderer);
 				Assert.That(sound.GetPcmRenderer(), Is.SameAs(rendererB), "destroying a disabled nearest renderer must refresh cache to ancestor");
+
+				// Moving an ancestor subtree between renderer roots (while sound's immediate parent stays unchanged)
+				// must refresh the cached renderer immediately, including detaching to null and reattaching.
+				disabledHolder.transform.SetParent(tableA.transform, false);
+				Assert.That(sound.GetPcmRenderer(), Is.SameAs(rendererA), "moving ancestor subtree to another renderer root must update cache");
+				disabledHolder.transform.SetParent(null, false);
+				Assert.That(sound.GetPcmRenderer(), Is.Null, "detaching ancestor subtree from renderer root must clear cache");
+				disabledHolder.transform.SetParent(tableB.transform, false);
+				Assert.That(sound.GetPcmRenderer(), Is.SameAs(rendererB), "reattaching detached ancestor subtree under a renderer root must resolve it");
+
+				// Moving an ancestor subtree under a shared scene root (sibling renderers, renderer-free branch
+				// to renderer branch, and outer renderer to nearer nested renderer) must also refresh.
+				var sharedRoot = new GameObject("Shared Root");
+				var plainBranch = new GameObject("Plain Branch");
+				try {
+					tableA.transform.SetParent(sharedRoot.transform, false);
+					tableB.transform.SetParent(sharedRoot.transform, false);
+					plainBranch.transform.SetParent(sharedRoot.transform, false);
+					Assert.That(sound.GetPcmRenderer(), Is.SameAs(rendererB));
+
+					disabledHolder.transform.SetParent(tableA.transform, false);
+					Assert.That(sound.GetPcmRenderer(), Is.SameAs(rendererA), "moving ancestor subtree between sibling renderers under a shared root must update cache");
+
+					disabledHolder.transform.SetParent(plainBranch.transform, false);
+					Assert.That(sound.GetPcmRenderer(), Is.Null, "moving ancestor subtree to a renderer-free branch under the same root must clear cache");
+
+					disabledHolder.transform.SetParent(tableB.transform, false);
+					Assert.That(sound.GetPcmRenderer(), Is.SameAs(rendererB), "moving ancestor subtree from a renderer-free branch to a renderer under the same root must resolve it");
+
+					var outerRenderer = sharedRoot.AddComponent<PcmAudioRenderer>();
+					disabledHolder.transform.SetParent(plainBranch.transform, false);
+					Assert.That(sound.GetPcmRenderer(), Is.SameAs(outerRenderer));
+					disabledHolder.transform.SetParent(tableB.transform, false);
+					Assert.That(sound.GetPcmRenderer(), Is.SameAs(rendererB), "moving ancestor subtree beneath a nearer nested renderer under the same root must update cache");
+				}
+				finally {
+					tableA.transform.SetParent(null, false);
+					tableB.transform.SetParent(null, false);
+					Object.DestroyImmediate(plainBranch);
+					Object.DestroyImmediate(sharedRoot);
+				}
 
 				// Renderer not ready -> falls back to Unity Reference playback.
 				Assert.That(rendererB.IsReady, Is.False);

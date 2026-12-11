@@ -276,12 +276,18 @@ namespace VisualPinball.Unity
 				return false;
 			}
 
-			if (!playback.BypassCooldown && context != null && !context.TryStart(asset, Time.unscaledTime, asset.Cooldown)) {
+			var now = Time.unscaledTime;
+			var checkCooldown = !playback.BypassCooldown && context != null;
+			if (checkCooldown && !context.CanStart(asset, now, asset.Cooldown)) {
 				return false;
 			}
 
 			if (!TryRentSlot(out var slotIndex)) {
 				return false;
+			}
+
+			if (checkCooldown) {
+				context.RecordStart(asset, now);
 			}
 
 			ref var slot = ref _slots[slotIndex];
@@ -316,22 +322,14 @@ namespace VisualPinball.Unity
 				}
 			} catch (Exception e) {
 				Logger.Error(e, "Cannot play sound effect {Name}.", asset.name);
-				ResetAudioSource(source);
-				source.enabled = false;
-				slot.FollowTransform = null;
-				slot.EmitterGameObject = null;
-				slot.HasFollowTransform = false;
-				_freeSlots.Push(slotIndex);
+				AbortRent(slotIndex, source);
 				return false;
 			}
 
-			if (source.clip == null) {
-				ResetAudioSource(source);
-				source.enabled = false;
-				slot.FollowTransform = null;
-				slot.EmitterGameObject = null;
-				slot.HasFollowTransform = false;
-				_freeSlots.Push(slotIndex);
+			// Re-acquire ref after virtual ConfigureAudioSource in case it re-entrantly resized _slots.
+			slot = ref _slots[slotIndex];
+			if (_destroying || source == null || source.clip == null) {
+				AbortRent(slotIndex, source);
 				return false;
 			}
 
@@ -505,6 +503,21 @@ namespace VisualPinball.Unity
 			}
 		}
 
+		private void AbortRent(int slotIndex, AudioSource source)
+		{
+			ref var slot = ref _slots[slotIndex];
+			if (source != null) {
+				ResetAudioSource(source);
+				source.enabled = false;
+			}
+			slot.FollowTransform = null;
+			slot.EmitterGameObject = null;
+			slot.HasFollowTransform = false;
+			if (!_destroying) {
+				_freeSlots.Push(slotIndex);
+			}
+		}
+
 		private bool TryRentSlot(out int slotIndex)
 		{
 			if (_freeSlots.Count > 0) {
@@ -520,10 +533,12 @@ namespace VisualPinball.Unity
 			}
 			if (_activeIndices.Count > 0) {
 				var victimSlot = SelectStealCandidate();
-				ReleaseSlot(victimSlot);
-				if (_freeSlots.Count > 0) {
-					slotIndex = _freeSlots.Pop();
-					return true;
+				if (victimSlot >= 0) {
+					ReleaseSlot(victimSlot);
+					if (_freeSlots.Count > 0) {
+						slotIndex = _freeSlots.Pop();
+						return true;
+					}
 				}
 			}
 			slotIndex = -1;
@@ -543,7 +558,8 @@ namespace VisualPinball.Unity
 					nonLoopCandidate = candidate;
 				}
 			}
-			return nonLoopCandidate >= 0 ? nonLoopCandidate : _activeIndices[0];
+			// Never evict an active non-fading loop (e.g. a held mechanism loop whose predicate remains active).
+			return nonLoopCandidate;
 		}
 
 		private void EnsureSlotCapacity(int required)

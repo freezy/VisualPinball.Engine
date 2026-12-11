@@ -703,4 +703,66 @@ namespace VisualPinball.Unity
 			if (_silence) { Destroy(_silence); _silence = null; }
 		}
 	}
+
+	/// <summary>Zero-allocation steady-state cache for ancestor <see cref="PcmAudioRenderer"/> lookup.</summary>
+	internal struct PcmRendererCache
+	{
+		private PcmAudioRenderer _renderer;
+		private int _version;
+		private List<Transform> _ancestors;
+		private bool _initialized;
+
+		public PcmAudioRenderer Get(Component owner)
+		{
+			var version = PcmAudioRenderer.TopologyVersion;
+			var transform = owner.transform;
+			if (!_initialized
+				|| _version != version
+				|| (!ReferenceEquals(_renderer, null) && _renderer == null)
+				|| !AncestorsMatch(transform)) {
+				_renderer = owner.GetComponentInParent<PcmAudioRenderer>();
+				_version = version;
+				CaptureAncestors(transform);
+				_initialized = true;
+			}
+			return _renderer;
+		}
+
+		public void Invalidate()
+		{
+			_initialized = false;
+			_renderer = null;
+			_ancestors?.Clear();
+		}
+
+		private bool AncestorsMatch(Transform current)
+		{
+			var count = _ancestors?.Count ?? 0;
+			var parent = current.parent;
+			var index = 0;
+			while (parent != null) {
+				if (index >= count || !ReferenceEquals(_ancestors[index], parent)) {
+					return false;
+				}
+				parent = parent.parent;
+				index++;
+			}
+			return index == count;
+		}
+
+		private void CaptureAncestors(Transform current)
+		{
+			var parent = current.parent;
+			if (parent == null) {
+				_ancestors?.Clear();
+				return;
+			}
+			_ancestors ??= new List<Transform>(4);
+			_ancestors.Clear();
+			while (parent != null) {
+				_ancestors.Add(parent);
+				parent = parent.parent;
+			}
+		}
+	}
 }
