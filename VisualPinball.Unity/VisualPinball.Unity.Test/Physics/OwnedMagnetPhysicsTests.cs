@@ -6,6 +6,9 @@
 // the Free Software Foundation, either version 3 of the License, or
 // (at your option) any later version.
 
+using System;
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using NUnit.Framework;
 using Unity.Collections;
 using Unity.Mathematics;
@@ -614,6 +617,154 @@ namespace VisualPinball.Unity.Test
 			Assert.That(hinge.Movement.CommittedMagneticTorque, Is.Not.Zero);
 		}
 
+		[TestCase(100)]
+		[TestCase(20000)]
+		public void ProxyGapValidationMatchesRegardlessOfStaticColliderPosition(int fillerCount)
+		{
+			var target = new float3(10f, 3f, 0f);
+			var ball = CreateBall(1, target, float3.zero);
+			var hinge = CreateHinge(inertia: 10f);
+
+			AssertProxyGapPlacement(fillerCount, ProxyPlacement.First, in ball, in hinge, in target, true);
+			AssertProxyGapPlacement(fillerCount, ProxyPlacement.Last, in ball, in hinge, in target, true);
+			AssertProxyGapPlacement(fillerCount, ProxyPlacement.Missing, in ball, in hinge, in target, false);
+			AssertProxyGapPlacement(fillerCount, ProxyPlacement.ForeignOwnerOnly, in ball, in hinge, in target, false);
+		}
+
+		[Test]
+		public void ProxyGapValidationFailsClosedOnDefaultNativeColliders()
+		{
+			using var harness = new PhysicsStateHarness();
+			var hinge = CreateHinge(inertia: 10f);
+			harness.SpringHingeStates.Add(hinge.AnimationItemId, hinge);
+			harness.MagnetStates.Add(20, CreateMagnet(stiffness: 100f, damping: 10f, maxForce: 10000f));
+			var target = new float3(10f, 3f, 0f);
+			var ball = CreateBall(1, target, float3.zero);
+			harness.Balls.Add(1, ball);
+			var state = harness.CreateState();
+			ref var stateHinge = ref state.SpringHingeStates.GetValueByRef(hinge.AnimationItemId);
+			SpringHingeVelocityPhysics.PrepareVelocity(ref stateHinge, float3.zero, 0.01f);
+
+			Assert.That(OwnedMagnetPhysics.HasValidProxyGap(in ball, in stateHinge, in target, ref state), Is.False);
+
+			OwnedMagnetPhysics.Update(ref state, 0.01f);
+
+			Assert.That(state.MagnetStates[20].AttachedBallId, Is.Zero);
+			Assert.That(state.Balls[1].AttachedMagnetId, Is.Zero);
+		}
+
+		[Test]
+		public void ProxyGapValidationUsesAnyValidProxyForOwner()
+		{
+			var target = new float3(10f, 3f, 0f);
+			var ball = CreateBall(1, target, float3.zero);
+			var hinge = CreateHinge(inertia: 10f);
+			var farProxy = CreateCollider(ownerId: 12, centre: new float3(40f, 0f, 0f));
+			var matchingProxy = CreateCollider(ownerId: 12, centre: new float3(10f, 0f, 0f));
+			var foreignProxy = CreateCollider(ownerId: 99, centre: new float3(10f, 0f, 0f));
+
+			// Second proxy on the same owner matches even when the first fails and another owner sits between them.
+			AssertProxyGapWithColliders(in ball, in hinge, in target, true, farProxy, foreignProxy, matchingProxy);
+
+			// First proxy matches and second proxy fails.
+			AssertProxyGapWithColliders(in ball, in hinge, in target, true, matchingProxy, farProxy);
+
+			// None of the owner's proxies match, even though a foreign owner's proxy sits on the target.
+			AssertProxyGapWithColliders(in ball, in hinge, in target, false, farProxy, foreignProxy);
+
+			// Deep penetration on one proxy still succeeds if another proxy of the same owner has a valid gap.
+			var penetratingBall = CreateBall(1, new float3(10f, 3f - PhysicsConstants.PhysTouch * 2f, 0f), float3.zero);
+			var borderlineBall = CreateBall(1, new float3(10f, 3f - PhysicsConstants.PhysTouch * 1.25f, 0f), float3.zero);
+			var shiftedProxy = CreateCollider(ownerId: 12,
+				centre: new float3(10f, -PhysicsConstants.PhysTouch * 0.5f, 0f));
+			AssertProxyGapWithColliders(in penetratingBall, in hinge, in target, false, matchingProxy, shiftedProxy);
+			AssertProxyGapWithColliders(in borderlineBall, in hinge, in target, true, matchingProxy, shiftedProxy);
+		}
+
+		[Test]
+		public void OwnedMagnetAcquireHoldAndReleaseTransitionsWithDenseStaticColliders()
+		{
+			const int fillerCount = 20000;
+			using var harness = new PhysicsStateHarness();
+			var transforms = new NativeParallelHashMap<int, float4x4>(1, Allocator.Persistent);
+			var references = new ColliderReference(ref transforms, Allocator.Persistent);
+			try {
+				AddFillerStaticColliders(ref references, fillerCount);
+				references.Add(CreateCollider());
+				harness.SetStaticColliders(ref references);
+
+				var hinge = CreateHinge(inertia: 10f);
+				harness.SpringHingeStates.Add(hinge.AnimationItemId, hinge);
+				harness.MagnetStates.Add(20, CreateMagnet(stiffness: 1000f, damping: 100f, maxForce: 10000f));
+				harness.Balls.Add(1, CreateBall(1, new float3(10f, 3f, 0f), float3.zero));
+				var state = harness.CreateState();
+
+				// Acquire with proxy at the end of 20,000 static colliders.
+				ref var stateHinge = ref state.SpringHingeStates.GetValueByRef(hinge.AnimationItemId);
+				SpringHingeVelocityPhysics.PrepareVelocity(ref stateHinge, float3.zero, 0.01f);
+				OwnedMagnetPhysics.Update(ref state, 0.01f);
+
+				Assert.That(state.MagnetStates[20].AttachedBallId, Is.EqualTo(1));
+				Assert.That(state.Balls[1].AttachedMagnetId, Is.EqualTo(20));
+				Assert.That(CountEvents(harness, EventId.MagnetEventsBallGrabbed), Is.EqualTo(1));
+
+				// Hold while beyond grab radius (within release hysteresis) and valid proxy gap.
+				ref var heldBall = ref state.Balls.GetValueByRef(1);
+				heldBall.Position = new float3(16f, 3f, 0f);
+				heldBall.Velocity = float3.zero;
+				SpringHingeVelocityPhysics.PrepareVelocity(ref stateHinge, float3.zero, 0.01f);
+				OwnedMagnetPhysics.Update(ref state, 0.01f);
+
+				Assert.That(state.MagnetStates[20].AttachedBallId, Is.EqualTo(1));
+				Assert.That(state.Balls[1].AttachedMagnetId, Is.EqualTo(20));
+				Assert.That(CountEvents(harness, EventId.MagnetEventsBallReleased), Is.Zero);
+
+				// Release when proxy gap becomes invalid (ball penetrates past -PhysTouch).
+				heldBall.Position = new float3(10f, 3f - PhysicsConstants.PhysTouch * 2f, 0f);
+				heldBall.Velocity = float3.zero;
+				SpringHingeVelocityPhysics.PrepareVelocity(ref stateHinge, float3.zero, 0.01f);
+				OwnedMagnetPhysics.Update(ref state, 0.01f);
+
+				Assert.That(state.MagnetStates[20].AttachedBallId, Is.Zero);
+				Assert.That(state.Balls[1].AttachedMagnetId, Is.Zero);
+				Assert.That(CountEvents(harness, EventId.MagnetEventsBallReleased), Is.EqualTo(1));
+			} finally {
+				references.Dispose();
+				transforms.Dispose();
+			}
+		}
+
+		[Test]
+		public void ProxyGapValidationRejectsNaNAndHonorsExactThresholds()
+		{
+			var hinge = CreateHinge(inertia: 10f);
+			AssertPositiveThresholdAndNaNProxyGap(in hinge);
+			AssertNegativeThresholdProxyGap(in hinge);
+		}
+
+		[Test]
+		public void ProxyGapLookupScalesInvariantlyWithStaticColliderCount()
+		{
+			const int smallCount = 100;
+			const int largeCount = 20000;
+			const int iterations = 4000;
+			var minFloorTicks = (long)(Stopwatch.Frequency * 0.002);
+
+			foreach (var placement in new[] { ProxyPlacement.First, ProxyPlacement.Last, ProxyPlacement.Missing }) {
+				var expected = placement != ProxyPlacement.Missing;
+				MeasureInterleavedProxyGapMedianTicks(smallCount, largeCount, placement, iterations, expected,
+					out var smallTicks, out var largeTicks);
+				var smallUs = smallTicks * 1_000_000.0 / Stopwatch.Frequency;
+				var largeUs = largeTicks * 1_000_000.0 / Stopwatch.Frequency;
+
+				TestContext.WriteLine(
+					$"HasValidProxyGap [{placement}] ({iterations} calls): {smallCount} colliders = {smallUs:F1} us, {largeCount} colliders = {largeUs:F1} us");
+
+				Assert.That(largeTicks, Is.LessThanOrEqualTo(System.Math.Max(smallTicks * 4L, minFloorTicks)),
+					$"HasValidProxyGap [{placement}] should be invariant to total static collider count ({smallCount}: {smallUs:F1} us vs {largeCount}: {largeUs:F1} us).");
+			}
+		}
+
 		private static MagnetState CreateMagnet(float stiffness, float damping, float maxForce)
 		{
 			return new MagnetState {
@@ -689,15 +840,291 @@ namespace VisualPinball.Unity.Test
 		}
 
 		private static SpringHingeCollider CreateCollider()
+			=> CreateCollider(12, new float3(10f, 0f, 0f));
+
+		private static SpringHingeCollider CreateCollider(int ownerId, float3 centre)
 		{
 			var pivot = float3.zero;
-			var centre = new float3(10f, 0f, 0f);
 			var extents = new float3(5f, 2f, 2f);
 			var x = new float3(1f, 0f, 0f);
 			var y = new float3(0f, 1f, 0f);
 			var z = new float3(0f, 0f, 1f);
-			return new SpringHingeCollider(12, in pivot, in centre, in extents,
-				in x, in y, in z, new ColliderInfo { ItemId = 12 });
+			return new SpringHingeCollider(ownerId, in pivot, in centre, in extents,
+				in x, in y, in z, new ColliderInfo { ItemId = ownerId });
+		}
+
+		private enum ProxyPlacement
+		{
+			First,
+			Last,
+			Missing,
+			ForeignOwnerOnly
+		}
+
+		private static void AddFillerStaticColliders(ref ColliderReference references, int count)
+		{
+			var info = new ColliderInfo { ItemId = 999 };
+			for (var i = 0; i < count; i++) {
+				references.Add(new PointCollider(new float3(i, -100f, 0f), info), float4x4.identity);
+			}
+		}
+
+		private static void PopulateProxyPlacement(ref ColliderReference references, int fillerCount,
+			ProxyPlacement placement)
+		{
+			switch (placement) {
+				case ProxyPlacement.First:
+					references.Add(CreateCollider());
+					AddFillerStaticColliders(ref references, fillerCount);
+					break;
+				case ProxyPlacement.Last:
+					AddFillerStaticColliders(ref references, fillerCount);
+					references.Add(CreateCollider());
+					break;
+				case ProxyPlacement.Missing:
+					AddFillerStaticColliders(ref references, fillerCount);
+					break;
+				case ProxyPlacement.ForeignOwnerOnly:
+					AddFillerStaticColliders(ref references, fillerCount);
+					references.Add(CreateCollider(ownerId: 99, centre: new float3(10f, 0f, 0f)));
+					break;
+				default:
+					throw new ArgumentOutOfRangeException(nameof(placement), placement, null);
+			}
+		}
+
+		[MethodImpl(MethodImplOptions.NoInlining)]
+		private static void AssertProxyGapWithColliders(in BallState ball, in SpringHingeState hinge,
+			in float3 target, bool expectedValid, params SpringHingeCollider[] proxies)
+		{
+			using var harness = new PhysicsStateHarness();
+			var transforms = new NativeParallelHashMap<int, float4x4>(1, Allocator.Persistent);
+			var references = new ColliderReference(ref transforms, Allocator.Persistent);
+			try {
+				for (var i = 0; i < proxies.Length; i++) {
+					references.Add(proxies[i]);
+				}
+				harness.SetStaticColliders(ref references);
+				var state = harness.CreateState();
+
+				Assert.That(OwnedMagnetPhysics.HasValidProxyGap(in ball, in hinge, in target, ref state),
+					Is.EqualTo(expectedValid));
+			} finally {
+				references.Dispose();
+				transforms.Dispose();
+			}
+		}
+
+		[MethodImpl(MethodImplOptions.NoInlining)]
+		private static void AssertPositiveThresholdAndNaNProxyGap(in SpringHingeState hinge)
+		{
+			// Exact +PhysTouch target boundary (extents.y == 0, radius == 0 => Separation == +PhysTouch).
+			using var harness = new PhysicsStateHarness();
+			var transforms = new NativeParallelHashMap<int, float4x4>(1, Allocator.Persistent);
+			var references = new ColliderReference(ref transforms, Allocator.Persistent);
+			try {
+				var pivot = float3.zero;
+				var centre = new float3(10f, 0f, 0f);
+				var extents = new float3(5f, 0f, 2f);
+				var x = new float3(1f, 0f, 0f);
+				var y = new float3(0f, 1f, 0f);
+				var z = new float3(0f, 0f, 1f);
+				var collider = new SpringHingeCollider(12, in pivot, in centre, in extents,
+					in x, in y, in z, new ColliderInfo { ItemId = 12 });
+				references.Add(collider);
+				harness.SetStaticColliders(ref references);
+				var state = harness.CreateState();
+
+				var exactPositiveTarget = new float3(10f, PhysicsConstants.PhysTouch, 0f);
+				var outsidePositiveTarget = new float3(10f, PhysicsConstants.PhysTouch + 1e-4f, 0f);
+				var ball = new BallState { Id = 1, Position = exactPositiveTarget, Mass = 1f, Radius = 0f };
+
+				Assert.That(collider.Distance(in hinge, in exactPositiveTarget, ball.Radius).Separation,
+					Is.EqualTo(PhysicsConstants.PhysTouch));
+				Assert.That(OwnedMagnetPhysics.HasValidProxyGap(in ball, in hinge, in exactPositiveTarget, ref state),
+					Is.True);
+				Assert.That(OwnedMagnetPhysics.HasValidProxyGap(in ball, in hinge, in outsidePositiveTarget, ref state),
+					Is.False);
+
+				var nanTarget = new float3(10f, float.NaN, 0f);
+				var nanBall = new BallState { Id = 1, Position = new float3(10f, float.NaN, 0f), Mass = 1f, Radius = 0f };
+				var nanRadiusBall = new BallState { Id = 1, Position = exactPositiveTarget, Mass = 1f, Radius = float.NaN };
+				Assert.That(OwnedMagnetPhysics.HasValidProxyGap(in ball, in hinge, in nanTarget, ref state),
+					Is.False);
+				Assert.That(OwnedMagnetPhysics.HasValidProxyGap(in nanBall, in hinge, in exactPositiveTarget, ref state),
+					Is.False);
+				Assert.That(OwnedMagnetPhysics.HasValidProxyGap(in nanRadiusBall, in hinge, in exactPositiveTarget, ref state),
+					Is.False);
+			} finally {
+				references.Dispose();
+				transforms.Dispose();
+			}
+		}
+
+		[MethodImpl(MethodImplOptions.NoInlining)]
+		private static void AssertNegativeThresholdProxyGap(in SpringHingeState hinge)
+		{
+			// Exact -PhysTouch boundary on both targetGap and currentGap (point on box face => Separation == -radius).
+			using var harness = new PhysicsStateHarness();
+			var transforms = new NativeParallelHashMap<int, float4x4>(1, Allocator.Persistent);
+			var references = new ColliderReference(ref transforms, Allocator.Persistent);
+			try {
+				var collider = CreateCollider();
+				references.Add(collider);
+				harness.SetStaticColliders(ref references);
+				var state = harness.CreateState();
+
+				var surfacePoint = new float3(10f, 2f, 0f);
+				var exactBall = new BallState {
+					Id = 1,
+					Position = surfacePoint,
+					Mass = 1f,
+					Radius = PhysicsConstants.PhysTouch
+				};
+				var pastThresholdBall = new BallState {
+					Id = 1,
+					Position = new float3(10f, 2f - 1e-4f, 0f),
+					Mass = 1f,
+					Radius = PhysicsConstants.PhysTouch
+				};
+
+				Assert.That(collider.Distance(in hinge, in surfacePoint, exactBall.Radius).Separation,
+					Is.EqualTo(-PhysicsConstants.PhysTouch));
+				Assert.That(OwnedMagnetPhysics.HasValidProxyGap(in exactBall, in hinge, in surfacePoint, ref state),
+					Is.True);
+				Assert.That(OwnedMagnetPhysics.HasValidProxyGap(in pastThresholdBall, in hinge, in surfacePoint, ref state),
+					Is.False);
+
+				var pastNegativeTarget = new float3(10f, 2f - 1e-4f, 0f);
+				Assert.That(OwnedMagnetPhysics.HasValidProxyGap(in exactBall, in hinge, in pastNegativeTarget, ref state),
+					Is.False);
+			} finally {
+				references.Dispose();
+				transforms.Dispose();
+			}
+		}
+
+		[MethodImpl(MethodImplOptions.NoInlining)]
+		private static void AssertProxyGapPlacement(int fillerCount, ProxyPlacement placement,
+			in BallState ball, in SpringHingeState hinge, in float3 target, bool expectedValid)
+		{
+			using var harness = new PhysicsStateHarness();
+			var transforms = new NativeParallelHashMap<int, float4x4>(1, Allocator.Persistent);
+			var references = new ColliderReference(ref transforms, Allocator.Persistent);
+			try {
+				PopulateProxyPlacement(ref references, fillerCount, placement);
+				harness.SetStaticColliders(ref references);
+				harness.SpringHingeStates.Add(hinge.AnimationItemId, hinge);
+				harness.MagnetStates.Add(20, CreateMagnet(stiffness: 100f, damping: 10f, maxForce: 10000f));
+				harness.Balls.Add(1, ball);
+				var state = harness.CreateState();
+				ref var stateHinge = ref state.SpringHingeStates.GetValueByRef(hinge.AnimationItemId);
+				SpringHingeVelocityPhysics.PrepareVelocity(ref stateHinge, float3.zero, 0.01f);
+
+				Assert.That(OwnedMagnetPhysics.HasValidProxyGap(in ball, in stateHinge, in target, ref state),
+					Is.EqualTo(expectedValid),
+					$"Expected HasValidProxyGap == {expectedValid} for {placement} with {fillerCount} static colliders.");
+
+				OwnedMagnetPhysics.Update(ref state, 0.01f);
+
+				Assert.That(state.MagnetStates[20].AttachedBallId, Is.EqualTo(expectedValid ? 1 : 0),
+					$"Expected AttachedBallId == {(expectedValid ? 1 : 0)} for {placement} with {fillerCount} static colliders.");
+			} finally {
+				references.Dispose();
+				transforms.Dispose();
+			}
+		}
+
+		[MethodImpl(MethodImplOptions.NoInlining)]
+		private static void MeasureInterleavedProxyGapMedianTicks(int smallFillerCount, int largeFillerCount,
+			ProxyPlacement placement, int iterations, bool expectedValid,
+			out long smallMedianTicks, out long largeMedianTicks)
+		{
+			const int samples = 5;
+			using var harness = new PhysicsStateHarness();
+			var smallTransforms = new NativeParallelHashMap<int, float4x4>(1, Allocator.Persistent);
+			var smallReferences = new ColliderReference(ref smallTransforms, Allocator.Persistent);
+			var largeTransforms = new NativeParallelHashMap<int, float4x4>(1, Allocator.Persistent);
+			var largeReferences = new ColliderReference(ref largeTransforms, Allocator.Persistent);
+			var smallColliders = default(NativeColliders);
+			var largeColliders = default(NativeColliders);
+			var hasSmallColliders = false;
+			var hasLargeColliders = false;
+			try {
+				PopulateProxyPlacement(ref smallReferences, smallFillerCount, placement);
+				smallColliders = new NativeColliders(ref smallReferences, Allocator.Persistent);
+				hasSmallColliders = true;
+				PopulateProxyPlacement(ref largeReferences, largeFillerCount, placement);
+				largeColliders = new NativeColliders(ref largeReferences, Allocator.Persistent);
+				hasLargeColliders = true;
+
+				var hinge = CreateHinge(inertia: 10f);
+				var target = new float3(10f, 3f, 0f);
+				var ball = CreateBall(1, target, float3.zero);
+				var state = harness.CreateState();
+
+				// Warmup both sizes
+				for (var i = 0; i < 64; i++) {
+					state.Colliders = smallColliders;
+					Assert.That(OwnedMagnetPhysics.HasValidProxyGap(in ball, in hinge, in target, ref state),
+						Is.EqualTo(expectedValid));
+					state.Colliders = largeColliders;
+					Assert.That(OwnedMagnetPhysics.HasValidProxyGap(in ball, in hinge, in target, ref state),
+						Is.EqualTo(expectedValid));
+				}
+
+				var smallTimings = new long[samples];
+				var largeTimings = new long[samples];
+				for (var s = 0; s < samples; s++) {
+					if ((s & 1) == 0) {
+						state.Colliders = smallColliders;
+						smallTimings[s] = MeasureProxyGapBatchTicks(in ball, in hinge, in target, ref state,
+							iterations, expectedValid);
+						state.Colliders = largeColliders;
+						largeTimings[s] = MeasureProxyGapBatchTicks(in ball, in hinge, in target, ref state,
+							iterations, expectedValid);
+					} else {
+						state.Colliders = largeColliders;
+						largeTimings[s] = MeasureProxyGapBatchTicks(in ball, in hinge, in target, ref state,
+							iterations, expectedValid);
+						state.Colliders = smallColliders;
+						smallTimings[s] = MeasureProxyGapBatchTicks(in ball, in hinge, in target, ref state,
+							iterations, expectedValid);
+					}
+				}
+
+				state.Colliders = default;
+				Array.Sort(smallTimings);
+				Array.Sort(largeTimings);
+				smallMedianTicks = smallTimings[samples / 2];
+				largeMedianTicks = largeTimings[samples / 2];
+			} finally {
+				if (hasLargeColliders) {
+					largeColliders.Dispose();
+				}
+				if (hasSmallColliders) {
+					smallColliders.Dispose();
+				}
+				largeReferences.Dispose();
+				largeTransforms.Dispose();
+				smallReferences.Dispose();
+				smallTransforms.Dispose();
+			}
+		}
+
+		private static long MeasureProxyGapBatchTicks(in BallState ball, in SpringHingeState hinge,
+			in float3 target, ref PhysicsState state, int iterations, bool expectedValid)
+		{
+			var start = Stopwatch.GetTimestamp();
+			var validCount = 0;
+			for (var i = 0; i < iterations; i++) {
+				if (OwnedMagnetPhysics.HasValidProxyGap(in ball, in hinge, in target, ref state)) {
+					validCount++;
+				}
+			}
+			var elapsed = Stopwatch.GetTimestamp() - start;
+			Assert.That(validCount, Is.EqualTo(expectedValid ? iterations : 0));
+			return elapsed;
 		}
 
 		private static PhysicsStateHarness CreateAttachedHarness(out ColliderReference references,

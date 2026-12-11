@@ -42,6 +42,7 @@ namespace VisualPinball.Unity
 		private static readonly ProfilerMarker PerfMarker = new("NativeColliders Allocation");
 
 		public int Length => m_Length;
+		internal int SpringHingeLength => m_SpringHingeLength;
 		public bool IsKinematic => m_IsKinematic;
 
 		/// <summary>
@@ -67,6 +68,8 @@ namespace VisualPinball.Unity
 
 		[MarshalAs(UnmanagedType.U1)]
 		private readonly bool m_IsKinematic;
+
+		private int m_SpringHingeLength;
 
 		private int m_Length; // must be here, and called like that.
 
@@ -138,7 +141,8 @@ namespace VisualPinball.Unity
 			m_SpinnerColliderBuffer = UnsafeUtility.Malloc(size, UnsafeUtility.AlignOf<SpinnerCollider>(), allocator);
 			UnsafeUtility.MemCpy(m_SpinnerColliderBuffer, colRef.SpinnerColliders.GetUnsafePtr(), size);
 
-			size = UnsafeUtility.SizeOf<SpringHingeCollider>() * colRef.SpringHingeColliders.Length;
+			m_SpringHingeLength = colRef.SpringHingeColliders.Length;
+			size = (long)UnsafeUtility.SizeOf<SpringHingeCollider>() * m_SpringHingeLength;
 			m_SpringHingeColliderBuffer = UnsafeUtility.Malloc(size, UnsafeUtility.AlignOf<SpringHingeCollider>(), allocator);
 			UnsafeUtility.MemCpy(m_SpringHingeColliderBuffer, colRef.SpringHingeColliders.GetUnsafePtr(), size);
 
@@ -309,6 +313,19 @@ namespace VisualPinball.Unity
 			return ref UnsafeUtility.ArrayElementAsRef<SpringHingeCollider>(m_SpringHingeColliderBuffer, lookup.Index);
 		}
 
+		internal ref readonly SpringHingeCollider SpringHingeAt(int index)
+		{
+#if ENABLE_UNITY_COLLECTIONS_CHECKS
+			if (m_SpringHingeColliderBuffer != null) {
+				AtomicSafetyHandle.CheckReadAndThrow(m_Safety);
+			}
+			if (index < 0 || index >= m_SpringHingeLength) {
+				throw new IndexOutOfRangeException($"Invalid index {index} when looking up spring-hinge collider (length {m_SpringHingeLength}).");
+			}
+#endif
+			return ref UnsafeUtility.ArrayElementAsRef<SpringHingeCollider>(m_SpringHingeColliderBuffer, index);
+		}
+
 		#endregion
 
 		#region Collection Access
@@ -457,6 +474,7 @@ namespace VisualPinball.Unity
 			m_SpringHingeColliderBuffer = null;
 			m_TriangleColliderBuffer = null;
 			m_PlaneColliderBuffer = null;
+			m_SpringHingeLength = 0;
 			m_Length = 0;
 		}
 
