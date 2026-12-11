@@ -230,6 +230,8 @@ Built with Unity 6.5
 
 ### Fixed
 
+- Windows WASAPI exclusive audio output monitors actual hardware callback pacing and automatically steps up to the greater of 10 ms and the device's default period (or falls back to shared output) when a driver accepts a smaller exclusive period than it can clock at the stream's sample rate, preventing live ROM audio drops and stuttering on USB audio interfaces.
+
 - Table loading continues when an unrelated assembly has missing dependencies, and the Player logs the assembly that could not be fully loaded.
 
 - GPU diagnostics include the graphics rendering-thread mode.

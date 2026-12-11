@@ -84,6 +84,8 @@ namespace VisualPinball.Unity
 		/// <summary>HRESULT of the last device stream that failed to open, for diagnostics.</summary>
 		internal static uint LastDeviceOutputError { get { try { return VpePcmOutputLastError(); } catch (EntryPointNotFoundException) { return 0; } } }
 		[DllImport(Library, CallingConvention = CallingConvention.Cdecl)] private static extern int VpePcmOutputMetrics(IntPtr output, [Out] float[] values, int count);
+		[DllImport(Library, CallingConvention = CallingConvention.Cdecl)] private static extern int VpePcmOutputIsExclusive(IntPtr output);
+		private bool _outputModeUnsupported;
 		// Optional GPLv3 ASIO output (VisualPinball.Native~/Asio). Same metrics layout as the WASAPI stream.
 		private const string AsioLibrary = "VpeAsio";
 		[DllImport(AsioLibrary, CallingConvention = CallingConvention.Cdecl)] private static extern IntPtr VpeAsioOutputCreate(IntPtr context, string driver, int rate, int bufferFrames, int paused, StringBuilder error, int errorLength);
@@ -367,6 +369,21 @@ namespace VisualPinball.Unity
 			var output = Volatile.Read(ref _output);
 			if (output == IntPtr.Zero) return false;
 			return (_asio ? VpeAsioOutputMetrics(output, values, values.Length) : VpePcmOutputMetrics(output, values, values.Length)) != 0;
+		}
+		/// <summary>Whether the open WASAPI device output is currently running in exclusive mode (null if closed, ASIO, or older native library).</summary>
+		internal bool? DeviceOutputIsExclusive
+		{
+			get {
+				var output = Volatile.Read(ref _output);
+				if (_outputModeUnsupported || _asio || output == IntPtr.Zero) return null;
+				try {
+					int mode = VpePcmOutputIsExclusive(output);
+					return mode < 0 ? (bool?)null : mode != 0;
+				} catch (EntryPointNotFoundException) {
+					_outputModeUnsupported = true;
+					return null;
+				}
+			}
 		}
 		internal void Render(float[] data, int channels, int rate, bool paused)
 		{

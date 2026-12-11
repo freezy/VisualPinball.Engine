@@ -540,6 +540,14 @@ namespace VisualPinball.Unity
 			if (_callback) Volatile.Write(ref _callback.Paused, paused ? 1 : 0);
 			if (_output && !_output.isPlaying) _output.Play(); // AudioSettings.Reset can stop the carrier; it ignores the listener's pause, the graph pauses game voices itself
 			_session.DeviceOutputMetrics(_outputMetrics);
+			var liveExclusive = _session.DeviceOutputIsExclusive;
+			if (liveExclusive.HasValue) {
+				var liveMode = liveExclusive.Value ? PcmOutputMode.Exclusive : PcmOutputMode.Shared;
+				if (ActiveOutputMode != PcmOutputMode.Asio && ActiveOutputMode != liveMode) {
+					ActiveOutputMode = liveMode;
+					UpdateStatus();
+				}
+			}
 			WatchTapOutputs();
 			if (!_romAttempted && _session.RenderedBlocks > 0) {
 				_romAttempted = true;

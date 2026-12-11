@@ -1,6 +1,7 @@
 // Visual Pinball Engine. Copyright (C) 2026 freezy and VPE Team.
 // SPDX-License-Identifier: MIT
 #include "PcmRenderer.h"
+#include "ExclusivePace.h"
 #include <algorithm>
 #include <atomic>
 #include <array>
@@ -528,6 +529,130 @@ int main(int argc, char** argv) {
 				VpePcmOutputDestroy(other); VpePcmOutputDestroy(first);
 			}
 		}
+	}
+	{
+		using Outcome = vpe::ExclusivePace::Outcome;
+		// Healthy 3 ms (144f @ 48 kHz) exclusive stream stays on pace.
+		vpe::ExclusivePace pace{}; pace.Reset(48000, 144);
+		bool tripped = false, healthy = false;
+		for (int i = 0; i < 700; ++i) {
+			const auto o = pace.Observe(i * 0.003, 144);
+			tripped = tripped || o == Outcome::OffPace;
+			healthy = healthy || o == Outcome::Healthy;
+		}
+		Check(!tripped && healthy, "healthy 3 ms exclusive stream stays on pace and reports healthy windows");
+
+		// Healthy 10 ms (480f @ 48 kHz) stream with alternating 8 ms / 12 ms USB jitter stays on pace.
+		pace.Reset(48000, 480); tripped = false; double t = 0;
+		for (int i = 0; i < 200; ++i) { t += (i % 2 == 0) ? 0.008 : 0.012; tripped = tripped || pace.Observe(t, 480) == Outcome::OffPace; }
+		Check(!tripped, "10 ms exclusive stream with 8/12 ms wake jitter stays on pace");
+
+		// Under-clocked 3 ms (144f) buffer waking every 4 ms (36 kHz instead of 48 kHz) trips after two windows.
+		pace.Reset(48000, 144); int trips = 0; double trippedAt = 0;
+		for (int i = 0; i < 250; ++i) {
+			if (pace.Observe(i * 0.004, 144) == Outcome::OffPace) { ++trips; trippedAt = i * 0.004; }
+		}
+		Check(trips == 1 && trippedAt >= 0.45 && trippedAt <= 0.7, "under-clocked exclusive stream trips once after two windows");
+
+		// Over-clocked exclusive stream (2x speed) trips once after two windows.
+		pace.Reset(48000, 144); trips = 0;
+		for (int i = 0; i < 500; ++i) if (pace.Observe(i * 0.0015, 144) == Outcome::OffPace) ++trips;
+		Check(trips == 1, "over-clocked exclusive stream trips once after two windows");
+
+		// A single transient OS stall inside one window does not trip when the next window recovers.
+		pace.Reset(48000, 144); tripped = false; t = 0;
+		for (int i = 0; i < 400; ++i) {
+			t += (i == 40) ? 0.080 : 0.003;
+			tripped = tripped || pace.Observe(t, 144) == Outcome::OffPace;
+		}
+		Check(!tripped, "single transient wake stall does not trip exclusive pace watchdog");
+
+		// Large buffer (4096f @ 48 kHz, 85.3 ms) scales window to >= 16 periods and stays on pace when healthy.
+		pace.Reset(48000, 4096); tripped = false;
+		for (int i = 0; i < 60; ++i) tripped = tripped || pace.Observe(i * (4096.0 / 48000.0), 4096) == Outcome::OffPace;
+		Check(!tripped, "large exclusive buffer stays on pace");
+
+		// Large buffer (4096f @ 48 kHz) waking every 110 ms (~37.2 kHz) is still caught by the scaled window.
+		pace.Reset(48000, 4096); trips = 0;
+		for (int i = 0; i < 50; ++i) if (pace.Observe(i * 0.110, 4096) == Outcome::OffPace) ++trips;
+		Check(trips == 1, "large under-clocked exclusive buffer trips after two scaled windows");
+
+		// A bad window followed by a good window clears the streak so a later single bad window does not trip.
+		pace.Reset(48000, 144); tripped = false; t = 0;
+		for (int i = 0; i < 5; ++i) { t += 0.003; tripped = tripped || pace.Observe(t, 144) == Outcome::OffPace; } // warmup + start
+		for (int i = 0; i < 70; ++i) { t += 0.004; tripped = tripped || pace.Observe(t, 144) == Outcome::OffPace; } // bad window (~0.28s)
+		for (int i = 0; i < 95; ++i) { t += 0.003; tripped = tripped || pace.Observe(t, 144) == Outcome::OffPace; } // good window (~0.285s)
+		for (int i = 0; i < 70; ++i) { t += 0.004; tripped = tripped || pace.Observe(t, 144) == Outcome::OffPace; } // single bad window again
+		Check(!tripped, "good window clears off-pace streak in bad-good-bad sequence");
+
+		// Recovery policy: 3 ms -> 10 ms -> shared when demotion is allowed.
+		vpe::ExclusiveRecovery rec{}; rec.Init(true, true);
+		Check(rec.DurationFor(L"devA", 0, 30000) == 30000, "initial exclusive duration uses device minimum");
+		rec.OnExclusiveOpened(); rec.OnExclusiveHealthyWindow();
+		Check(rec.OnOffPace(30000, 100000) == vpe::ExclusiveRecovery::Action::ReopenExclusive, "first off-pace steps up to default period");
+		Check(rec.DurationFor(L"devA", 0, 30000) == 100000, "stepped-up open requests default period");
+		rec.OnExclusiveOpened(); rec.OnExclusiveHealthyWindow();
+		Check(rec.OnOffPace(100000, 100000) == vpe::ExclusiveRecovery::Action::DemoteShared && !rec.exclusive, "second off-pace at default period demotes to shared");
+
+		// Recovery policy: rejected step-up with demotion disabled restores working period and stops retrying step-up.
+		rec.Init(true, false);
+		Check(rec.DurationFor(L"devA", 0, 30000) == 30000, "non-demoting starts at minimum");
+		rec.OnExclusiveOpened(); rec.OnExclusiveHealthyWindow();
+		Check(rec.OnOffPace(30000, 100000) == vpe::ExclusiveRecovery::Action::ReopenExclusive, "non-demoting attempts step-up once");
+		Check(rec.DurationFor(L"devA", 0, 30000) == 100000, "step-up requests 10 ms");
+		Check(rec.OnExclusiveReopenFailed(true, false, false) && rec.exclusive, "rejected step-up keeps exclusive and requests immediate rollback");
+		Check(rec.DurationFor(L"devA", 0, 30000) == 30000, "rollback restores previous working period");
+		rec.OnExclusiveOpened(); rec.OnExclusiveHealthyWindow();
+		Check(rec.OnOffPace(30000, 100000) == vpe::ExclusiveRecovery::Action::Keep, "rejected step-up is not retried on the same device");
+
+		// Recovery policy: endpoint loss (unresolved E_NOTFOUND) or transient resource invalidation must not demote to shared.
+		rec.Init(true, true);
+		Check(rec.DurationFor(L"devA", 0, 30000) == 30000, "starts on devA");
+		rec.OnExclusiveOpened(); rec.OnExclusiveHealthyWindow();
+		Check(rec.OnOffPace(30000, 100000) == vpe::ExclusiveRecovery::Action::ReopenExclusive, "steps up on devA");
+		Check(!rec.OnExclusiveReopenFailed(false, false, false) && rec.exclusive, "unresolved endpoint loss keeps exclusive mode");
+		Check(!rec.OnExclusiveReopenFailed(true, false, true) && rec.exclusive, "transient resource invalidation during step-up keeps exclusive mode");
+		Check(rec.DurationFor(L"devA", 0, 30000) == 100000, "returning devA retains stepped-up floor");
+
+		// Recovery policy: endpoint replacement before Initialize resets old pending step-up so early non-demote failures don't demote new device.
+		rec.OnEndpointResolved(L"devB");
+		Check(!rec.stepUpPending && rec.floor100ns == 0 && rec.exclusive, "resolving replacement endpoint clears prior pending step-up and floor");
+		Check(!rec.OnExclusiveReopenFailed(false, false, false) && rec.exclusive, "early failure on replacement endpoint before Initialize keeps exclusive mode");
+		Check(rec.DurationFor(L"devB", 0, 30000) == 30000, "replacement endpoint opens at its own minimum");
+
+		// Recovery policy: stepped-up stream that stalls before completing a healthy window (even after 1 wake) demotes or rolls back.
+		rec.Init(true, true);
+		rec.DurationFor(L"devA", 0, 30000); rec.OnExclusiveOpened(); rec.OnExclusiveHealthyWindow();
+		Check(rec.OnOffPace(30000, 100000) == vpe::ExclusiveRecovery::Action::ReopenExclusive, "steps up before startup-stall test");
+		rec.DurationFor(L"devA", 0, 30000); rec.OnExclusiveOpened();
+		pace.Reset(48000, 480); Check(pace.Observe(0.010, 480) == Outcome::Pending, "single startup callback does not complete a healthy window");
+		Check(rec.OnExclusiveTimeout(100000, 100000) == vpe::ExclusiveRecovery::Action::Keep && rec.exclusive, "first stall before sustained playback retries once");
+		rec.OnExclusiveOpened();
+		pace.Reset(48000, 480); Check(pace.Observe(0.010, 480) == Outcome::Pending, "second single startup callback still pending");
+		Check(rec.OnExclusiveTimeout(100000, 100000) == vpe::ExclusiveRecovery::Action::DemoteShared && !rec.exclusive, "second consecutive startup stall demotes to shared");
+
+		// Recovery policy: exclusive-only stepped-up stream where events arrive but Fill() always fails (0 frames) rolls back on OffPace.
+		rec.Init(true, false);
+		rec.DurationFor(L"devA", 0, 30000); rec.OnExclusiveOpened(); rec.OnExclusiveHealthyWindow();
+		Check(rec.OnOffPace(30000, 100000) == vpe::ExclusiveRecovery::Action::ReopenExclusive, "non-demoting steps up before zero-fill test");
+		rec.DurationFor(L"devA", 0, 30000); rec.OnExclusiveOpened();
+		pace.Reset(48000, 480); trips = 0;
+		for (int i = 0; i < 80; ++i) if (pace.Observe(i * 0.010, 0) == Outcome::OffPace) ++trips;
+		Check(trips == 1, "zero delivered frames trips OffPace");
+		Check(rec.OnOffPace(100000, 100000) == vpe::ExclusiveRecovery::Action::ReopenExclusive && rec.exclusive && rec.stepUpRejected, "non-demoting OffPace while pending rolls back");
+		Check(rec.DurationFor(L"devA", 0, 30000) == 30000, "zero-fill rollback restores previous working period");
+
+		// Recovery policy: demotion on old default device does not lock a newly switched default device into shared mode.
+		rec.Init(true, true);
+		rec.DurationFor(L"old", 0, 30000); rec.OnExclusiveOpened(); rec.OnExclusiveHealthyWindow();
+		Check(rec.OnOffPace(30000, 100000) == vpe::ExclusiveRecovery::Action::ReopenExclusive, "steps up on old device");
+		rec.OnExclusiveOpened(); rec.OnExclusiveTimeout(100000, 100000);
+		rec.OnExclusiveOpened(); Check(rec.OnExclusiveTimeout(100000, 100000) == vpe::ExclusiveRecovery::Action::DemoteShared && !rec.exclusive, "old device demotes to shared");
+		rec.OnEndpointResolved(L"replacement");
+		Check(rec.exclusive && rec.floor100ns == 0 && !rec.stepUpPending, "switching to replacement default restores exclusive attempt");
+		Check(rec.DurationFor(L"replacement", 0, 30000) == 30000, "replacement default starts at its own minimum");
+
+		Check(VpePcmOutputIsExclusive(nullptr) == -1, "null output handle reports -1 exclusive state");
 	}
 	std::printf("Passed %d PCM renderer checks\n",checks);
 }

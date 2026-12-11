@@ -11,6 +11,7 @@
 // the first stereo pair opens the device with all of its channels.
 
 #include "PcmRenderer.h"
+#include "ExclusivePace.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -43,13 +44,14 @@ struct Stream {
 	IAudioRenderClient* render = nullptr;
 	std::wstring device;
 	UINT32 bufferFrames = 0, periodFrames = 0;
+	REFERENCE_TIME defaultPeriod = 0, actualDuration = 0;
 	WORD channels = 2;
 	DWORD channelMask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;
 	Sample sample = Sample::Float32; // exclusive streams use the device's own format
 	std::vector<float> convert;
 	void Close() {
 		if (client) client->Stop();
-		Release(render); Release(client); device.clear(); bufferFrames = periodFrames = 0;
+		Release(render); Release(client); device.clear(); bufferFrames = periodFrames = 0; defaultPeriod = actualDuration = 0;
 	}
 };
 
@@ -86,10 +88,11 @@ struct Output {
 	void* context = nullptr;
 	int rate = 0;
 	int tap = -1; // -1 renders the graph; 0..3 plays that tap of it and never renders
-	bool demote = false; // an exclusive stream that can't reopen exclusively plays shared from then on
 	std::wstring wanted; // endpoint id, or empty to play on the default device and follow it
-	bool exclusive = false; // the device belongs to this stream alone: no Windows mixing, period-sized buffers
+	vpe::ExclusiveRecovery recovery{}; // render thread only: exclusive/demotion/step-up state
 	UINT32 requestedFrames = 0; // exclusive period in frames, 0 for the device's minimum
+	vpe::ExclusivePace pace{}; // render thread only: detects under- or over-clocked exclusive periods
+	std::atomic<int> activeExclusive{0}; // 1 while playing exclusively, 0 while shared
 	std::atomic<int> paused{0};
 	std::atomic<int> opened{0}; // 1 when the first device open succeeded, -1 when it failed
 	std::atomic<unsigned> error{0}; // last failing HRESULT, exact (the float metric rounds it)
@@ -112,10 +115,17 @@ struct Output {
 		else VpePcmTapRender(context, tap, data, frames, channels);
 	}
 
-	void Fill(Stream& stream, UINT32 frames)
+	static bool IsDeviceLostError(HRESULT hr)
 	{
+		return hr == AUDCLNT_E_DEVICE_INVALIDATED || hr == AUDCLNT_E_RESOURCES_INVALIDATED || hr == AUDCLNT_E_SERVICE_NOT_RUNNING || hr == AUDCLNT_E_ENDPOINT_CREATE_FAILED;
+	}
+
+	HRESULT Fill(Stream& stream, UINT32 frames)
+	{
+		if (frames == 0) return S_OK;
 		BYTE* data = nullptr;
-		if (frames == 0 || FAILED(stream.render->GetBuffer(frames, &data))) return;
+		HRESULT hr = stream.render->GetBuffer(frames, &data);
+		if (FAILED(hr)) return hr;
 		if (stream.sample == Sample::Float32) {
 			Render(reinterpret_cast<float*>(data), static_cast<int>(frames), stream.channels);
 		} else {
@@ -123,17 +133,20 @@ struct Output {
 			Render(stream.convert.data(), static_cast<int>(frames), stream.channels);
 			Convert(stream.convert.data(), data, stream.convert.size(), stream.sample);
 		}
-		stream.render->ReleaseBuffer(frames, 0);
-		Add(Callbacks);
+		hr = stream.render->ReleaseBuffer(frames, 0);
+		if (SUCCEEDED(hr)) Add(Callbacks);
+		return hr;
 	}
 
-	HRESULT Open(IMMDeviceEnumerator* enumerator, HANDLE wake, Stream& stream)
+	HRESULT Open(IMMDeviceEnumerator* enumerator, HANDLE wake, Stream& stream, bool& attemptedStepUp)
 	{
+		attemptedStepUp = false;
 		IMMDevice* device = nullptr;
 		HRESULT hr = wanted.empty() ? enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &device) : enumerator->GetDevice(wanted.c_str(), &device);
 		if (SUCCEEDED(hr)) {
 			LPWSTR id = nullptr;
 			if (SUCCEEDED(device->GetId(&id))) { stream.device = id; CoTaskMemFree(id); }
+			recovery.OnEndpointResolved(stream.device);
 			hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&stream.client));
 		}
 		stream.channels = 2; stream.channelMask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;
@@ -151,10 +164,12 @@ struct Output {
 			}
 		}
 		if (tap >= 0) VpePcmTapAttach(context, tap, 1); // start at the newest audio, also after a lost device
-		if (exclusive) {
-			if (SUCCEEDED(hr)) hr = OpenExclusive(device, wake, stream);
+		if (recovery.exclusive) {
+			if (SUCCEEDED(hr)) hr = OpenExclusive(device, wake, stream, attemptedStepUp);
 			if (device) device->Release();
 			if (FAILED(hr)) { stream.Close(); Set(LastError, static_cast<float>(static_cast<unsigned>(hr))); error.store(static_cast<unsigned>(hr)); return hr; }
+			recovery.OnExclusiveOpened();
+			activeExclusive.store(1, std::memory_order_release);
 			Set(PeriodMs, Ms(stream.periodFrames)); Set(BufferMs, Ms(stream.bufferFrames)); Set(QueuedMs, Ms(stream.bufferFrames)); Set(MarginMs, 0);
 			return hr;
 		}
@@ -174,17 +189,18 @@ struct Output {
 			stream.periodFrames = static_cast<UINT32>((period * rate + 9999999) / 10000000);
 			// 3 ms beyond the period absorbs wake-up jitter; underruns widen it (see Run).
 			margin = std::min(static_cast<UINT32>(rate * 3 / 1000), stream.bufferFrames > stream.periodFrames ? stream.bufferFrames - stream.periodFrames : 0);
-			Fill(stream, std::min(stream.bufferFrames, stream.periodFrames + margin));
+			hr = Fill(stream, std::min(stream.bufferFrames, stream.periodFrames + margin));
 			warmup = 4; settle = stream.periodFrames ? static_cast<int>(2 * rate / stream.periodFrames) : 0; lastWake.QuadPart = 0;
-			hr = stream.client->Start();
+			if (SUCCEEDED(hr)) hr = stream.client->Start();
 		}
 		if (FAILED(hr)) { stream.Close(); Set(LastError, static_cast<float>(static_cast<unsigned>(hr))); error.store(static_cast<unsigned>(hr)); return hr; }
+		activeExclusive.store(0, std::memory_order_release);
 		Set(PeriodMs, Ms(stream.periodFrames)); Set(BufferMs, Ms(stream.bufferFrames)); Set(MarginMs, Ms(margin));
 		return hr;
 	}
 
 	// Exclusive mode: the device's own format at the graph's rate, one period per buffer, no Windows mixing.
-	HRESULT OpenExclusive(IMMDevice* device, HANDLE wake, Stream& stream)
+	HRESULT OpenExclusive(IMMDevice* device, HANDLE wake, Stream& stream, bool& attemptedStepUp)
 	{
 		struct Candidate { WORD container, valid; bool floating; Sample sample; };
 		const Candidate candidates[] = { { 32, 32, true, Sample::Float32 }, { 32, 24, false, Sample::Int32 }, { 32, 32, false, Sample::Int32 }, { 24, 24, false, Sample::Int24 }, { 16, 16, false, Sample::Int16 } };
@@ -195,31 +211,40 @@ struct Output {
 			const HRESULT supported = stream.client->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &format.Format, nullptr);
 			if (supported == S_OK) { stream.sample = candidate.sample; found = true; break; }
 			// a device that went away is no verdict on its formats: the caller retries instead of giving up on exclusive
-			if (supported == AUDCLNT_E_DEVICE_INVALIDATED || supported == AUDCLNT_E_SERVICE_NOT_RUNNING) return supported;
+			if (IsDeviceLostError(supported)) return supported;
 		}
 		if (!found) return AUDCLNT_E_UNSUPPORTED_FORMAT;
 		REFERENCE_TIME period = 0, minimum = 0;
 		HRESULT hr = stream.client->GetDevicePeriod(&period, &minimum);
 		if (FAILED(hr)) return hr;
-		REFERENCE_TIME duration = requestedFrames ? static_cast<REFERENCE_TIME>(10000000.0 * requestedFrames / rate + .5) : minimum;
-		duration = std::max(duration, minimum);
+		const REFERENCE_TIME requested = requestedFrames ? static_cast<REFERENCE_TIME>(10000000.0 * requestedFrames / rate + .5) : 0;
+		REFERENCE_TIME duration = recovery.DurationFor(stream.device, requested, minimum);
+		attemptedStepUp = recovery.stepUpPending && recovery.floor100ns > 0 && duration == recovery.floor100ns;
 		hr = stream.client->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_NOPERSIST, duration, duration, &format.Format, nullptr);
 		if (hr == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED) {
 			// The driver wants a period that is a whole number of its own blocks: retry with the aligned size.
-			UINT32 aligned = 0; stream.client->GetBufferSize(&aligned);
-			Release(stream.client);
-			hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&stream.client));
-			duration = static_cast<REFERENCE_TIME>(10000000.0 * aligned / rate + .5);
-			if (SUCCEEDED(hr)) hr = stream.client->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_NOPERSIST, duration, duration, &format.Format, nullptr);
+			UINT32 aligned = 0;
+			hr = stream.client->GetBufferSize(&aligned);
+			if (SUCCEEDED(hr) && aligned > 0) {
+				Release(stream.client);
+				hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&stream.client));
+				duration = static_cast<REFERENCE_TIME>(10000000.0 * aligned / rate + .5);
+				if (SUCCEEDED(hr)) hr = stream.client->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_NOPERSIST, duration, duration, &format.Format, nullptr);
+			} else if (SUCCEEDED(hr)) {
+				hr = AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED;
+			}
 		}
 		if (SUCCEEDED(hr)) hr = stream.client->SetEventHandle(wake);
 		if (SUCCEEDED(hr)) hr = stream.client->GetBufferSize(&stream.bufferFrames);
 		if (SUCCEEDED(hr)) hr = stream.client->GetService(__uuidof(IAudioRenderClient), reinterpret_cast<void**>(&stream.render));
 		if (SUCCEEDED(hr)) {
 			stream.periodFrames = stream.bufferFrames;
-			Fill(stream, stream.bufferFrames);
+			stream.defaultPeriod = period;
+			stream.actualDuration = static_cast<REFERENCE_TIME>(10000000.0 * stream.bufferFrames / rate + .5);
+			pace.Reset(rate, stream.bufferFrames);
+			hr = Fill(stream, stream.bufferFrames);
 			warmup = 0; settle = 0; lastWake.QuadPart = 0;
-			hr = stream.client->Start();
+			if (SUCCEEDED(hr)) hr = stream.client->Start();
 		}
 		return hr;
 	}
@@ -244,7 +269,8 @@ struct Output {
 		IMMDeviceEnumerator* enumerator = nullptr;
 		HRESULT hr = wake ? CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator)) : E_FAIL;
 		Stream stream;
-		if (SUCCEEDED(hr)) hr = Open(enumerator, wake, stream);
+		bool attemptedStepUp = false;
+		if (SUCCEEDED(hr)) hr = Open(enumerator, wake, stream, attemptedStepUp);
 		// An output that plays a tap exists without its device too: it waits for it here, like after losing it, so
 		// nobody has to open it again when the device is plugged in. The rendering output has to open, or the caller
 		// renders the graph another way.
@@ -260,13 +286,14 @@ struct Output {
 			const ULONGLONG now = GetTickCount64();
 			if (!stream.client) {
 				if (now >= nextRetry) {
-					const HRESULT reopened = Open(enumerator, wake, stream);
+					bool reopenedStepUp = false;
+					const HRESULT reopened = Open(enumerator, wake, stream, reopenedStepUp);
 					if (SUCCEEDED(reopened)) Add(Reopens);
-					else if (exclusive && demote && (reopened == AUDCLNT_E_UNSUPPORTED_FORMAT || reopened == AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED || reopened == AUDCLNT_E_DEVICE_IN_USE)) {
-						// The device that plays now (a new default one, say) can't be taken exclusively: share it rather than stay silent.
-						exclusive = false;
+					else {
+						const bool standardDemote = reopened == AUDCLNT_E_UNSUPPORTED_FORMAT || reopened == AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED || reopened == AUDCLNT_E_DEVICE_IN_USE;
+						const bool transient = IsDeviceLostError(reopened);
+						if (!recovery.OnExclusiveReopenFailed(reopenedStepUp, standardDemote, transient)) nextRetry = now + 500;
 					}
-					else nextRetry = now + 500;
 				}
 				if (!stream.client) {
 					// No device: keep the graph's clock running so one-shots finish and the ROM stream drains.
@@ -279,16 +306,35 @@ struct Output {
 			}
 			Set(State, 1);
 			HANDLE handles[] = { stop, wake };
-			const DWORD signaled = WaitForMultipleObjects(2, handles, FALSE, 200);
+			const DWORD waitMs = recovery.exclusive ? std::max<DWORD>(200, static_cast<DWORD>(stream.actualDuration / 10000) * 3 + 50) : 200;
+			const DWORD signaled = WaitForMultipleObjects(2, handles, FALSE, waitMs);
 			if (signaled == WAIT_OBJECT_0) break;
+			if (signaled == WAIT_TIMEOUT && recovery.exclusive) {
+				recovery.OnExclusiveTimeout(stream.actualDuration, stream.defaultPeriod);
+			}
 			UINT32 padding = 0;
-			hr = signaled == WAIT_TIMEOUT ? AUDCLNT_E_DEVICE_INVALIDATED : exclusive ? S_OK : stream.client->GetCurrentPadding(&padding);
-			if (SUCCEEDED(hr) && exclusive) {
+			hr = signaled == WAIT_TIMEOUT ? AUDCLNT_E_DEVICE_INVALIDATED : recovery.exclusive ? S_OK : stream.client->GetCurrentPadding(&padding);
+			if (SUCCEEDED(hr) && recovery.exclusive) {
 				// Each event hands over the whole period-sized buffer.
 				LARGE_INTEGER wokeAt; QueryPerformanceCounter(&wokeAt);
 				if (lastWake.QuadPart) metrics[MaxWakeGapMs].store(std::max(metrics[MaxWakeGapMs].load(std::memory_order_relaxed), float(1000 * Seconds(lastWake, wokeAt))), std::memory_order_relaxed);
 				lastWake = wokeAt;
-				Fill(stream, stream.bufferFrames);
+				const HRESULT fillHr = Fill(stream, stream.bufferFrames);
+				if (IsDeviceLostError(fillHr)) {
+					hr = fillHr;
+				} else {
+					const auto outcome = pace.Observe(Seconds(started, wokeAt), SUCCEEDED(fillHr) ? stream.bufferFrames : 0);
+					if (outcome == vpe::ExclusivePace::Outcome::Healthy) {
+						recovery.OnExclusiveHealthyWindow();
+					} else if (outcome == vpe::ExclusivePace::Outcome::OffPace) {
+						// Some drivers accept a small period in Initialize() but clock it on a coarser hardware cadence.
+						// Step up once to at least the device's default period (or 10 ms), then demote to shared if allowed.
+						if (recovery.OnOffPace(stream.actualDuration, stream.defaultPeriod) != vpe::ExclusiveRecovery::Action::Keep) {
+							close(); nextRetry = 0;
+							continue;
+						}
+					}
+				}
 			} else if (SUCCEEDED(hr)) {
 				LARGE_INTEGER wokeAt; QueryPerformanceCounter(&wokeAt);
 				if (lastWake.QuadPart && warmup == 0) metrics[MaxWakeGapMs].store(std::max(metrics[MaxWakeGapMs].load(std::memory_order_relaxed), float(1000 * Seconds(lastWake, wokeAt))), std::memory_order_relaxed);
@@ -308,8 +354,9 @@ struct Output {
 				}
 				const UINT32 target = std::min(stream.bufferFrames, stream.periodFrames + margin);
 				const UINT32 frames = target > padding ? target - padding : 0;
-				Fill(stream, frames);
-				Set(QueuedMs, Ms(padding + frames));
+				const HRESULT fillHr = Fill(stream, frames);
+				if (IsDeviceLostError(fillHr)) hr = fillHr;
+				else if (SUCCEEDED(fillHr)) Set(QueuedMs, Ms(padding + frames));
 			}
 			if (FAILED(hr) || (wanted.empty() && now >= nextDeviceCheck && DefaultChanged(enumerator, stream.device))) {
 				// Device lost or the user picked another default output: follow it like Unity does.
@@ -345,14 +392,15 @@ void* Create(void* context, int rate, int paused, int mode, int bufferFrames, co
 	auto* output = new (std::nothrow) Output();
 	if (!output) return nullptr;
 	output->context = context; output->rate = rate; output->paused.store(paused ? 1 : 0); // before the prefill renders
-	output->tap = tap; output->demote = demote;
+	output->tap = tap;
 	if (deviceId && *deviceId) {
 		const int length = MultiByteToWideChar(CP_UTF8, 0, deviceId, -1, nullptr, 0);
 		if (length <= 1) { delete output; return nullptr; }
 		output->wanted.resize(static_cast<size_t>(length) - 1);
 		MultiByteToWideChar(CP_UTF8, 0, deviceId, -1, output->wanted.data(), length);
 	}
-	output->exclusive = mode == 1; output->requestedFrames = static_cast<UINT32>(bufferFrames);
+	output->recovery.Init(mode == 1, demote); output->activeExclusive.store(mode == 1 ? 1 : 0, std::memory_order_relaxed);
+	output->requestedFrames = static_cast<UINT32>(bufferFrames);
 	for (auto& metric : output->metrics) metric.store(0);
 	output->Set(Rate, static_cast<float>(rate));
 	output->stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -393,6 +441,11 @@ int VpePcmOutputMetrics(void* handle, float* values, int count)
 	if (!handle || !values || count != MetricCount) return 0;
 	for (int i = 0; i < count; ++i) values[i] = static_cast<Output*>(handle)->metrics[i].load(std::memory_order_relaxed);
 	return 1;
+}
+
+int VpePcmOutputIsExclusive(void* handle)
+{
+	return handle ? static_cast<Output*>(handle)->activeExclusive.load(std::memory_order_acquire) : -1;
 }
 
 namespace {
@@ -468,5 +521,6 @@ void VpePcmOutputDestroy(void*) {}
 void VpePcmOutputSetPaused(void*, int) {}
 unsigned VpePcmOutputLastError() { return 0; }
 int VpePcmOutputMetrics(void*, float*, int) { return 0; }
+int VpePcmOutputIsExclusive(void*) { return -1; }
 
 #endif
