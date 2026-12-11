@@ -17,6 +17,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Reflection;
 using System.Threading;
 using NUnit.Framework;
 using Unity.Mathematics;
@@ -1998,6 +1999,47 @@ namespace VisualPinball.Unity.Test
 
 			Assert.That(activeRenderersAfter, Is.LessThan(totalStatic * 0.1f),
 				$"Expected >90% renderer reduction from {totalStatic}, got {activeRenderersAfter} active renderers.");
+		}
+
+		[Test]
+		public void LightComponentHierarchyRelay_AndSoundVoiceManager_DoNotAbortTableConsolidation()
+		{
+			var table = CreateTableRoot();
+			var mat = CreateSafeMaterial("SafeMat");
+			var quad = CreateQuadMesh();
+
+			var r1 = AddStaticChild(table.transform, "StaticA", quad, mat, Vector3.zero);
+			var r2 = AddStaticChild(table.transform, "StaticB", quad, mat, new Vector3(0.05f, 0f, 0f));
+
+			var lampGo = new GameObject("Lamp");
+			lampGo.transform.SetParent(table.transform, false);
+			lampGo.AddComponent<LightComponent>();
+			var bulb = AddStaticChild(lampGo.transform, "FauxBulb", quad, mat, new Vector3(0.1f, 0f, 0f));
+
+			var relayType = typeof(LightComponent).GetNestedType("HierarchyRelay", BindingFlags.NonPublic);
+			Assert.That(relayType, Is.Not.Null, "Expected private LightComponent.HierarchyRelay nested type.");
+			bulb.gameObject.AddComponent(relayType);
+
+			// Also verify an orphaned relay outside LightComponent stays excluded without aborting the table.
+			var detached = AddStaticChild(table.transform, "DetachedRelayMesh", quad, mat, new Vector3(0.15f, 0f, 0f));
+			detached.gameObject.AddComponent(relayType);
+
+			var voiceHost = new GameObject("SoundVoices");
+			voiceHost.transform.SetParent(table.transform, false);
+			voiceHost.AddComponent<SoundVoiceManager>();
+
+			var result = StaticMeshConsolidator.Consolidate(table, new StaticMeshConsolidationOptions {
+				CellSize = 1f,
+				MarkNoLongerReadable = false,
+			});
+
+			Assert.That(result.AbortReason, Is.Null.Or.Empty);
+			Assert.That(result.CreatedChunks, Is.EqualTo(1));
+			Assert.That(result.ConsolidatedRenderers, Is.EqualTo(2));
+			Assert.That(r1.enabled, Is.False);
+			Assert.That(r2.enabled, Is.False);
+			Assert.That(bulb.enabled, Is.True, "LightComponent child renderer with HierarchyRelay must remain excluded.");
+			Assert.That(detached.enabled, Is.True, "Renderer carrying HierarchyRelay must remain excluded even outside LightComponent.");
 		}
 	}
 }
