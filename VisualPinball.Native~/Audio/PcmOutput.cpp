@@ -292,6 +292,7 @@ struct Output {
 					else {
 						const bool standardDemote = reopened == AUDCLNT_E_UNSUPPORTED_FORMAT || reopened == AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED || reopened == AUDCLNT_E_DEVICE_IN_USE;
 						const bool transient = IsDeviceLostError(reopened);
+						if (transient) recovery.OnDeviceLost();
 						if (!recovery.OnExclusiveReopenFailed(reopenedStepUp, standardDemote, transient)) nextRetry = now + 500;
 					}
 				}
