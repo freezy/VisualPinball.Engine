@@ -25,6 +25,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using NLog;
 using Unity.Mathematics;
 using UnityEngine;
@@ -93,10 +94,10 @@ namespace VisualPinball.Unity
 		private const string BulbMeshName = "Light (Bulb)";
 		private const string SocketMeshName = "Light (Socket)";
 
-		private const string BaseColorName = "_BaseColor";
-		private const string ColorPropertyName = "_Color";
-		private static readonly int BaseColor = Shader.PropertyToID(BaseColorName);
-		private static readonly int ColorProperty = Shader.PropertyToID(ColorPropertyName);
+		private static readonly int BaseColor = Shader.PropertyToID("_BaseColor");
+		private static readonly int ColorProperty = Shader.PropertyToID("_Color");
+		private static readonly int EmissiveColorProperty = Shader.PropertyToID("_EmissiveColor");
+		private static readonly int EmissionColorProperty = Shader.PropertyToID("_EmissionColor");
 
 		private static readonly Logger Logger = LogManager.GetCurrentClassLogger();
 
@@ -178,64 +179,67 @@ namespace VisualPinball.Unity
 		private bool _blinking;
 		private float _blinkIntensity;
 
+		private const byte WroteInsertLamp = 1 << 0;
+		private const byte WroteEmission = 1 << 1;
+		private const byte WroteBaseColor = 1 << 2;
+		private const byte WroteColor = 1 << 3;
+		private const byte AllWroteMask = WroteInsertLamp | WroteEmission | WroteBaseColor | WroteColor;
+
+		// Keyed weakly by Renderer so slot override tracking survives reparenting between lamps
+		// without preventing GC of destroyed renderers.
+		private static readonly ConditionalWeakTable<Renderer, byte[]> _rendererSlotMasks = new();
+
+		private static byte GetSlotAppliedMask(Renderer renderer, int slotIndex)
+		{
+			if (renderer == null || slotIndex < 0 || !_rendererSlotMasks.TryGetValue(renderer, out var masks) || slotIndex >= masks.Length) {
+				return 0;
+			}
+			return masks[slotIndex];
+		}
+
+		private static void MarkSlotApplied(Renderer renderer, int slotIndex, byte bits)
+		{
+			if (renderer == null || slotIndex < 0 || bits == 0) {
+				return;
+			}
+			if (!_rendererSlotMasks.TryGetValue(renderer, out var masks) || slotIndex >= masks.Length) {
+				var resized = new byte[math.max(slotIndex + 1, 2)];
+				if (masks != null) {
+					Array.Copy(masks, resized, masks.Length);
+					_rendererSlotMasks.Remove(renderer);
+				}
+				masks = resized;
+				_rendererSlotMasks.Add(renderer, masks);
+			}
+			masks[slotIndex] |= bits;
+		}
+
+		private static void ClearSlotAppliedMask(Renderer renderer, int slotIndex)
+		{
+			if (renderer != null && slotIndex >= 0 && _rendererSlotMasks.TryGetValue(renderer, out var masks) && slotIndex < masks.Length) {
+				masks[slotIndex] = 0;
+			}
+		}
+
 		private sealed class MaterialEntry
 		{
 			public Renderer Renderer;
-			public Material SourceMaterial;
+			public int SlotIndex;
+			public bool UseSlotBlock;
+			public Material CachedMaterial;
+#if UNITY_EDITOR
+			public int CachedDirtyCount = -1;
+#endif
 			public float Intensity;
 			public InsertComponent Insert;
 			public InsertLightComponent InsertLight;
 			public bool HasInsertLampLevel;
-			public Material OwnedRuntimeMaterial;
-#if UNITY_EDITOR
-			public int SourceDirtyCount;
-			public string SourceAssetPath;
-			public int SourcePathRevision;
-#endif
-		}
-
-		private static readonly Dictionary<Material, (LightComponent owner, Renderer renderer, Material source)> _ownedCloneRegistry = new();
-
-		internal static void ClearOwnedCloneRegistry() => _ownedCloneRegistry.Clear();
-
-		internal static Material UnwrapSourceMaterial(Material material)
-		{
-			if (material == null) {
-				return null;
-			}
-			if (_ownedCloneRegistry.TryGetValue(material, out var record) && record.source != null) {
-				return record.source;
-			}
-			return InsertComponent.UnwrapSourceMaterial(material);
-		}
-
-		internal static bool TryUnwrapOwnedClone(Material material, out LightComponent owner, out Renderer cloneRenderer, out Material sourceMaterial)
-		{
-			if (material != null && _ownedCloneRegistry.TryGetValue(material, out var record)) {
-				owner = record.owner;
-				cloneRenderer = record.renderer;
-				sourceMaterial = record.source;
-				return true;
-			}
-			owner = null;
-			cloneRenderer = null;
-			sourceMaterial = null;
-			return false;
-		}
-
-		internal static void ReleaseOwnedCloneForRenderer(Material material, Renderer callerRenderer)
-		{
-			if (material == null || ReferenceEquals(callerRenderer, null) || !_ownedCloneRegistry.TryGetValue(material, out var record)) {
-				return;
-			}
-			if (!ReferenceEquals(record.renderer, callerRenderer)) {
-				return;
-			}
-			if (record.owner != null) {
-				record.owner.ReleaseOwnedRuntimeMaterialForRenderer(record.renderer);
-			} else {
-				_ownedCloneRegistry.Remove(material);
-			}
+			public bool IsFauxBulb;
+			public bool CanHideRenderer;
+			public bool InitialEnabled;
+			public Color BaseColor;
+			public bool HasBaseColor;
+			public bool HasColor;
 		}
 
 		private bool IsRuntimePlaying => Application.IsPlaying(gameObject);
@@ -244,13 +248,27 @@ namespace VisualPinball.Unity
 		private float _brightness = 1f;
 		private bool _hasLights;
 		private bool _awoken;
-#if UNITY_EDITOR
-		internal int EditorSyncIndex = -1;
-#endif
 		private readonly List<(Light, float)> _lights = new();
 		private readonly List<MaterialEntry> _materials = new();
-		private readonly List<(Renderer renderer, InsertComponent insert, Color baseColor, bool hasBaseColor, bool hasColor, bool initialEnabled)> _fauxBulbs = new();
+		private readonly List<Material> _slotMaterials = new();
 		private MaterialPropertyBlock _propBlock;
+
+		private bool OwnsRenderer(Renderer renderer)
+			=> renderer != null && renderer.GetComponentInParent<LightComponent>(true) == this;
+
+		private Material GetSlotMaterial(Renderer renderer, int slotIndex)
+		{
+			if (renderer == null || slotIndex < 0) {
+				return null;
+			}
+			if (slotIndex == 0) {
+				return renderer.sharedMaterial;
+			}
+			renderer.GetSharedMaterials(_slotMaterials);
+			var mat = slotIndex < _slotMaterials.Count ? _slotMaterials[slotIndex] : null;
+			_slotMaterials.Clear();
+			return mat;
+		}
 
 		/// <summary>
 		/// Boolean on/off toggle used by the editor lamp preview (see <c>LampManager</c>).
@@ -298,68 +316,38 @@ namespace VisualPinball.Unity
 					unityLight.color = value;
 				}
 				var runtimePlaying = IsRuntimePlaying;
-#if UNITY_EDITOR
-				var removedOwned = false;
-#endif
 				for (var i = _materials.Count - 1; i >= 0; i--) {
 					var entry = _materials[i];
-					if (!entry.Renderer || !entry.Renderer.transform.IsChildOf(transform)) {
-						if (entry.OwnedRuntimeMaterial != null) {
-							ReleaseOwnedEntryMaterial(entry);
-#if UNITY_EDITOR
-							removedOwned = true;
-#endif
-						}
+					if (!OwnsRenderer(entry.Renderer)) {
+						RestoreDetachedVisibilityIfUnowned(entry);
 						_materials.RemoveAt(i);
 						continue;
 					}
 					RefreshEntryIfMaterialChanged(entry);
 					if (entry.InsertLight != null && entry.InsertLight.IsControlledByApi) { continue; }
 					if (!entry.HasInsertLampLevel && entry.Intensity <= 0f) { continue; }
-					if (runtimePlaying && WillInsertReplayOnReactivation(entry) && !entry.Renderer.gameObject.activeInHierarchy) {
-						if (entry.InsertLight != null && entry.HasInsertLampLevel) {
-							entry.InsertLight.RecordParentColor(value);
-						}
-						continue;
-					}
-					if (runtimePlaying && entry.InsertLight != null && entry.HasInsertLampLevel) {
+					if (runtimePlaying && entry.SlotIndex == 0 && entry.InsertLight != null && entry.HasInsertLampLevel) {
 						if (entry.InsertLight.isActiveAndEnabled) {
 							entry.InsertLight.SetParentColor(value);
 							continue;
 						}
 						entry.InsertLight.RecordParentColor(value);
 					}
-					if (runtimePlaying && (entry.Insert != null || entry.HasInsertLampLevel)) {
-						var runtimeMat = GetOrCreateRuntimeMaterial(entry);
-						if (runtimeMat != null) {
-							if (entry.HasInsertLampLevel) {
-								// Keep RGB and level independent: colour events while off must
-								// stay dark, and subsequent fades must retain the latest colour.
-								runtimeMat.SetVector(InsertLampColor, (Vector4)value.linear);
-							} else {
-								RenderPipeline.Current.MaterialConverter.SetEmissiveColor(runtimeMat, value * (entry.Intensity * _brightness));
-							}
-						}
-						continue;
-					}
-					GetLampPropertyBlock(entry.Renderer, entry.Insert != null, _propBlock);
+					GetLampPropertyBlock(entry.Renderer, entry.UseSlotBlock, entry.SlotIndex, _propBlock);
 					if (entry.HasInsertLampLevel) {
-						if (entry.InsertLight != null) {
+						if (entry.SlotIndex == 0 && entry.InsertLight != null) {
 							entry.InsertLight.Color = value;
 						}
 						// Keep RGB and level independent: colour events while off must
 						// stay dark, and subsequent fades must retain the latest colour.
 						_propBlock.SetVector(InsertLampColor, (Vector4)value.linear);
+						MarkSlotApplied(entry.Renderer, entry.SlotIndex, WroteInsertLamp);
 					} else {
 						RenderPipeline.Current.MaterialConverter.SetEmissiveColor(_propBlock, value * (entry.Intensity * _brightness));
+						MarkSlotApplied(entry.Renderer, entry.SlotIndex, WroteEmission);
 					}
-					SetLampPropertyBlock(entry.Renderer, entry.Insert != null, _propBlock);
+					SetLampPropertyBlock(entry.Renderer, entry.UseSlotBlock, entry.SlotIndex, _propBlock);
 				}
-#if UNITY_EDITOR
-				if (removedOwned && !HasAnyOwnedRuntimeMaterial) {
-					InsertLightManager.UnregisterEditorParentLight(this);
-				}
-#endif
 			}
 		}
 
@@ -383,10 +371,8 @@ namespace VisualPinball.Unity
 			_color = insertLight?.Color ?? lights.FirstOrDefault()?.color ?? Color.white;
 
 			// remember intensities (clear prior EditMode preview caches on Fast Enter Play Mode)
-			ReleaseOwnedRuntimeMaterials();
 			_lights.Clear();
 			_materials.Clear();
-			_fauxBulbs.Clear();
 			foreach (var unityLight in lights) {
 				if (insertLight != null) {
 					unityLight.color = _color;
@@ -408,7 +394,6 @@ namespace VisualPinball.Unity
 			// Without this, materials with baked emissive defaults (e.g. FauxBulb) can
 			// appear lit even while the logical lamp value is off.
 			SetMaterialIntensity(0f);
-			SetFauxBulbVisibility(0f);
 
 			_hasLights = _lights.Count > 0 || _materials.Count > 0;
 			_awoken = true;
@@ -419,546 +404,464 @@ namespace VisualPinball.Unity
 			_propBlock = new MaterialPropertyBlock(); // this is just something we can recycle
 			var runtimePlaying = IsRuntimePlaying;
 			foreach (var mr in GetComponentsInChildren<MeshRenderer>(true)) {
+				if (!OwnsRenderer(mr)) { continue; }
 				mr.TryGetComponent<InsertLightComponent>(out var insertLight);
 				if (insertLight != null && insertLight.IsControlledByApi) { continue; }
 				mr.TryGetComponent<InsertComponent>(out var insert);
-				var sourceMaterial = insert != null && insert.SourceBodyMaterial != null
-					? insert.SourceBodyMaterial
-					: UnwrapSourceMaterial(mr.sharedMaterial);
-				if (runtimePlaying && insert == null && mr.sharedMaterial != null && sourceMaterial != null && sourceMaterial != mr.sharedMaterial) {
-					mr.sharedMaterial = sourceMaterial;
+				mr.GetSharedMaterials(_slotMaterials);
+				var rawCount = _slotMaterials.Count;
+				var slotCount = insert != null ? math.min(1, rawCount) : rawCount;
+				if (slotCount == 0 && (insert != null || insertLight != null)) {
+					slotCount = 1;
 				}
-				var emissiveIntensity = sourceMaterial != null
-					? RenderPipeline.Current.MaterialConverter.GetEmissiveIntensity(sourceMaterial)
-					: 0f;
-				var hasInsertLampLevel = sourceMaterial != null && sourceMaterial.HasProperty(InsertLampLevel);
-				if (emissiveIntensity <= 0f && !hasInsertLampLevel && insert == null && insertLight == null) { continue; }
-				var entry = new MaterialEntry {
-					Renderer = mr,
-					SourceMaterial = sourceMaterial,
-					Intensity = emissiveIntensity,
-					Insert = insert,
-					InsertLight = insertLight,
-					HasInsertLampLevel = hasInsertLampLevel,
-				};
-				_materials.Add(entry);
-				if (emissiveIntensity <= 0f && !hasInsertLampLevel) {
-					continue;
-				}
-
-				// Transparent emissive renderers are lamp-lit *surfaces* (e.g. insert lens
-				// materials on pipelines that fake transmission with emission): they get the
-				// emissive drive above, but must stay visible when the lamp is off.
-				// Hybrid inserts are opaque surfaces with the same requirement.
-				// Other opaque emitters are faux bulbs that dim/hide with the lamp.
-				if (hasInsertLampLevel || (sourceMaterial != null && sourceMaterial.renderQueue > (int)UnityEngine.Rendering.RenderQueue.GeometryLast)) {
-					if (runtimePlaying && hasInsertLampLevel) {
-						if (insertLight != null && insertLight.isActiveAndEnabled) {
-							insertLight.SetParentColor(_color);
-						} else {
-							if (insertLight != null) {
-								insertLight.RecordParentColor(_color);
-							}
-							if (mr.gameObject.activeInHierarchy) {
-								var runtimeMat = GetOrCreateRuntimeMaterial(entry);
-								if (runtimeMat != null) {
-									runtimeMat.SetVector(InsertLampColor, (Vector4)_color.linear);
-								}
-							} else if (!WillInsertReplayOnReactivation(entry)) {
-								EnsureCleanupHook(mr);
-							}
+				var useSlotBlock = insert != null || rawCount > 1;
+				var initialEnabled = mr.enabled;
+				var anyQualifyingSlot = insert != null || insertLight != null;
+				if (!anyQualifyingSlot) {
+					for (var s = 0; s < slotCount; s++) {
+						var mat = s < rawCount ? _slotMaterials[s] : null;
+						if (mat != null && (mat.HasProperty(InsertLampLevel) || RenderPipeline.Current.MaterialConverter.GetEmissiveIntensity(mat) > 0f)) {
+							anyQualifyingSlot = true;
+							break;
 						}
 					}
+				}
+				if (!anyQualifyingSlot) {
+					_slotMaterials.Clear();
 					continue;
 				}
-				var hasBaseColor = sourceMaterial != null && sourceMaterial.HasProperty(BaseColor);
-				var hasColor = sourceMaterial != null && sourceMaterial.HasProperty(ColorProperty);
-				var baseColor = hasBaseColor
-					? sourceMaterial.GetColor(BaseColor)
-					: hasColor ? sourceMaterial.GetColor(ColorProperty) : Color.white;
-				_fauxBulbs.Add((mr, insert, baseColor, hasBaseColor, hasColor, mr.enabled));
+				var firstIndex = _materials.Count;
+				var hasAnyNonNull = false;
+				var allNonNullAreFaux = true;
+				for (var s = 0; s < slotCount; s++) {
+					var material = s < rawCount ? _slotMaterials[s] : null;
+					var emissiveIntensity = material != null
+						? RenderPipeline.Current.MaterialConverter.GetEmissiveIntensity(material)
+						: 0f;
+					var hasInsertLampLevel = material != null && material.HasProperty(InsertLampLevel);
+					var isFauxBulb = IsOpaqueFauxBulb(material, emissiveIntensity, hasInsertLampLevel);
+					if (material != null) {
+						hasAnyNonNull = true;
+						if (!isFauxBulb) {
+							allNonNullAreFaux = false;
+						}
+					}
+					var entry = new MaterialEntry {
+						Renderer = mr,
+						SlotIndex = s,
+						UseSlotBlock = useSlotBlock,
+						Insert = s == 0 ? insert : null,
+						InsertLight = s == 0 ? insertLight : null,
+						InitialEnabled = initialEnabled,
+					};
+					ApplyMaterialMetadata(entry, material, emissiveIntensity, hasInsertLampLevel, isFauxBulb);
+					_materials.Add(entry);
+					ReconcileRetainedOverrides(mr, s, useSlotBlock, material, _propBlock);
+
+					if (runtimePlaying && hasInsertLampLevel) {
+						if (s == 0 && insertLight != null && insertLight.isActiveAndEnabled) {
+							insertLight.SetParentColor(_color);
+						} else {
+							if (s == 0 && insertLight != null) {
+								insertLight.RecordParentColor(_color);
+							}
+							GetLampPropertyBlock(mr, useSlotBlock, s, _propBlock);
+							_propBlock.SetVector(InsertLampColor, (Vector4)_color.linear);
+							SetLampPropertyBlock(mr, useSlotBlock, s, _propBlock);
+							MarkSlotApplied(mr, s, WroteInsertLamp);
+						}
+					}
+				}
+				_slotMaterials.Clear();
+				var canHideRenderer = hasAnyNonNull && allNonNullAreFaux;
+				for (var i = firstIndex; i < _materials.Count; i++) {
+					_materials[i].CanHideRenderer = canHideRenderer && _materials[i].IsFauxBulb;
+				}
 			}
 		}
 
-		private Material GetOrCreateRuntimeMaterial(MaterialEntry entry, bool allowRefresh = true)
+		private static bool IsOpaqueFauxBulb(Material material, float emissiveIntensity, bool hasInsertLampLevel)
+			=> emissiveIntensity > 0f
+				&& !hasInsertLampLevel
+				&& material != null
+				&& material.renderQueue <= (int)UnityEngine.Rendering.RenderQueue.GeometryLast;
+
+		private static void ApplyMaterialMetadata(MaterialEntry entry, Material material, float emissiveIntensity, bool hasInsertLampLevel, bool isFauxBulb)
 		{
-			if (entry.Renderer == null) {
-				return null;
-			}
-			var insertCanOwnClone = entry.Insert != null
-				&& (entry.Insert.isActiveAndEnabled || (entry.InsertLight != null && entry.InsertLight.isActiveAndEnabled));
-			if (insertCanOwnClone && entry.Renderer is MeshRenderer meshRenderer) {
-				if (entry.OwnedRuntimeMaterial != null) {
-					ReleaseOwnedEntryMaterial(entry);
+			entry.CachedMaterial = material;
 #if UNITY_EDITOR
-					if (!HasAnyOwnedRuntimeMaterial) {
-						InsertLightManager.UnregisterEditorParentLight(this);
-					}
+			entry.CachedDirtyCount = material != null ? UnityEditor.EditorUtility.GetDirtyCount(material) : -1;
 #endif
-				}
-				if (allowRefresh) {
-					var currentSource = entry.Insert.SourceBodyMaterial;
-					if (currentSource != null && currentSource != entry.SourceMaterial) {
-						RefreshEntrySource(entry, currentSource);
-					}
-				}
-				var prevInsertClone = entry.Insert.GetRuntimeBodyMaterialIfOwned();
-				var insertRuntimeMat = entry.Insert.GetOrCreateRuntimeBodyMaterial(meshRenderer);
-				if (insertRuntimeMat != null && insertRuntimeMat != prevInsertClone && entry.HasInsertLampLevel) {
-					if (entry.InsertLight != null) {
-						entry.InsertLight.RestoreRuntimeBulbOverrides(insertRuntimeMat, entry.SourceMaterial);
-					}
-					insertRuntimeMat.SetVector(InsertLampColor, (Vector4)_color.linear);
-					insertRuntimeMat.SetFloat(InsertLampLevel, _materialLevel);
-				}
-				return insertRuntimeMat;
+			entry.Intensity = emissiveIntensity;
+			entry.HasInsertLampLevel = hasInsertLampLevel;
+			entry.IsFauxBulb = isFauxBulb;
+			if (isFauxBulb) {
+				entry.HasBaseColor = material.HasProperty(BaseColor);
+				entry.HasColor = material.HasProperty(ColorProperty);
+				entry.BaseColor = entry.HasBaseColor
+					? material.GetColor(BaseColor)
+					: entry.HasColor ? material.GetColor(ColorProperty) : Color.white;
+			} else {
+				entry.HasBaseColor = false;
+				entry.HasColor = false;
+				entry.BaseColor = Color.white;
 			}
-			if (entry.OwnedRuntimeMaterial != null && entry.Renderer.sharedMaterial == entry.OwnedRuntimeMaterial) {
-				InsertComponent.ClearAllPropertyBlocks(entry.Renderer, 1);
-				return entry.OwnedRuntimeMaterial;
-			}
-			if (entry.OwnedRuntimeMaterial != null) {
-				var old = entry.OwnedRuntimeMaterial;
-				entry.OwnedRuntimeMaterial = null;
-				_ownedCloneRegistry.Remove(old);
-				if (Application.isPlaying) {
-					Destroy(old);
-				} else {
-					DestroyImmediate(old);
-				}
-			}
-			// Never allocate a brand-new fallback clone on an inactive GameObject (Unity will not
-			// invoke OnDestroy on a never-activated GameObject); bind the activation hook instead so
-			// first activation allocates and applies parent state immediately.
-			if (!entry.Renderer.gameObject.activeInHierarchy) {
-				EnsureCleanupHook(entry.Renderer);
-				return null;
-			}
-			var rawSlot = entry.Renderer.sharedMaterial;
-			if (rawSlot == null) {
-				return null;
-			}
-			var source = UnwrapSourceMaterial(rawSlot);
-			if (allowRefresh && source != entry.SourceMaterial) {
-				RefreshEntrySource(entry, source);
-			}
-			var trackedSource = entry.SourceMaterial != null ? entry.SourceMaterial : source;
-			entry.OwnedRuntimeMaterial = new Material(source) {
-				name = source.name + " (Runtime)",
-				hideFlags = HideFlags.DontSave,
-			};
-			_ownedCloneRegistry[entry.OwnedRuntimeMaterial] = (this, entry.Renderer, trackedSource);
-			if (entry.HasInsertLampLevel) {
-				if (entry.InsertLight != null) {
-					entry.InsertLight.RestoreRuntimeBulbOverrides(entry.OwnedRuntimeMaterial, trackedSource);
-				}
-				entry.OwnedRuntimeMaterial.SetVector(InsertLampColor, (Vector4)_color.linear);
-				entry.OwnedRuntimeMaterial.SetFloat(InsertLampLevel, _materialLevel);
-			}
-			EnsureCleanupHook(entry.Renderer);
-#if UNITY_EDITOR
-			entry.SourceDirtyCount = UnityEditor.EditorUtility.GetDirtyCount(trackedSource);
-			entry.SourceAssetPath = UnityEditor.AssetDatabase.GetAssetPath(trackedSource);
-			entry.SourcePathRevision = InsertLightManager.GetMaterialPathRevision(entry.SourceAssetPath);
-			InsertLightManager.RegisterEditorParentLight(this);
-#endif
-			entry.Renderer.sharedMaterial = entry.OwnedRuntimeMaterial;
-			InsertComponent.ClearAllPropertyBlocks(entry.Renderer, 1);
-			return entry.OwnedRuntimeMaterial;
 		}
 
-		private void EnsureCleanupHook(Renderer renderer)
+		private static void RestoreLampProperties(Renderer renderer, int slotIndex, bool useSlotBlock, Material restoreFrom, byte maskToRestore, MaterialPropertyBlock propBlock)
 		{
-			if (!Application.isPlaying || renderer == null || renderer.gameObject == gameObject) {
+			if (renderer == null || restoreFrom == null) {
 				return;
 			}
-			if (!renderer.TryGetComponent<RuntimeMaterialCleanup>(out var cleanup)) {
-				cleanup = renderer.gameObject.AddComponent<RuntimeMaterialCleanup>();
-				cleanup.hideFlags = HideFlags.HideInInspector | HideFlags.DontSave;
+			var mask = (byte)(GetSlotAppliedMask(renderer, slotIndex) & maskToRestore);
+			if (mask == 0) {
+				return;
 			}
-			cleanup.Bind(this, renderer);
+			if (!renderer.HasPropertyBlock()) {
+				ClearSlotAppliedMask(renderer, slotIndex);
+				return;
+			}
+			propBlock ??= new MaterialPropertyBlock();
+			GetLampPropertyBlock(renderer, useSlotBlock, slotIndex, propBlock);
+			var wroteAny = false;
+			// MaterialPropertyBlock has no per-property removal API, so keep the slot's mask bits
+			// set as long as the block remains attached; subsequent material swaps, reparents, or edits
+			// then keep syncing those previously overridden properties to the active material's values.
+			if ((mask & WroteBaseColor) != 0 && restoreFrom.HasProperty(BaseColor)) {
+				propBlock.SetColor(BaseColor, restoreFrom.GetColor(BaseColor));
+				wroteAny = true;
+			}
+			if ((mask & WroteColor) != 0 && restoreFrom.HasProperty(ColorProperty)) {
+				propBlock.SetColor(ColorProperty, restoreFrom.GetColor(ColorProperty));
+				wroteAny = true;
+			}
+			if ((mask & WroteInsertLamp) != 0 && restoreFrom.HasProperty(InsertLampLevel)) {
+				propBlock.SetFloat(InsertLampLevel, restoreFrom.GetFloat(InsertLampLevel));
+				if (restoreFrom.HasProperty(InsertLampColor)) {
+					propBlock.SetVector(InsertLampColor, restoreFrom.GetVector(InsertLampColor));
+				}
+				wroteAny = true;
+			}
+			if ((mask & WroteEmission) != 0) {
+				if (restoreFrom.HasProperty(InsertLampLevel)) {
+					if (restoreFrom.HasProperty(EmissiveColorProperty)) {
+						propBlock.SetVector(EmissiveColorProperty, (Vector4)restoreFrom.GetColor(EmissiveColorProperty));
+						wroteAny = true;
+					}
+					if (restoreFrom.HasProperty(EmissionColorProperty)) {
+						propBlock.SetColor(EmissionColorProperty, restoreFrom.GetColor(EmissionColorProperty));
+						wroteAny = true;
+					}
+				} else {
+					var authoredIntensity = RenderPipeline.Current.MaterialConverter.GetEmissiveIntensity(restoreFrom);
+					RenderPipeline.Current.MaterialConverter.SetEmissiveIntensity(restoreFrom, propBlock, authoredIntensity);
+					wroteAny = true;
+				}
+			}
+			if (wroteAny) {
+				SetLampPropertyBlock(renderer, useSlotBlock, slotIndex, propBlock);
+			}
 		}
 
-		internal void DetachChildRenderer(Renderer renderer)
+		internal static void ReconcileRetainedOverrides(Renderer renderer, int slotIndex, bool useSlotBlock, Material current, MaterialPropertyBlock propBlock = null, bool restoreAll = false)
 		{
+			if (renderer == null || current == null || GetSlotAppliedMask(renderer, slotIndex) == 0) {
+				return;
+			}
+			if (restoreAll) {
+				RestoreLampProperties(renderer, slotIndex, useSlotBlock, current, AllWroteMask, propBlock);
+				return;
+			}
+			var emissiveIntensity = RenderPipeline.Current.MaterialConverter.GetEmissiveIntensity(current);
+			var hasInsertLampLevel = current.HasProperty(InsertLampLevel);
+			var isFauxBulb = IsOpaqueFauxBulb(current, emissiveIntensity, hasInsertLampLevel);
+			if (!hasInsertLampLevel && emissiveIntensity <= 0f) {
+				RestoreLampProperties(renderer, slotIndex, useSlotBlock, current, AllWroteMask, propBlock);
+			} else if (hasInsertLampLevel) {
+				RestoreLampProperties(renderer, slotIndex, useSlotBlock, current, WroteEmission | WroteBaseColor | WroteColor, propBlock);
+			} else if (!isFauxBulb) {
+				RestoreLampProperties(renderer, slotIndex, useSlotBlock, current, WroteBaseColor | WroteColor, propBlock);
+			}
+		}
+
+		private void RestoreLampProperties(MaterialEntry entry, Material restoreFrom, byte maskToRestore = AllWroteMask)
+		{
+			_propBlock ??= new MaterialPropertyBlock();
+			RestoreLampProperties(entry.Renderer, entry.SlotIndex, entry.UseSlotBlock, restoreFrom, maskToRestore, _propBlock);
+		}
+
+		private void RestoreDetachedVisibilityIfUnowned(MaterialEntry entry)
+		{
+			if (entry.Renderer != null && entry.Renderer.GetComponentInParent<LightComponent>(true) == null) {
+				if (entry.CanHideRenderer) {
+					entry.Renderer.enabled = entry.InitialEnabled;
+				}
+				if (!entry.HasInsertLampLevel || entry.InsertLight == null || !entry.InsertLight.isActiveAndEnabled) {
+					RestoreLampProperties(entry, entry.CachedMaterial);
+				}
+			}
+		}
+
+		private bool RefreshEntryIfMaterialChanged(MaterialEntry entry)
+		{
+			if (entry.Renderer == null) {
+				return false;
+			}
+			var current = GetSlotMaterial(entry.Renderer, entry.SlotIndex);
+#if UNITY_EDITOR
+			var currentDirtyCount = current != null ? UnityEditor.EditorUtility.GetDirtyCount(current) : -1;
+			if (current == entry.CachedMaterial && currentDirtyCount == entry.CachedDirtyCount) {
+				return false;
+			}
+#else
+			if (current == entry.CachedMaterial) {
+				return false;
+			}
+#endif
+			var emissiveIntensity = current != null
+				? RenderPipeline.Current.MaterialConverter.GetEmissiveIntensity(current)
+				: 0f;
+			var hasInsertLampLevel = current != null && current.HasProperty(InsertLampLevel);
+			var isFauxBulb = IsOpaqueFauxBulb(current, emissiveIntensity, hasInsertLampLevel);
+			ApplyMaterialMetadata(entry, current, emissiveIntensity, hasInsertLampLevel, isFauxBulb);
+			if (!hasInsertLampLevel && emissiveIntensity <= 0f) {
+				RestoreLampProperties(entry, current, AllWroteMask);
+			} else if (hasInsertLampLevel) {
+				// Restore any prior non-hybrid emission or faux-bulb base-color overrides so they do not darken/tint a hybrid shader.
+				RestoreLampProperties(entry, current, WroteEmission | WroteBaseColor | WroteColor);
+			} else if (!isFauxBulb) {
+				RestoreLampProperties(entry, current, WroteBaseColor | WroteColor);
+			}
+			RecomputeCanHideForRenderer(entry.Renderer);
+			return true;
+		}
+
+#if UNITY_EDITOR
+		internal void RefreshMaterialStateForRenderer(Renderer renderer)
+		{
+			if (renderer == null) {
+				return;
+			}
+			var changed = false;
+			for (var i = 0; i < _materials.Count; i++) {
+				if (_materials[i].Renderer == renderer && RefreshEntryIfMaterialChanged(_materials[i])) {
+					changed = true;
+				}
+			}
+			if (changed) {
+				ReapplyToRenderer(renderer);
+			}
+		}
+#endif
+
+		private void RecomputeCanHideForRenderer(Renderer renderer)
+		{
+			if (renderer == null) {
+				return;
+			}
+			renderer.TryGetComponent<InsertComponent>(out var insert);
+			renderer.GetSharedMaterials(_slotMaterials);
+			var rawCount = _slotMaterials.Count;
+			var slotCount = insert != null ? math.min(1, rawCount) : rawCount;
+			var hasAnyNonNull = false;
+			var allNonNullAreFaux = true;
+			for (var s = 0; s < slotCount; s++) {
+				var mat = _slotMaterials[s];
+				if (mat == null) {
+					continue;
+				}
+				hasAnyNonNull = true;
+				var intensity = RenderPipeline.Current.MaterialConverter.GetEmissiveIntensity(mat);
+				var hasLampLevel = mat.HasProperty(InsertLampLevel);
+				if (!IsOpaqueFauxBulb(mat, intensity, hasLampLevel)) {
+					allNonNullAreFaux = false;
+					break;
+				}
+			}
+			_slotMaterials.Clear();
+
+			var canHide = hasAnyNonNull && allNonNullAreFaux;
+			var wasCanHide = false;
+			var initialEnabled = renderer.enabled;
+			for (var i = 0; i < _materials.Count; i++) {
+				var item = _materials[i];
+				if (item.Renderer != renderer) {
+					continue;
+				}
+				if (item.CanHideRenderer) {
+					wasCanHide = true;
+					initialEnabled = item.InitialEnabled;
+				}
+				item.CanHideRenderer = canHide && item.IsFauxBulb;
+			}
+			if (wasCanHide && !canHide) {
+				if (IsRuntimePlaying) {
+					renderer.enabled = initialEnabled;
+				} else {
+					renderer.gameObject.SetActive(true);
+				}
+			}
+		}
+
+		internal void DetachRenderer(Renderer renderer)
+		{
+			if (ReferenceEquals(renderer, null)) {
+				return;
+			}
 			for (var i = _materials.Count - 1; i >= 0; i--) {
 				var entry = _materials[i];
 				var isDestroyed = !entry.Renderer;
-				if (isDestroyed || (!ReferenceEquals(renderer, null) && ReferenceEquals(entry.Renderer, renderer))) {
-					ReleaseOwnedEntryMaterial(entry);
-					if (!isDestroyed && entry.Insert != null && entry.Insert.HasRuntimeBodyMaterial) {
-						if (!entry.HasInsertLampLevel) {
-							entry.Insert.ResetRuntimeBodyToSource();
-						} else if (entry.InsertLight == null || !entry.InsertLight.isActiveAndEnabled) {
-							entry.Insert.ResetRuntimeHybridLampStateToSource(InsertLampLevel, InsertLampColor);
+				if (isDestroyed || ReferenceEquals(entry.Renderer, renderer)) {
+					if (!isDestroyed) {
+						if (entry.CanHideRenderer) {
+							entry.Renderer.enabled = entry.InitialEnabled;
+						}
+						if (!entry.HasInsertLampLevel || entry.InsertLight == null || !entry.InsertLight.isActiveAndEnabled) {
+							RestoreLampProperties(entry, entry.CachedMaterial);
 						}
 					}
 					_materials.RemoveAt(i);
 				}
 			}
-			for (var i = _fauxBulbs.Count - 1; i >= 0; i--) {
-				var fauxRenderer = _fauxBulbs[i].renderer;
-				var isDestroyed = !fauxRenderer;
-				if (isDestroyed || (!ReferenceEquals(renderer, null) && ReferenceEquals(fauxRenderer, renderer))) {
-					if (!isDestroyed) {
-						fauxRenderer.enabled = _fauxBulbs[i].initialEnabled;
-						InsertComponent.ClearAllPropertyBlocks(fauxRenderer, 1);
-					}
-					_fauxBulbs.RemoveAt(i);
+		}
+
+		internal void ReapplyToRenderer(Renderer renderer)
+		{
+			if (!IsRuntimePlaying || !_awoken || renderer == null || !OwnsRenderer(renderer)) {
+				return;
+			}
+			var found = false;
+			for (var i = 0; i < _materials.Count; i++) {
+				if (_materials[i].Renderer == renderer) {
+					found = true;
+					break;
 				}
 			}
-#if UNITY_EDITOR
-			if (!HasAnyOwnedRuntimeMaterial) {
-				InsertLightManager.UnregisterEditorParentLight(this);
+			if (!found && renderer is MeshRenderer mr) {
+				mr.TryGetComponent<InsertLightComponent>(out var insertLight);
+				if (insertLight != null && insertLight.IsControlledByApi) {
+					return;
+				}
+				mr.TryGetComponent<InsertComponent>(out var insert);
+				var material = mr.sharedMaterial;
+				var emissiveIntensity = material != null ? RenderPipeline.Current.MaterialConverter.GetEmissiveIntensity(material) : 0f;
+				var hasInsertLampLevel = material != null && material.HasProperty(InsertLampLevel);
+				if (emissiveIntensity > 0f || hasInsertLampLevel || insert != null || insertLight != null) {
+					var isFauxBulb = IsOpaqueFauxBulb(material, emissiveIntensity, hasInsertLampLevel);
+					var entry = new MaterialEntry {
+						Renderer = mr,
+						SlotIndex = 0,
+						UseSlotBlock = insert != null,
+						Insert = insert,
+						InsertLight = insertLight,
+						InitialEnabled = mr.enabled,
+						CanHideRenderer = isFauxBulb,
+					};
+					ApplyMaterialMetadata(entry, material, emissiveIntensity, hasInsertLampLevel, isFauxBulb);
+					_materials.Add(entry);
+					_propBlock ??= new MaterialPropertyBlock();
+					ReconcileRetainedOverrides(mr, 0, insert != null, material, _propBlock);
+					_hasLights = true;
+					found = true;
+				}
 			}
-#endif
+			if (!found) {
+				return;
+			}
+			_propBlock ??= new MaterialPropertyBlock();
+			var clampedValue = Mathf.Clamp01(_materialLevel);
+			for (var i = 0; i < _materials.Count; i++) {
+				var entry = _materials[i];
+				if (entry.Renderer != renderer) {
+					continue;
+				}
+				RefreshEntryIfMaterialChanged(entry);
+				if (entry.InsertLight != null && entry.InsertLight.IsControlledByApi) { continue; }
+				if (!entry.HasInsertLampLevel && entry.Intensity <= 0f) { continue; }
+				if (entry.SlotIndex == 0 && entry.InsertLight != null && entry.HasInsertLampLevel) {
+					if (entry.InsertLight.isActiveAndEnabled) {
+						entry.InsertLight.SetParentColor(_color);
+						entry.InsertLight.SetParentLevel(_materialLevel);
+						continue;
+					}
+					entry.InsertLight.RecordParentColor(_color);
+					entry.InsertLight.RecordParentLevel(_materialLevel);
+				}
+				GetLampPropertyBlock(entry.Renderer, entry.UseSlotBlock, entry.SlotIndex, _propBlock);
+				if (entry.HasInsertLampLevel) {
+					_propBlock.SetVector(InsertLampColor, (Vector4)_color.linear);
+					_propBlock.SetFloat(InsertLampLevel, _materialLevel);
+					MarkSlotApplied(entry.Renderer, entry.SlotIndex, WroteInsertLamp);
+				} else if (_hasExplicitEmissiveColor) {
+					RenderPipeline.Current.MaterialConverter.SetEmissiveColor(_propBlock, _color * (entry.Intensity * _brightness));
+					MarkSlotApplied(entry.Renderer, entry.SlotIndex, WroteEmission);
+				} else {
+					RenderPipeline.Current.MaterialConverter.SetEmissiveIntensity(entry.CachedMaterial, _propBlock, _materialLevel * entry.Intensity * _brightness);
+					MarkSlotApplied(entry.Renderer, entry.SlotIndex, WroteEmission);
+				}
+				if (entry.IsFauxBulb) {
+					if (entry.CanHideRenderer) {
+						entry.Renderer.enabled = clampedValue > 0.001f;
+					}
+					var faded = new Color(
+						entry.BaseColor.r * clampedValue,
+						entry.BaseColor.g * clampedValue,
+						entry.BaseColor.b * clampedValue,
+						entry.BaseColor.a * clampedValue
+					);
+					if (entry.HasBaseColor) {
+						_propBlock.SetColor(BaseColor, faded);
+						MarkSlotApplied(entry.Renderer, entry.SlotIndex, WroteBaseColor);
+					}
+					if (entry.HasColor) {
+						_propBlock.SetColor(ColorProperty, faded);
+						MarkSlotApplied(entry.Renderer, entry.SlotIndex, WroteColor);
+					}
+				}
+				SetLampPropertyBlock(entry.Renderer, entry.UseSlotBlock, entry.SlotIndex, _propBlock);
+			}
 		}
 
 		internal void SyncParentStateForInsertLight(InsertLightComponent light, Renderer renderer)
 		{
-			if (!IsRuntimePlaying || !_awoken || light == null || renderer == null || light.IsControlledByApi) {
+			if (!IsRuntimePlaying || !_awoken || light == null || renderer == null || light.IsControlledByApi || !OwnsRenderer(renderer)) {
 				return;
 			}
 			MaterialEntry entry = null;
 			for (var i = 0; i < _materials.Count; i++) {
-				if (_materials[i].Renderer == renderer) {
+				if (_materials[i].Renderer == renderer && _materials[i].SlotIndex == 0) {
 					entry = _materials[i];
 					break;
 				}
 			}
-			if (entry == null && renderer is MeshRenderer mr) {
-				entry = TryRegisterRendererEntry(mr);
-			}
-			if (entry != null) {
+			if (entry == null) {
+				renderer.TryGetComponent<InsertComponent>(out var insert);
+				var material = renderer.sharedMaterial;
+				var emissiveIntensity = material != null ? RenderPipeline.Current.MaterialConverter.GetEmissiveIntensity(material) : 0f;
+				var hasInsertLampLevel = material != null && material.HasProperty(InsertLampLevel);
+				var isFauxBulb = IsOpaqueFauxBulb(material, emissiveIntensity, hasInsertLampLevel);
+				entry = new MaterialEntry {
+					Renderer = renderer,
+					SlotIndex = 0,
+					UseSlotBlock = insert != null,
+					Insert = insert,
+					InsertLight = light,
+					InitialEnabled = renderer.enabled,
+					CanHideRenderer = isFauxBulb,
+				};
+				ApplyMaterialMetadata(entry, material, emissiveIntensity, hasInsertLampLevel, isFauxBulb);
+				_materials.Add(entry);
+				_propBlock ??= new MaterialPropertyBlock();
+				ReconcileRetainedOverrides(renderer, 0, insert != null, material, _propBlock);
+				_hasLights = true;
+			} else {
+				entry.InsertLight = light;
 				RefreshEntryIfMaterialChanged(entry);
-				if (entry.HasInsertLampLevel) {
-					light.RecordParentColor(_color);
-					light.RecordParentLevel(_materialLevel);
-				}
 			}
-		}
-
-		private static bool WillInsertReplayOnReactivation(MaterialEntry entry)
-			=> entry.Insert != null && (entry.Insert.enabled || (entry.InsertLight != null && entry.InsertLight.enabled));
-
-		internal void ReleaseOwnedRuntimeMaterialForRenderer(Renderer renderer)
-		{
-			for (var i = _materials.Count - 1; i >= 0; i--) {
-				var entry = _materials[i];
-				var isDestroyed = !entry.Renderer;
-				if (isDestroyed || (!ReferenceEquals(renderer, null) && ReferenceEquals(entry.Renderer, renderer))) {
-					ReleaseOwnedEntryMaterial(entry);
-					if (isDestroyed) {
-						_materials.RemoveAt(i);
-					}
-				}
-			}
-#if UNITY_EDITOR
-			if (!HasAnyOwnedRuntimeMaterial) {
-				InsertLightManager.UnregisterEditorParentLight(this);
-			}
-#endif
-		}
-
-		private static void ReleaseOwnedEntryMaterial(MaterialEntry entry)
-		{
-			if (entry.OwnedRuntimeMaterial == null) {
-				return;
-			}
-			var owned = entry.OwnedRuntimeMaterial;
-			entry.OwnedRuntimeMaterial = null;
-			_ownedCloneRegistry.Remove(owned);
-			if (entry.Renderer != null && entry.Renderer.sharedMaterial == owned) {
-				entry.Renderer.sharedMaterial = entry.SourceMaterial;
-			}
-			if (Application.isPlaying) {
-				Destroy(owned);
-			} else {
-				DestroyImmediate(owned);
-			}
-		}
-
-		private void RefreshEntryIfMaterialChanged(MaterialEntry entry)
-		{
-			if (entry.Renderer == null) {
-				return;
-			}
-			var current = entry.Renderer.sharedMaterial;
-			if (entry.OwnedRuntimeMaterial != null) {
-				if (current == entry.OwnedRuntimeMaterial) {
-					return;
-				}
-				// Slot 0 was displaced externally (e.g. swapped to a non-emissive material or null);
-				// dispose the old clone before callers filter on emission.
-				ReleaseOwnedEntryMaterial(entry);
-#if UNITY_EDITOR
-				if (!HasAnyOwnedRuntimeMaterial) {
-					InsertLightManager.UnregisterEditorParentLight(this);
-				}
-#endif
-			}
-			if (entry.Insert != null) {
-				if (IsRuntimePlaying && entry.Insert.HasRuntimeBodyMaterial && current != entry.Insert.GetRuntimeBodyMaterialIfOwned()) {
-					entry.Insert.SyncExternalBodySlotSwap(current);
-				}
-				var currentSource = entry.Insert.SourceBodyMaterial;
-				if (currentSource != entry.SourceMaterial) {
-					RefreshEntrySource(entry, currentSource);
-				}
-				return;
-			}
-			var unwrapped = UnwrapSourceMaterial(current);
-			if (IsRuntimePlaying && current != null && unwrapped != null && unwrapped != current) {
-				entry.Renderer.sharedMaterial = unwrapped;
-			}
-			if (unwrapped != entry.SourceMaterial) {
-				RefreshEntrySource(entry, unwrapped);
-			}
-		}
-
-		private MaterialEntry TryRegisterRendererEntry(MeshRenderer mr)
-		{
-			if (mr == null) {
-				return null;
-			}
-			mr.TryGetComponent<InsertLightComponent>(out var insertLight);
-			if (insertLight != null && insertLight.IsControlledByApi) {
-				return null;
-			}
-			mr.TryGetComponent<InsertComponent>(out var insert);
-			var sourceMaterial = insert != null && insert.SourceBodyMaterial != null
-				? insert.SourceBodyMaterial
-				: UnwrapSourceMaterial(mr.sharedMaterial);
-			if (IsRuntimePlaying && insert == null && mr.sharedMaterial != null && sourceMaterial != null && sourceMaterial != mr.sharedMaterial) {
-				mr.sharedMaterial = sourceMaterial;
-			}
-			var emissiveIntensity = sourceMaterial != null
-				? RenderPipeline.Current.MaterialConverter.GetEmissiveIntensity(sourceMaterial)
-				: 0f;
-			var hasInsertLampLevel = sourceMaterial != null && sourceMaterial.HasProperty(InsertLampLevel);
-			if (emissiveIntensity <= 0f && !hasInsertLampLevel && insert == null && insertLight == null) {
-				return null;
-			}
-			var entry = new MaterialEntry {
-				Renderer = mr,
-				SourceMaterial = sourceMaterial,
-				Intensity = emissiveIntensity,
-				Insert = insert,
-				InsertLight = insertLight,
-				HasInsertLampLevel = hasInsertLampLevel,
-			};
-			_materials.Add(entry);
-			_hasLights = true;
-			if (sourceMaterial != null) {
-				RefreshEntrySource(entry, sourceMaterial);
-			}
-			return entry;
-		}
-
-		internal void ReapplyToRenderer(Renderer renderer, bool forceRefreshSource = false)
-		{
-			if (!IsRuntimePlaying || !_awoken || renderer == null) {
-				return;
-			}
-			MaterialEntry entry = null;
-			for (var i = 0; i < _materials.Count; i++) {
-				if (_materials[i].Renderer == renderer) {
-					entry = _materials[i];
-					break;
-				}
-			}
-			if (entry == null && renderer is MeshRenderer mr) {
-				entry = TryRegisterRendererEntry(mr);
-			}
-			if (entry != null) {
-				if (forceRefreshSource) {
-					var rawCurrent = entry.Renderer.sharedMaterial;
-					if (entry.Insert != null && entry.Insert.HasRuntimeBodyMaterial && rawCurrent != entry.Insert.GetRuntimeBodyMaterialIfOwned()) {
-						entry.Insert.SyncExternalBodySlotSwap(rawCurrent);
-					}
-					var currentSource = entry.OwnedRuntimeMaterial != null && rawCurrent == entry.OwnedRuntimeMaterial
-						? entry.SourceMaterial
-						: entry.Insert != null ? entry.Insert.SourceBodyMaterial : UnwrapSourceMaterial(rawCurrent);
-					if (entry.Insert == null && rawCurrent != null && rawCurrent != entry.OwnedRuntimeMaterial && currentSource != null && currentSource != rawCurrent) {
-						entry.Renderer.sharedMaterial = currentSource;
-					}
-					RefreshEntrySource(entry, currentSource);
-				} else {
-					RefreshEntryIfMaterialChanged(entry);
-				}
-				var inactiveAndWillReplay = !renderer.gameObject.activeInHierarchy && WillInsertReplayOnReactivation(entry);
-				if (!inactiveAndWillReplay
-					&& (entry.InsertLight == null || !entry.InsertLight.IsControlledByApi)
-					&& (entry.HasInsertLampLevel || entry.Intensity > 0f)) {
-					if (entry.InsertLight != null && entry.HasInsertLampLevel) {
-						if (entry.InsertLight.isActiveAndEnabled) {
-							entry.InsertLight.SetParentColor(_color);
-							entry.InsertLight.SetParentLevel(_materialLevel);
-							ApplyFauxBulbVisibilityForRenderer(renderer, _materialLevel);
-							return;
-						}
-						entry.InsertLight.RecordParentColor(_color);
-						entry.InsertLight.RecordParentLevel(_materialLevel);
-					}
-					if (entry.Insert != null || entry.HasInsertLampLevel) {
-						var runtimeMat = GetOrCreateRuntimeMaterial(entry, allowRefresh: false);
-						if (runtimeMat != null) {
-							ApplyCurrentStateToRuntimeMaterial(entry, runtimeMat);
-						}
-					}
-				}
-			}
-			ApplyFauxBulbVisibilityForRenderer(renderer, _materialLevel);
-		}
-
-		private void ApplyCurrentStateToRuntimeMaterial(MaterialEntry entry, Material runtimeMat)
-		{
 			if (entry.HasInsertLampLevel) {
-				runtimeMat.SetVector(InsertLampColor, (Vector4)_color.linear);
-				runtimeMat.SetFloat(InsertLampLevel, _materialLevel);
-			} else if (_hasExplicitEmissiveColor) {
-				RenderPipeline.Current.MaterialConverter.SetEmissiveColor(runtimeMat, _color * (entry.Intensity * _brightness));
-			} else {
-				RenderPipeline.Current.MaterialConverter.SetEmissiveIntensity(entry.SourceMaterial, runtimeMat, _materialLevel * entry.Intensity * _brightness);
+				light.RecordParentColor(_color);
+				light.RecordParentLevel(_materialLevel);
 			}
-		}
-
-#if UNITY_EDITOR
-		internal bool HasAnyOwnedRuntimeMaterial {
-			get {
-				for (var i = 0; i < _materials.Count; i++) {
-					if (_materials[i].OwnedRuntimeMaterial != null) {
-						return true;
-					}
-				}
-				return false;
-			}
-		}
-
-		internal void SyncEditorOwnedRuntimeMaterialsIfDirty()
-		{
-			if (!IsRuntimePlaying) {
-				return;
-			}
-			var anyRemaining = false;
-			for (var i = _materials.Count - 1; i >= 0; i--) {
-				var entry = _materials[i];
-				if (entry.OwnedRuntimeMaterial == null) {
-					continue;
-				}
-				if (!entry.Renderer || !entry.Renderer.transform.IsChildOf(transform)) {
-					ReleaseOwnedEntryMaterial(entry);
-					_materials.RemoveAt(i);
-					continue;
-				}
-				if (entry.SourceMaterial == null || entry.Renderer.sharedMaterial != entry.OwnedRuntimeMaterial) {
-					ReleaseOwnedEntryMaterial(entry);
-					if (entry.Renderer.sharedMaterial != null) {
-						ReapplyToRenderer(entry.Renderer, forceRefreshSource: true);
-						if (entry.OwnedRuntimeMaterial != null) {
-							anyRemaining = true;
-						}
-					}
-					continue;
-				}
-				anyRemaining = true;
-				var dirtyCount = UnityEditor.EditorUtility.GetDirtyCount(entry.SourceMaterial);
-				var pathRevision = InsertLightManager.GetMaterialPathRevision(entry.SourceAssetPath);
-				if (dirtyCount == entry.SourceDirtyCount && pathRevision == entry.SourcePathRevision) {
-					continue;
-				}
-				entry.SourceDirtyCount = dirtyCount;
-				entry.SourcePathRevision = pathRevision;
-				if (entry.OwnedRuntimeMaterial.shader != entry.SourceMaterial.shader) {
-					var old = entry.OwnedRuntimeMaterial;
-					_ownedCloneRegistry.Remove(old);
-					entry.OwnedRuntimeMaterial = new Material(entry.SourceMaterial) {
-						name = entry.SourceMaterial.name + " (Runtime)",
-						hideFlags = HideFlags.DontSave,
-					};
-					_ownedCloneRegistry[entry.OwnedRuntimeMaterial] = (this, entry.Renderer, entry.SourceMaterial);
-					entry.Renderer.sharedMaterial = entry.OwnedRuntimeMaterial;
-					InsertComponent.ClearAllPropertyBlocks(entry.Renderer, 1);
-					Destroy(old);
-				} else {
-					entry.OwnedRuntimeMaterial.CopyPropertiesFromMaterial(entry.SourceMaterial);
-				}
-				RefreshEntrySource(entry, entry.SourceMaterial);
-				if (entry.InsertLight != null && entry.HasInsertLampLevel) {
-					entry.InsertLight.RestoreRuntimeBulbOverrides(entry.OwnedRuntimeMaterial, entry.SourceMaterial);
-				}
-				if (entry.InsertLight != null && entry.InsertLight.IsControlledByApi) {
-					continue;
-				}
-				if (!entry.HasInsertLampLevel && entry.Intensity <= 0f) {
-					continue;
-				}
-				ApplyCurrentStateToRuntimeMaterial(entry, entry.OwnedRuntimeMaterial);
-				ApplyFauxBulbVisibilityForRenderer(entry.Renderer, _materialLevel);
-			}
-			if (!anyRemaining) {
-				InsertLightManager.UnregisterEditorParentLight(this);
-			}
-		}
-#endif
-
-		private void RefreshEntrySource(MaterialEntry entry, Material source)
-		{
-			entry.SourceMaterial = source;
-			entry.HasInsertLampLevel = source != null && source.HasProperty(InsertLampLevel);
-			var emissiveIntensity = source != null
-				? RenderPipeline.Current.MaterialConverter.GetEmissiveIntensity(source)
-				: 0f;
-			entry.Intensity = emissiveIntensity;
-			var shouldBeFauxBulb = emissiveIntensity > 0f
-				&& !entry.HasInsertLampLevel
-				&& source != null
-				&& source.renderQueue <= (int)UnityEngine.Rendering.RenderQueue.GeometryLast;
-			var fauxIndex = -1;
-			for (var i = 0; i < _fauxBulbs.Count; i++) {
-				if (_fauxBulbs[i].renderer == entry.Renderer) {
-					fauxIndex = i;
-					break;
-				}
-			}
-			if (!shouldBeFauxBulb) {
-				if (fauxIndex >= 0) {
-					var initialEnabled = _fauxBulbs[fauxIndex].initialEnabled;
-					_fauxBulbs.RemoveAt(fauxIndex);
-					if (entry.Renderer != null) {
-						entry.Renderer.enabled = initialEnabled;
-						InsertComponent.ClearAllPropertyBlocks(entry.Renderer, 1);
-					}
-				}
-			} else {
-				var hasBaseColor = source.HasProperty(BaseColor);
-				var hasColor = source.HasProperty(ColorProperty);
-				var baseColor = hasBaseColor
-					? source.GetColor(BaseColor)
-					: hasColor ? source.GetColor(ColorProperty) : Color.white;
-				var initialEnabled = fauxIndex >= 0 ? _fauxBulbs[fauxIndex].initialEnabled : (entry.Renderer != null && entry.Renderer.enabled);
-				var fauxEntry = (entry.Renderer, entry.Insert, baseColor, hasBaseColor, hasColor, initialEnabled);
-				if (fauxIndex >= 0) {
-					_fauxBulbs[fauxIndex] = fauxEntry;
-				} else {
-					_fauxBulbs.Add(fauxEntry);
-				}
-			}
-		}
-
-		internal void ReleaseOwnedRuntimeMaterials()
-		{
-			for (var i = 0; i < _materials.Count; i++) {
-				ReleaseOwnedEntryMaterial(_materials[i]);
-			}
-#if UNITY_EDITOR
-			InsertLightManager.UnregisterEditorParentLight(this);
-#endif
-		}
-
-		private void OnDestroy()
-		{
-			ReleaseOwnedRuntimeMaterials();
 		}
 
 		private void Update()
@@ -1097,211 +1000,87 @@ namespace VisualPinball.Unity
 			_materialLevel = value;
 			_hasExplicitEmissiveColor = false;
 			// In edit mode the runtime caches aren't initialized (Awake doesn't run), so collect
-			// them on first use here too — mirrors SetFauxBulbVisibility. This lets a single
-			// editor "on" restore a bulb's emissive instead of needing an off→on cycle.
+			// them on first use here. This lets a single editor "on" restore a bulb's emissive
+			// instead of needing an off→on cycle.
 			if (_materials.Count == 0 && !Application.isPlaying) {
 				CollectFauxBulbs();
 			}
 			var runtimePlaying = IsRuntimePlaying;
-#if UNITY_EDITOR
-			var removedOwned = false;
-#endif
+			var clampedValue = Mathf.Clamp01(value);
 			for (var i = _materials.Count - 1; i >= 0; i--) {
 				var entry = _materials[i];
-				if (!entry.Renderer || !entry.Renderer.transform.IsChildOf(transform)) {
-					if (entry.OwnedRuntimeMaterial != null) {
-						ReleaseOwnedEntryMaterial(entry);
-#if UNITY_EDITOR
-						removedOwned = true;
-#endif
-					}
+				if (!OwnsRenderer(entry.Renderer)) {
+					RestoreDetachedVisibilityIfUnowned(entry);
 					_materials.RemoveAt(i);
 					continue;
 				}
 				RefreshEntryIfMaterialChanged(entry);
 				if (entry.InsertLight != null && entry.InsertLight.IsControlledByApi) { continue; }
 				if (!entry.HasInsertLampLevel && entry.Intensity <= 0f) { continue; }
-				if (runtimePlaying && WillInsertReplayOnReactivation(entry) && !entry.Renderer.gameObject.activeInHierarchy) {
-					if (entry.InsertLight != null && entry.HasInsertLampLevel) {
-						entry.InsertLight.RecordParentLevel(value);
-					}
-					continue;
-				}
-				if (runtimePlaying && entry.InsertLight != null && entry.HasInsertLampLevel) {
+				if (runtimePlaying && entry.SlotIndex == 0 && entry.InsertLight != null && entry.HasInsertLampLevel) {
 					if (entry.InsertLight.isActiveAndEnabled) {
 						entry.InsertLight.SetParentLevel(value);
 						continue;
 					}
 					entry.InsertLight.RecordParentLevel(value);
 				}
-				if (runtimePlaying && (entry.Insert != null || entry.HasInsertLampLevel)) {
-					var runtimeMat = GetOrCreateRuntimeMaterial(entry);
-					if (runtimeMat != null) {
-						if (entry.HasInsertLampLevel) {
-							runtimeMat.SetVector(InsertLampColor, (Vector4)_color.linear);
-							runtimeMat.SetFloat(InsertLampLevel, value);
-						} else {
-							RenderPipeline.Current.MaterialConverter.SetEmissiveIntensity(entry.SourceMaterial, runtimeMat, value * entry.Intensity * _brightness);
-						}
-					}
-					continue;
-				}
-				GetLampPropertyBlock(entry.Renderer, entry.Insert != null, _propBlock);
+				GetLampPropertyBlock(entry.Renderer, entry.UseSlotBlock, entry.SlotIndex, _propBlock);
 				if (entry.HasInsertLampLevel) {
 					// Expose the current ROM intensity in the Insert Light inspector,
 					// and keep editor lamp previews in sync with its next update.
-					if (entry.InsertLight != null) {
+					if (entry.SlotIndex == 0 && entry.InsertLight != null) {
 						entry.InsertLight.Intensity = math.saturate(value);
 					}
 					_propBlock.SetFloat(InsertLampLevel, value);
+					MarkSlotApplied(entry.Renderer, entry.SlotIndex, WroteInsertLamp);
 				} else {
-					RenderPipeline.Current.MaterialConverter.SetEmissiveIntensity(entry.SourceMaterial, _propBlock, value * entry.Intensity * _brightness);
+					RenderPipeline.Current.MaterialConverter.SetEmissiveIntensity(entry.CachedMaterial, _propBlock, value * entry.Intensity * _brightness);
+					MarkSlotApplied(entry.Renderer, entry.SlotIndex, WroteEmission);
 				}
-				SetLampPropertyBlock(entry.Renderer, entry.Insert != null, _propBlock);
+				if (entry.IsFauxBulb) {
+					if (!runtimePlaying) {
+						if (entry.CanHideRenderer) {
+							entry.Renderer.gameObject.SetActive(clampedValue > 0.001f);
+						}
+					} else {
+						if (entry.CanHideRenderer) {
+							entry.Renderer.enabled = clampedValue > 0.001f;
+						}
+						var faded = new Color(
+							entry.BaseColor.r * clampedValue,
+							entry.BaseColor.g * clampedValue,
+							entry.BaseColor.b * clampedValue,
+							entry.BaseColor.a * clampedValue
+						);
+						if (entry.HasBaseColor) {
+							_propBlock.SetColor(BaseColor, faded);
+							MarkSlotApplied(entry.Renderer, entry.SlotIndex, WroteBaseColor);
+						}
+						if (entry.HasColor) {
+							_propBlock.SetColor(ColorProperty, faded);
+							MarkSlotApplied(entry.Renderer, entry.SlotIndex, WroteColor);
+						}
+					}
+				}
+				SetLampPropertyBlock(entry.Renderer, entry.UseSlotBlock, entry.SlotIndex, _propBlock);
 			}
-#if UNITY_EDITOR
-			if (removedOwned && !HasAnyOwnedRuntimeMaterial) {
-				InsertLightManager.UnregisterEditorParentLight(this);
-			}
-#endif
-			SetFauxBulbVisibility(value);
 		}
 
 		private static readonly int InsertLampLevel = Shader.PropertyToID("_InsertLampLevel");
 		private static readonly int InsertLampColor = Shader.PropertyToID("_InsertLampColor");
 
-		// A generated insert's second material is its cover, not another lamp surface.
-		private static void GetLampPropertyBlock(Renderer renderer, bool isInsert, MaterialPropertyBlock block)
+		// A generated insert's second material is its cover, not another lamp surface,
+		// and multi-material standalone renderers use per-slot blocks so slots don't overwrite each other.
+		private static void GetLampPropertyBlock(Renderer renderer, bool useSlotBlock, int slotIndex, MaterialPropertyBlock block)
 		{
-			if (isInsert) { renderer.GetPropertyBlock(block, 0); }
+			if (useSlotBlock) { renderer.GetPropertyBlock(block, slotIndex); }
 			else { renderer.GetPropertyBlock(block); }
 		}
 
-		private static void SetLampPropertyBlock(Renderer renderer, bool isInsert, MaterialPropertyBlock block)
+		private static void SetLampPropertyBlock(Renderer renderer, bool useSlotBlock, int slotIndex, MaterialPropertyBlock block)
 		{
-			if (isInsert) { renderer.SetPropertyBlock(block, 0); }
+			if (useSlotBlock) { renderer.SetPropertyBlock(block, slotIndex); }
 			else { renderer.SetPropertyBlock(block); }
-		}
-
-		private void SetFauxBulbVisibility(float value)
-		{
-			var runtimePlaying = IsRuntimePlaying;
-			if (_fauxBulbs.Count == 0 && _materials.Count == 0 && !runtimePlaying) {
-				CollectFauxBulbs();
-			}
-
-			if (_fauxBulbs.Count == 0) {
-				return;
-			}
-
-			var clampedValue = Mathf.Clamp01(value);
-			for (var i = _fauxBulbs.Count - 1; i >= 0; i--) {
-				var fauxRenderer = _fauxBulbs[i].renderer;
-				if (!fauxRenderer) {
-					_fauxBulbs.RemoveAt(i);
-					continue;
-				}
-				if (!fauxRenderer.transform.IsChildOf(transform)) {
-					fauxRenderer.enabled = _fauxBulbs[i].initialEnabled;
-					InsertComponent.ClearAllPropertyBlocks(fauxRenderer, 1);
-					_fauxBulbs.RemoveAt(i);
-					continue;
-				}
-				ApplyFauxBulbVisibilityEntry(_fauxBulbs[i], clampedValue, runtimePlaying);
-			}
-		}
-
-		private void ApplyFauxBulbVisibilityForRenderer(Renderer targetRenderer, float value)
-		{
-			if (_fauxBulbs.Count == 0 || targetRenderer == null) {
-				return;
-			}
-			var runtimePlaying = IsRuntimePlaying;
-			var clampedValue = Mathf.Clamp01(value);
-			for (var i = 0; i < _fauxBulbs.Count; i++) {
-				if (_fauxBulbs[i].renderer == targetRenderer) {
-					ApplyFauxBulbVisibilityEntry(_fauxBulbs[i], clampedValue, runtimePlaying);
-					break;
-				}
-			}
-		}
-
-		private void ApplyFauxBulbVisibilityEntry((Renderer renderer, InsertComponent insert, Color baseColor, bool hasBaseColor, bool hasColor, bool initialEnabled) faux, float clampedValue, bool runtimePlaying)
-		{
-			var (renderer, insert, baseColor, hasBaseColor, hasColor, _) = faux;
-			if (!renderer) {
-				return;
-			}
-
-			// outside of play mode, just toggle
-			if (!runtimePlaying) {
-				renderer.gameObject.SetActive(clampedValue > 0.001f);
-				return;
-			}
-
-			renderer.enabled = clampedValue > 0.001f;
-
-			var faded = new Color(
-				baseColor.r * clampedValue,
-				baseColor.g * clampedValue,
-				baseColor.b * clampedValue,
-				baseColor.a * clampedValue
-			);
-			if (insert != null && renderer is MeshRenderer meshRenderer) {
-				MaterialEntry matchedEntry = null;
-				for (var m = 0; m < _materials.Count; m++) {
-					if (_materials[m].Renderer == renderer) {
-						matchedEntry = _materials[m];
-						break;
-					}
-				}
-				if (!renderer.gameObject.activeInHierarchy && (matchedEntry == null || WillInsertReplayOnReactivation(matchedEntry))) {
-					return;
-				}
-				var runtimeMat = matchedEntry != null
-					? GetOrCreateRuntimeMaterial(matchedEntry, allowRefresh: false)
-					: null;
-				if (runtimeMat == null && insert.isActiveAndEnabled) {
-					runtimeMat = insert.GetOrCreateRuntimeBodyMaterial(meshRenderer);
-				}
-				if (runtimeMat != null) {
-					if (hasBaseColor) {
-						runtimeMat.SetColor(BaseColor, ToMaterialColorForMpbParity(runtimeMat, BaseColorName, faded));
-					}
-					if (hasColor) {
-						runtimeMat.SetColor(ColorProperty, ToMaterialColorForMpbParity(runtimeMat, ColorPropertyName, faded));
-					}
-				}
-				return;
-			}
-
-			renderer.GetPropertyBlock(_propBlock);
-			if (hasBaseColor) {
-				_propBlock.SetColor(BaseColor, faded);
-			}
-			if (hasColor) {
-				_propBlock.SetColor(ColorProperty, faded);
-			}
-			renderer.SetPropertyBlock(_propBlock);
-		}
-
-		private static Color ToMaterialColorForMpbParity(Material target, string propertyName, Color color)
-		{
-			if (QualitySettings.activeColorSpace != ColorSpace.Linear || target == null || target.shader == null) {
-				return color;
-			}
-			var shader = target.shader;
-			var index = shader.FindPropertyIndex(propertyName);
-			if (index < 0) {
-				return color.linear;
-			}
-			var flags = shader.GetPropertyFlags(index);
-			if ((flags & UnityEngine.Rendering.ShaderPropertyFlags.Gamma) != 0) {
-				return color;
-			}
-			var isOrdinaryColor = shader.GetPropertyType(index) == UnityEngine.Rendering.ShaderPropertyType.Color
-				&& (flags & UnityEngine.Rendering.ShaderPropertyFlags.HDR) == 0;
-			return isOrdinaryColor ? color : color.linear;
 		}
 
 		#endregion

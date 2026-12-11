@@ -165,8 +165,6 @@ namespace VisualPinball.Unity
 		// Cached body & cover material property presence and static values.
 		private Material _cachedBodyMaterial;
 		private Material _cachedCoverMaterial;
-		private Material _cachedBodySource;
-		private Material _cachedCoverSource;
 		private bool _hasBodyLuminosity;
 		private bool _hasBodyEmission;
 		private bool _hasBodySpread;
@@ -203,11 +201,6 @@ namespace VisualPinball.Unity
 		private Color _appliedSpillColor;
 		private float _appliedSpillRange;
 		private float _appliedSpillLumens;
-
-		private Material _runtimeBulbOverrideSource;
-		private byte _runtimeBulbRadiusMask;
-		private byte _runtimeBulbPositionMask;
-		private readonly Vector4[] _runtimeBulbOverrideLamps = new Vector4[MaxBulbs];
 
 #if UNITY_EDITOR
 		private int _cachedBodyDirtyCount = -1;
@@ -258,13 +251,9 @@ namespace VisualPinball.Unity
 		/// <summary>Changes the material's active bulb count, preserving disabled bulbs' places.</summary>
 		public bool SetBulbCount(int count)
 		{
-			var material = MutableBulbMaterial();
+			var material = BulbMaterial();
 			if (material == null || !material.HasProperty(LuminosityId)) {
 				return false;
-			}
-			var recordRuntimeOverride = IsRuntimePlaying;
-			if (recordRuntimeOverride) {
-				EnsureRuntimeBulbOverrideSource();
 			}
 			count = math.clamp(count, 1, MaxBulbs);
 			var first = material.GetVector(LampIds[0]);
@@ -272,9 +261,6 @@ namespace VisualPinball.Unity
 			if (first.w <= 0f) {
 				first.w = radius;
 				material.SetVector(LampIds[0], first);
-				if (recordRuntimeOverride) {
-					RecordRuntimeBulbRadius(0, radius);
-				}
 			}
 			for (var i = 1; i < LampIds.Length; i++) {
 				if (!material.HasProperty(LampIds[i])) {
@@ -287,19 +273,14 @@ namespace VisualPinball.Unity
 						value.x = previous.x;
 						value.y = previous.y;
 						value.z = previous.z + radius * 2.5f;
-						if (recordRuntimeOverride) {
-							RecordRuntimeBulbPosition(i, value);
-						}
 					}
 					value.w = radius;
 				} else {
 					value.w = 0f;
 				}
 				material.SetVector(LampIds[i], value);
-				if (recordRuntimeOverride) {
-					RecordRuntimeBulbRadius(i, value.w);
-				}
 			}
+			InsertLightManager.NotifyMaterialEdited(material);
 			Apply();
 			return true;
 		}
@@ -307,7 +288,7 @@ namespace VisualPinball.Unity
 		/// <summary>Moves one virtual bulb in the material, in insert-local millimetres.</summary>
 		public bool SetBulbPosition(int bulb, Vector3 millimetres)
 		{
-			var material = MutableBulbMaterial();
+			var material = BulbMaterial();
 			if (material == null || bulb < 0 || bulb >= LampIds.Length || !material.HasProperty(LampIds[bulb])) {
 				return false;
 			}
@@ -316,107 +297,18 @@ namespace VisualPinball.Unity
 			value.y = millimetres.y * 0.001f;
 			value.z = millimetres.z * 0.001f;
 			material.SetVector(LampIds[bulb], value);
-			if (IsRuntimePlaying) {
-				EnsureRuntimeBulbOverrideSource();
-				RecordRuntimeBulbPosition(bulb, value);
-			}
+			InsertLightManager.NotifyMaterialEdited(material);
 			Apply();
 			return true;
 		}
 
-		private void EnsureRuntimeBulbOverrideSource()
-		{
-			var insert = _insert != null ? _insert : GetComponent<InsertComponent>();
-			var source = insert != null ? insert.SourceBodyMaterial : BulbMaterial();
-			if (source != _runtimeBulbOverrideSource) {
-				_runtimeBulbOverrideSource = source;
-				_runtimeBulbRadiusMask = 0;
-				_runtimeBulbPositionMask = 0;
-			}
-		}
-
-		private void RecordRuntimeBulbRadius(int bulb, float radius)
-		{
-			_runtimeBulbRadiusMask |= (byte)(1 << bulb);
-			var saved = _runtimeBulbOverrideLamps[bulb];
-			saved.w = radius;
-			_runtimeBulbOverrideLamps[bulb] = saved;
-		}
-
-		private void RecordRuntimeBulbPosition(int bulb, Vector4 value)
-		{
-			_runtimeBulbPositionMask |= (byte)(1 << bulb);
-			var saved = _runtimeBulbOverrideLamps[bulb];
-			saved.x = value.x;
-			saved.y = value.y;
-			saved.z = value.z;
-			_runtimeBulbOverrideLamps[bulb] = saved;
-		}
-
-		internal void ClearRuntimeBulbOverrides()
-		{
-			_runtimeBulbOverrideSource = null;
-			_runtimeBulbRadiusMask = 0;
-			_runtimeBulbPositionMask = 0;
-		}
-
-		internal bool RestoreRuntimeBulbOverrides(Material runtimeBody, Material sourceBody)
-		{
-			var mask = (byte)(_runtimeBulbRadiusMask | _runtimeBulbPositionMask);
-			if (mask == 0 || runtimeBody == null || sourceBody == null || sourceBody != _runtimeBulbOverrideSource) {
-				return false;
-			}
-			var applied = false;
-			for (var i = 0; i < LampIds.Length; i++) {
-				var bit = 1 << i;
-				if ((mask & bit) == 0 || !runtimeBody.HasProperty(LampIds[i])) {
-					continue;
-				}
-				var current = runtimeBody.GetVector(LampIds[i]);
-				var saved = _runtimeBulbOverrideLamps[i];
-				if ((_runtimeBulbPositionMask & bit) != 0) {
-					current.x = saved.x;
-					current.y = saved.y;
-					current.z = saved.z;
-				}
-				if ((_runtimeBulbRadiusMask & bit) != 0) {
-					current.w = saved.w;
-				}
-				runtimeBody.SetVector(LampIds[i], current);
-				applied = true;
-			}
-			return applied;
-		}
+		internal bool UsesMaterial(Material material)
+			=> material != null && (material == _cachedBodyMaterial || material == _cachedCoverMaterial);
 
 		private Material BulbMaterial()
 		{
 			var renderer = _renderer != null ? _renderer : GetComponent<MeshRenderer>();
 			return renderer != null ? renderer.sharedMaterial : null;
-		}
-
-		private Material MutableBulbMaterial()
-		{
-			var renderer = _renderer != null ? _renderer : GetComponent<MeshRenderer>();
-			if (renderer == null) {
-				return null;
-			}
-			if (IsRuntimePlaying) {
-				var current = renderer.sharedMaterial;
-				var insert = _insert != null ? _insert : GetComponent<InsertComponent>();
-				var ownsFallbackHere = current != null
-					&& LightComponent.TryUnwrapOwnedClone(current, out _, out var cloneRenderer, out _)
-					&& ReferenceEquals(cloneRenderer, renderer);
-				if (ownsFallbackHere && !isActiveAndEnabled && (insert == null || !insert.isActiveAndEnabled)) {
-					// Both insert components are disabled and a parent LightComponent owns slot 0:
-					// edit the parent-owned fallback clone in place instead of spawning an orphan clone.
-					return current;
-				}
-				if (insert != null) {
-					return insert.GetOrCreateRuntimeBodyMaterial(renderer);
-				}
-				return ownsFallbackHere ? current : null;
-			}
-			return renderer.sharedMaterial;
 		}
 
 		/// <summary>
@@ -724,26 +616,14 @@ namespace VisualPinball.Unity
 			_insert = GetComponent<InsertComponent>();
 			_driver = GetComponentInParent<LightComponent>();
 			_table = GetComponentInParent<TableComponent>(true);
-			if (IsRuntimePlaying) {
-				var rawSlot0 = _renderer != null ? _renderer.sharedMaterial : null;
-				LightComponent.ReleaseOwnedCloneForRenderer(rawSlot0, _renderer);
-				if (_driver != null) {
-					_driver.ReleaseOwnedRuntimeMaterialForRenderer(_renderer);
-				}
-			}
 			_cachedBodyMaterial = null;
 			_cachedCoverMaterial = null;
-			_cachedBodySource = null;
-			_cachedCoverSource = null;
 			_appliedValid = false;
 			_coverStaticSynced = false;
 			_coverTintAppliedValid = false;
 			_spillStateInitialized = false;
 			_spillColorRangeInitialized = false;
 			InsertLightManager.Register(this);
-			if (IsRuntimePlaying && _driver != null) {
-				_driver.ReapplyToRenderer(_renderer);
-			}
 			Apply();
 		}
 
@@ -819,15 +699,22 @@ namespace VisualPinball.Unity
 			_parentColor = value.linear;
 		}
 
-		internal void NotifyMaterialsChanged()
+		internal void NotifyMaterialsChanged(bool queueDirty = true)
 		{
 			_cachedBodyMaterial = null;
 			_cachedCoverMaterial = null;
-			_cachedBodySource = null;
-			_cachedCoverSource = null;
 			_appliedValid = false;
 			_coverStaticSynced = false;
 			_coverTintAppliedValid = false;
+			if (!queueDirty) {
+				if (_renderer == null) {
+					_renderer = GetComponent<MeshRenderer>();
+				}
+				if (_renderer != null) {
+					RefreshMaterialCache(forceStaticRead: true);
+				}
+				return;
+			}
 			if (IsRuntimePlaying) {
 				MarkDirty();
 			} else if (isActiveAndEnabled) {
@@ -835,26 +722,51 @@ namespace VisualPinball.Unity
 			}
 		}
 
-		internal void NotifyCoverPropertyBlockCleared()
+		internal void NotifyCoverPropertyBlockCleared(bool queueDirty = true)
 		{
 			_coverStaticSynced = false;
 			_coverTintAppliedValid = false;
+			if (queueDirty && IsRuntimePlaying) {
+				MarkDirty();
+			}
 		}
 
-		internal bool NeedsCoverTintInEditMode => _hasCoverTint && !_coverTintAppliedValid;
-
 		/// <summary>
-		/// Populates slot 1's property block in EditMode when <see cref="InsertComponent"/>
+		/// Populates slot 1's property block when <see cref="InsertComponent"/>
 		/// is already writing cover projection or thickness, so slot 1 is written at most once.
 		/// </summary>
 		internal void PopulateCoverPropertyBlockIfDirty(MaterialPropertyBlock block)
 		{
-			if (IsRuntimePlaying || block == null || !_hasCoverTint || (_coverStaticSynced && _coverTintAppliedValid)) {
+			if (block == null) {
+				return;
+			}
+			if (_renderer == null) {
+				_renderer = GetComponent<MeshRenderer>();
+			}
+			if (_renderer != null) {
+				RefreshMaterialCache(forceStaticRead: false);
+			}
+			if (!_hasCoverTint || (_coverStaticSynced && _coverTintAppliedValid && ManagerDirtyIndex < 0 && ManagerFadeIndex < 0)) {
 				return;
 			}
 			var tintActive = _hasBodyLuminosity;
-			var level = tintActive ? (_appliedValid ? _appliedLevel : math.saturate(Intensity)) : 0f;
-			var color = tintActive ? (_appliedValid ? _appliedColor : Color.linear) : UnityEngine.Color.white;
+			var game = IsRuntimePlaying && (_driven || IsControlledByApi);
+			var fadeStep = game && Time.frameCount != _fadedFrame ? Time.deltaTime : 0f;
+			float level;
+			Color color;
+			if (!tintActive) {
+				level = 0f;
+				color = UnityEngine.Color.white;
+			} else if (IsRuntimePlaying && _driver != null && !IsControlledByApi) {
+				level = _hasParentLevel ? _parentLevel : 0f;
+				color = _hasParentColor ? _parentColor : UnityEngine.Color.white;
+			} else if (game) {
+				level = Fade(_level, Wanted(), FadeSpeedUp, FadeSpeedDown, fadeStep);
+				color = Color.linear;
+			} else {
+				level = math.saturate(Intensity);
+				color = Color.linear;
+			}
 			var tint = tintActive && TintWithLamp ? math.saturate(LampTint) : 0f;
 			block.SetFloat(LevelId, level);
 			block.SetVector(ColorId, (Vector4)color);
@@ -864,7 +776,7 @@ namespace VisualPinball.Unity
 			}
 			block.SetFloat(SpreadId, _hasBodySpread ? _cachedSpread : 0f);
 			for (var i = 0; i < BulbColorIds.Length; i++) {
-				var drive = _appliedValid ? _appliedBulbDrives[i] : GetCurrentExtraBulbDrive(i);
+				var drive = GetLiveExtraBulbDrive(i, game, fadeStep);
 				block.SetVector(BulbColorIds[i], drive);
 				_appliedCoverBulbDrives[i] = drive;
 			}
@@ -873,6 +785,15 @@ namespace VisualPinball.Unity
 			_appliedCoverTint = tint;
 			_coverStaticSynced = true;
 			_coverTintAppliedValid = true;
+		}
+
+		private Vector4 GetLiveExtraBulbDrive(int index, bool game, float fadeStep)
+		{
+			var bulb = ExtraBulbs != null && index < ExtraBulbs.Length ? ExtraBulbs[index] : null;
+			var drive = bulb != null ? bulb.Color.linear : UnityEngine.Color.white;
+			var target = bulb != null ? math.saturate(bulb.Intensity) : 0f;
+			var bulbLevel = game ? Fade(_bulbLevels[index], target, FadeSpeedUp, FadeSpeedDown, fadeStep) : target;
+			return new Vector4(drive.r, drive.g, drive.b, bulbLevel);
 		}
 
 		private Vector4 GetCurrentExtraBulbDrive(int index)
@@ -907,7 +828,7 @@ namespace VisualPinball.Unity
 			}
 
 			var runtimePlaying = IsRuntimePlaying;
-			RefreshMaterialCache(forceMaterialRefresh, runtimePlaying);
+			RefreshMaterialCache(forceMaterialRefresh);
 			if (runtimePlaying && _hasBodyLuminosity && _driver != null && !IsControlledByApi && (forceMaterialRefresh || !_hasParentLevel)) {
 				_driver.SyncParentStateForInsertLight(this, _renderer);
 			}
@@ -916,9 +837,6 @@ namespace VisualPinball.Unity
 			}
 
 			if (!_hasBodyLuminosity) {
-				if (runtimePlaying) {
-					InsertComponent.ClearAllPropertyBlocks(_renderer, _materials.Count);
-				}
 				DisableSpillLight(forceMaterialRefresh);
 				// A body that stopped being the hybrid one takes its tint off the cover too.
 				TintCover(0f, UnityEngine.Color.white, tint: false);
@@ -978,44 +896,17 @@ namespace VisualPinball.Unity
 			var bodyChanged = levelChanged || colorChanged || tintChanged || outputChanged || bulbsChanged;
 
 			if (bodyChanged) {
-				if (runtimePlaying) {
-					var bodyMat = _insert != null ? _insert.GetOrCreateRuntimeBodyMaterial(_renderer) : null;
-					if (bodyMat != null) {
-						_cachedBodyMaterial = bodyMat;
-						if (levelChanged) {
-							bodyMat.SetFloat(LevelId, level);
-						}
-						if (colorChanged) {
-							bodyMat.SetVector(ColorId, (Vector4)color);
-						}
-						if (tintChanged) {
-							bodyMat.SetFloat(TintId, tint);
-						}
-						if (outputChanged) {
-							bodyMat.SetFloat(OutputId, output);
-						}
-						if (bulbsChanged) {
-							for (var i = 0; i < BulbColorIds.Length; i++) {
-								if (!_appliedValid || _workingBulbDrives[i] != _appliedBulbDrives[i]) {
-									bodyMat.SetVector(BulbColorIds[i], _workingBulbDrives[i]);
-								}
-							}
-						}
-						InsertLightManager.BodyWriteCount++;
-					}
-				} else {
-					_properties ??= new MaterialPropertyBlock();
-					_renderer.GetPropertyBlock(_properties, 0);
-					_properties.SetFloat(LevelId, level);
-					_properties.SetVector(ColorId, (Vector4)color);
-					_properties.SetFloat(TintId, tint);
-					_properties.SetFloat(OutputId, output);
-					for (var i = 0; i < BulbColorIds.Length; i++) {
-						_properties.SetVector(BulbColorIds[i], _workingBulbDrives[i]);
-					}
-					_renderer.SetPropertyBlock(_properties, 0);
-					InsertLightManager.BodyWriteCount++;
+				_properties ??= new MaterialPropertyBlock();
+				_renderer.GetPropertyBlock(_properties, 0);
+				_properties.SetFloat(LevelId, level);
+				_properties.SetVector(ColorId, (Vector4)color);
+				_properties.SetFloat(TintId, tint);
+				_properties.SetFloat(OutputId, output);
+				for (var i = 0; i < BulbColorIds.Length; i++) {
+					_properties.SetVector(BulbColorIds[i], _workingBulbDrives[i]);
 				}
+				_renderer.SetPropertyBlock(_properties, 0);
+				InsertLightManager.BodyWriteCount++;
 			}
 
 			_appliedLevel = level;
@@ -1052,28 +943,17 @@ namespace VisualPinball.Unity
 			return false;
 		}
 
-		private void RefreshMaterialCache(bool forceStaticRead, bool runtimePlaying)
+		private void RefreshMaterialCache(bool forceStaticRead)
 		{
 			_renderer.GetSharedMaterials(_materials);
 			var body = _materials.Count > 0 ? _materials[0] : null;
 			var cover = _materials.Count > 1 ? _materials[1] : null;
+			_materials.Clear();
 			var bodyRefChanged = body != _cachedBodyMaterial;
 			var coverRefChanged = cover != _cachedCoverMaterial;
 
 			if (!forceStaticRead && !bodyRefChanged && !coverRefChanged && _cachedBodyMaterial != null) {
 				return;
-			}
-
-			if (runtimePlaying && _insert != null) {
-				if (bodyRefChanged) {
-					_insert.SyncExternalBodySlotSwap(body);
-				}
-				if (coverRefChanged) {
-					_insert.SyncExternalCoverSlotSwap(cover);
-					_renderer.GetSharedMaterials(_materials);
-					body = _materials.Count > 0 ? _materials[0] : null;
-					cover = _materials.Count > 1 ? _materials[1] : null;
-				}
 			}
 
 			if (bodyRefChanged) {
@@ -1087,47 +967,24 @@ namespace VisualPinball.Unity
 
 			_cachedBodyMaterial = body;
 			_cachedCoverMaterial = cover;
-			_cachedBodySource = _insert != null ? _insert.SourceBodyMaterial : body;
-			_cachedCoverSource = _insert != null ? _insert.SourceCoverMaterial : cover;
-			if (_runtimeBulbOverrideSource != null && _cachedBodySource != _runtimeBulbOverrideSource) {
-				ClearRuntimeBulbOverrides();
-			}
-			if (runtimePlaying && _insert != null && body != null && body.HasProperty(LuminosityId)) {
-				var runtimeBody = _insert.GetOrCreateRuntimeBodyMaterial(_renderer);
-				if (runtimeBody != null) {
-					if (_runtimeBulbOverrideSource != null && _cachedBodySource == _runtimeBulbOverrideSource) {
-						RestoreRuntimeBulbOverrides(runtimeBody, _cachedBodySource);
-					}
-					body = runtimeBody;
-					_cachedBodyMaterial = runtimeBody;
-				}
-			}
-			var readBody = body;
-			if (body != null && _insert == null) {
-				var ownsFallback = LightComponent.TryUnwrapOwnedClone(body, out _, out var ownerRenderer, out _)
-					&& ReferenceEquals(ownerRenderer, _renderer);
-				if (!ownsFallback) {
-					readBody = LightComponent.UnwrapSourceMaterial(body);
-				}
-			}
 
-			_hasBodyLuminosity = readBody != null && readBody.HasProperty(LuminosityId);
+			_hasBodyLuminosity = body != null && body.HasProperty(LuminosityId);
 			_hasCoverTint = cover != null && cover.HasProperty(TintId);
 
 			if (_hasBodyLuminosity) {
-				_cachedLuminosity = math.max(0f, readBody.GetFloat(LuminosityId));
-				_hasBodyEmission = readBody.HasProperty(EmissionId);
-				_cachedEmission = _hasBodyEmission ? readBody.GetColor(EmissionId) : UnityEngine.Color.white;
-				var hasSpread = readBody.HasProperty(SpreadId);
-				var spread = hasSpread ? readBody.GetFloat(SpreadId) : 0f;
+				_cachedLuminosity = math.max(0f, body.GetFloat(LuminosityId));
+				_hasBodyEmission = body.HasProperty(EmissionId);
+				_cachedEmission = _hasBodyEmission ? body.GetColor(EmissionId) : UnityEngine.Color.white;
+				var hasSpread = body.HasProperty(SpreadId);
+				var spread = hasSpread ? body.GetFloat(SpreadId) : 0f;
 				if (hasSpread != _hasBodySpread || spread != _cachedSpread) {
 					_hasBodySpread = hasSpread;
 					_cachedSpread = spread;
 					_coverStaticSynced = false;
 				}
 				for (var i = 0; i < LampIds.Length; i++) {
-					var hasLamp = readBody.HasProperty(LampIds[i]);
-					var lamp = hasLamp ? readBody.GetVector(LampIds[i]) : Vector4.zero;
+					var hasLamp = body.HasProperty(LampIds[i]);
+					var lamp = hasLamp ? body.GetVector(LampIds[i]) : Vector4.zero;
 					if (hasLamp != _hasBodyLamp[i] || lamp != _cachedLamps[i]) {
 						_hasBodyLamp[i] = hasLamp;
 						_cachedLamps[i] = lamp;
@@ -1149,8 +1006,8 @@ namespace VisualPinball.Unity
 			}
 
 #if UNITY_EDITOR
-			_cachedBodyDirtyCount = _cachedBodySource != null ? UnityEditor.EditorUtility.GetDirtyCount(_cachedBodySource) : -1;
-			_cachedCoverDirtyCount = _cachedCoverSource != null ? UnityEditor.EditorUtility.GetDirtyCount(_cachedCoverSource) : -1;
+			_cachedBodyDirtyCount = body != null ? UnityEditor.EditorUtility.GetDirtyCount(body) : -1;
+			_cachedCoverDirtyCount = cover != null ? UnityEditor.EditorUtility.GetDirtyCount(cover) : -1;
 #endif
 		}
 
@@ -1257,9 +1114,9 @@ namespace VisualPinball.Unity
 
 		/// <summary>
 		/// Hands the lamp's level and colour, and how much of its hue to take,
-		/// to the clear cover in the renderer's second slot: directly onto the
-		/// per-insert runtime cover material in PlayMode (SRP Batcher eligible),
-		/// or through slot 1's property block in EditMode.
+		/// to the clear cover in the renderer's second slot, through that slot's
+		/// own property block, which the insert's playfield-normal projection
+		/// shares: both read the block before writing it.
 		/// </summary>
 		private void TintCover(float level, Color color, bool tint = true)
 		{
@@ -1285,60 +1142,25 @@ namespace VisualPinball.Unity
 				return;
 			}
 
-			if (IsRuntimePlaying) {
-				var coverMat = _insert != null ? _insert.GetOrCreateRuntimeCoverMaterial(_renderer) : null;
-				if (coverMat == null) {
-					return;
-				}
-				_cachedCoverMaterial = coverMat;
-				if (!_coverStaticSynced) {
-					for (var i = 0; i < LampIds.Length; i++) {
-						coverMat.SetVector(LampIds[i], _hasBodyLamp[i] ? _cachedLamps[i] : Vector4.zero);
-					}
-					coverMat.SetFloat(SpreadId, _hasBodySpread ? _cachedSpread : 0f);
-					_coverStaticSynced = true;
-				}
-				if (levelChanged) {
-					coverMat.SetFloat(LevelId, level);
-				}
-				if (colorChanged) {
-					coverMat.SetVector(ColorId, (Vector4)color);
-				}
-				if (tintChanged) {
-					coverMat.SetFloat(TintId, coverTint);
-				}
-				if (bulbsChanged) {
-					for (var i = 0; i < BulbColorIds.Length; i++) {
-						var drive = _appliedValid ? _appliedBulbDrives[i] : new Vector4(1f, 1f, 1f, 0f);
-						if (!_coverTintAppliedValid || drive != _appliedCoverBulbDrives[i]) {
-							coverMat.SetVector(BulbColorIds[i], drive);
-						}
-					}
-				}
-			} else {
-				_coverProperties ??= new MaterialPropertyBlock();
-				_renderer.GetPropertyBlock(_coverProperties, 1);
-				_coverProperties.SetFloat(LevelId, level);
-				_coverProperties.SetVector(ColorId, (Vector4)color);
-				_coverProperties.SetFloat(TintId, coverTint);
-				for (var i = 0; i < LampIds.Length; i++) {
-					_coverProperties.SetVector(LampIds[i], _hasBodyLamp[i] ? _cachedLamps[i] : Vector4.zero);
-				}
-				_coverProperties.SetFloat(SpreadId, _hasBodySpread ? _cachedSpread : 0f);
-				for (var i = 0; i < BulbColorIds.Length; i++) {
-					var drive = _appliedValid ? _appliedBulbDrives[i] : new Vector4(1f, 1f, 1f, 0f);
-					_coverProperties.SetVector(BulbColorIds[i], drive);
-				}
-				_renderer.SetPropertyBlock(_coverProperties, 1);
-				_coverStaticSynced = true;
+			_coverProperties ??= new MaterialPropertyBlock();
+			_renderer.GetPropertyBlock(_coverProperties, 1);
+			_coverProperties.SetFloat(LevelId, level);
+			_coverProperties.SetVector(ColorId, (Vector4)color);
+			_coverProperties.SetFloat(TintId, coverTint);
+			for (var i = 0; i < LampIds.Length; i++) {
+				_coverProperties.SetVector(LampIds[i], _hasBodyLamp[i] ? _cachedLamps[i] : Vector4.zero);
 			}
-
+			_coverProperties.SetFloat(SpreadId, _hasBodySpread ? _cachedSpread : 0f);
+			for (var i = 0; i < BulbColorIds.Length; i++) {
+				var drive = _appliedValid ? _appliedBulbDrives[i] : new Vector4(1f, 1f, 1f, 0f);
+				_coverProperties.SetVector(BulbColorIds[i], drive);
+				_appliedCoverBulbDrives[i] = drive;
+			}
+			_renderer.SetPropertyBlock(_coverProperties, 1);
+			_coverStaticSynced = true;
 			_appliedCoverLevel = level;
 			_appliedCoverColor = color;
 			_appliedCoverTint = coverTint;
-			for (var i = 0; i < BulbColorIds.Length; i++) {
-				_appliedCoverBulbDrives[i] = _appliedValid ? _appliedBulbDrives[i] : new Vector4(1f, 1f, 1f, 0f);
-			}
 			_coverTintAppliedValid = true;
 			InsertLightManager.CoverWriteCount++;
 		}
@@ -1361,60 +1183,24 @@ namespace VisualPinball.Unity
 				return;
 			}
 
-			if (IsRuntimePlaying) {
-				// If InsertComponent is already disabled, both components are now disabled so release its clones immediately.
-				if (_insert != null && !_insert.enabled) {
-					_insert.ReleaseRuntimeMaterials(restoreSharedMaterials: true);
-					if (gameObject.activeInHierarchy && _driver != null && !IsControlledByApi) {
-						_driver.ReapplyToRenderer(_renderer);
-					}
-					return;
-				}
-				// Never mutate shared source material assets; only reset runtime clones still owned by InsertComponent.
-				if (_insert != null && _insert.HasRuntimeBodyMaterial) {
-					var runtimeBody = _insert.GetRuntimeBodyMaterialIfOwned();
-					var sourceBody = _insert.SourceBodyMaterial;
-					if (runtimeBody != null && runtimeBody.HasProperty(LuminosityId)) {
-						if (IsControlledByApi) {
-							runtimeBody.SetFloat(LevelId, 0f);
-						} else if (_driver == null && sourceBody != null) {
-							runtimeBody.SetFloat(LevelId, sourceBody.GetFloat(LevelId));
-							runtimeBody.SetVector(ColorId, sourceBody.GetVector(ColorId));
-						}
-						if (AreExtraBulbsControlledByApi) {
-							foreach (var id in BulbColorIds) {
-								var drive = runtimeBody.HasProperty(id) ? runtimeBody.GetVector(id) : new Vector4(1f, 1f, 1f, 0f);
-								drive.w = 0f;
-								runtimeBody.SetVector(id, drive);
-							}
-						} else if (_driver == null && sourceBody != null) {
-							foreach (var id in BulbColorIds) {
-								if (sourceBody.HasProperty(id)) {
-									runtimeBody.SetVector(id, sourceBody.GetVector(id));
-								}
-							}
-						}
-					}
-				}
-				if (_insert != null && _insert.HasRuntimeCoverMaterial) {
-					var runtimeCover = _insert.GetRuntimeCoverMaterialIfOwned();
-					if (runtimeCover != null && runtimeCover.HasProperty(TintId)) {
-						runtimeCover.SetFloat(LevelId, 0f);
-						runtimeCover.SetVector(ColorId, (Vector4)UnityEngine.Color.white);
-						runtimeCover.SetFloat(TintId, 0f);
-					}
-				}
-				return;
-			}
-
-			if (_renderer.sharedMaterial != null && _properties != null) {
+			if (_renderer.sharedMaterial != null) {
 				var material = _renderer.sharedMaterial;
-				_renderer.GetPropertyBlock(_properties, 0);
 				if (material.HasProperty(LuminosityId)) {
-					// Each bulb the game drove goes off; the others go back to the material's own.
+					_properties ??= new MaterialPropertyBlock();
+					_renderer.GetPropertyBlock(_properties, 0);
+					// Each bulb the game drove goes off; parent-driven inserts commit any queued
+					// parent level/color so disabling mid-frame never drops a pending parent update;
+					// the others go back to the material's own.
 					if (IsControlledByApi) {
 						_properties.SetFloat(LevelId, 0f);
-					} else if (_driver == null) {
+					} else if (IsRuntimePlaying && _driver != null) {
+						if (_hasParentLevel) {
+							_properties.SetFloat(LevelId, _parentLevel);
+						}
+						if (_hasParentColor) {
+							_properties.SetVector(ColorId, (Vector4)_parentColor);
+						}
+					} else {
 						_properties.SetFloat(LevelId, material.GetFloat(LevelId));
 						_properties.SetVector(ColorId, material.GetVector(ColorId));
 					}
@@ -1424,7 +1210,7 @@ namespace VisualPinball.Unity
 							drive.w = 0f;
 							_properties.SetVector(id, drive);
 						}
-					} else if (_driver == null) {
+					} else if (!IsRuntimePlaying || _driver == null) {
 						foreach (var id in BulbColorIds) {
 							if (material.HasProperty(id)) {
 								_properties.SetVector(id, material.GetVector(id));
@@ -1453,6 +1239,27 @@ namespace VisualPinball.Unity
 		}
 
 #if UNITY_EDITOR
+		internal void PollEditorMaterialChangesInPlayMode()
+		{
+			if (_renderer == null) {
+				return;
+			}
+			var body = _renderer.sharedMaterial;
+			if (body != _cachedBodyMaterial) {
+				_driver?.RefreshMaterialStateForRenderer(_renderer);
+				NotifyMaterialsChanged();
+				return;
+			}
+			if (body != null && UnityEditor.EditorUtility.GetDirtyCount(body) != _cachedBodyDirtyCount) {
+				_driver?.RefreshMaterialStateForRenderer(_renderer);
+				NotifyMaterialsChanged();
+				return;
+			}
+			if (_cachedCoverMaterial != null && UnityEditor.EditorUtility.GetDirtyCount(_cachedCoverMaterial) != _cachedCoverDirtyCount) {
+				NotifyMaterialsChanged();
+			}
+		}
+
 		internal void PollEditorChanges()
 		{
 			if (_renderer == null) {
@@ -1465,6 +1272,7 @@ namespace VisualPinball.Unity
 			}
 			_renderer.GetSharedMaterials(_materials);
 			var cover = _materials.Count > 1 ? _materials[1] : null;
+			_materials.Clear();
 			if (cover != _cachedCoverMaterial) {
 				Apply();
 				return;

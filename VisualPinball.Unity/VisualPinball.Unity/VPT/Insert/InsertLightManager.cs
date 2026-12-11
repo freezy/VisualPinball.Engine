@@ -24,25 +24,6 @@ namespace VisualPinball.Unity
 
 #if UNITY_EDITOR
 		private static readonly List<InsertComponent> _editorCovers = new();
-		private static readonly List<LightComponent> _editorParentLights = new();
-		private static readonly Dictionary<string, int> _materialPathRevisions = new(System.StringComparer.OrdinalIgnoreCase);
-
-		internal static int GetMaterialPathRevision(string assetPath)
-		{
-			if (string.IsNullOrEmpty(assetPath)) {
-				return 0;
-			}
-			return _materialPathRevisions.TryGetValue(assetPath, out var revision) ? revision : 0;
-		}
-
-		internal static void BumpMaterialPathRevision(string assetPath)
-		{
-			if (string.IsNullOrEmpty(assetPath)) {
-				return;
-			}
-			_materialPathRevisions.TryGetValue(assetPath, out var revision);
-			_materialPathRevisions[assetPath] = revision + 1;
-		}
 #endif
 
 		internal static long BodyWriteCount;
@@ -84,8 +65,6 @@ namespace VisualPinball.Unity
 			_dirtyLights.Clear();
 			_processingDirty.Clear();
 			_activeFades.Clear();
-			LightComponent.ClearOwnedCloneRegistry();
-			InsertComponent.ClearRuntimeCloneSources();
 #if UNITY_EDITOR
 			for (var i = 0; i < _editorCovers.Count; i++) {
 				var cover = _editorCovers[i];
@@ -94,13 +73,6 @@ namespace VisualPinball.Unity
 				}
 			}
 			_editorCovers.Clear();
-			for (var i = 0; i < _editorParentLights.Count; i++) {
-				var parentLight = _editorParentLights[i];
-				if (parentLight != null) {
-					parentLight.EditorSyncIndex = -1;
-				}
-			}
-			_editorParentLights.Clear();
 #endif
 			ResetCounters();
 		}
@@ -116,9 +88,6 @@ namespace VisualPinball.Unity
 			for (var i = 0; i < inserts.Length; i++) {
 				var insert = inserts[i];
 				if (insert != null && insert.isActiveAndEnabled && Application.IsPlaying(insert.gameObject)) {
-#if UNITY_EDITOR
-					RegisterEditorCover(insert);
-#endif
 					insert.ReinitializeForPlayModeEntry();
 				}
 			}
@@ -148,7 +117,6 @@ namespace VisualPinball.Unity
 			switch (state) {
 				case UnityEditor.PlayModeStateChange.ExitingPlayMode:
 					_quitting = true;
-					ReleaseAllPlayModeRuntimeMaterials();
 					if (_instance != null) {
 						var go = _instance.gameObject;
 						_instance = null;
@@ -162,31 +130,6 @@ namespace VisualPinball.Unity
 				case UnityEditor.PlayModeStateChange.EnteredPlayMode:
 					_quitting = false;
 					break;
-			}
-		}
-
-		internal static void ReleaseAllPlayModeRuntimeMaterials()
-		{
-			var inserts = FindObjectsByType<InsertComponent>(FindObjectsInactive.Include);
-			for (var i = 0; i < inserts.Length; i++) {
-				var insert = inserts[i];
-				if (insert != null) {
-					insert.ReleaseRuntimeMaterials(restoreSharedMaterials: true);
-				}
-			}
-			var lights = FindObjectsByType<InsertLightComponent>(FindObjectsInactive.Include);
-			for (var i = 0; i < lights.Length; i++) {
-				var light = lights[i];
-				if (light != null) {
-					light.ClearRuntimeBulbOverrides();
-				}
-			}
-			var parentLights = FindObjectsByType<LightComponent>(FindObjectsInactive.Include);
-			for (var i = 0; i < parentLights.Length; i++) {
-				var parentLight = parentLights[i];
-				if (parentLight != null) {
-					parentLight.ReleaseOwnedRuntimeMaterials();
-				}
 			}
 		}
 
@@ -214,36 +157,13 @@ namespace VisualPinball.Unity
 		{
 			for (var i = _editorCovers.Count - 1; i >= 0; i--) {
 				var insert = _editorCovers[i];
-				if (insert == null) {
+				if (insert == null || !insert.isActiveAndEnabled || Application.IsPlaying(insert.gameObject)) {
 					RemoveEditorCoverAt(i);
 					continue;
 				}
-				if (!Application.IsPlaying(insert.gameObject)) {
-					if (!insert.isActiveAndEnabled) {
-						RemoveEditorCoverAt(i);
-						continue;
-					}
-					if (!insert.UsesPackagedMesh) {
-						insert.UpdateCover(false);
-					}
-				} else {
-					if (!insert.isActiveAndEnabled && !insert.HasAnyRuntimeMaterial) {
-						RemoveEditorCoverAt(i);
-						continue;
-					}
-					// Keep PlayMode clones synced with any Editor material asset edits regardless of Selection,
-					// including cover-only inserts and clones retained while InsertComponent is disabled.
-					insert.SyncEditorSourceMaterialsIfDirty();
+				if (!insert.UsesPackagedMesh) {
+					insert.UpdateCover(false);
 				}
-			}
-
-			for (var i = _editorParentLights.Count - 1; i >= 0; i--) {
-				var parentLight = _editorParentLights[i];
-				if (parentLight == null || !Application.IsPlaying(parentLight.gameObject) || !parentLight.HasAnyOwnedRuntimeMaterial) {
-					RemoveEditorParentLightAt(i);
-					continue;
-				}
-				parentLight.SyncEditorOwnedRuntimeMaterialsIfDirty();
 			}
 
 			for (var i = _registeredLights.Count - 1; i >= 0; i--) {
@@ -254,13 +174,15 @@ namespace VisualPinball.Unity
 				}
 				if (!Application.IsPlaying(light.gameObject)) {
 					light.PollEditorChanges();
+				} else {
+					light.PollEditorMaterialChangesInPlayMode();
 				}
 			}
 		}
 
 		internal static void RegisterEditorCover(InsertComponent insert)
 		{
-			if (insert == null || insert.EditorCoverIndex >= 0) {
+			if (insert == null || insert.EditorCoverIndex >= 0 || Application.IsPlaying(insert.gameObject)) {
 				return;
 			}
 			insert.EditorCoverIndex = _editorCovers.Count;
@@ -273,40 +195,6 @@ namespace VisualPinball.Unity
 				return;
 			}
 			RemoveEditorCoverAt(insert.EditorCoverIndex);
-		}
-
-		internal static void RegisterEditorParentLight(LightComponent light)
-		{
-			if (light == null || light.EditorSyncIndex >= 0) {
-				return;
-			}
-			light.EditorSyncIndex = _editorParentLights.Count;
-			_editorParentLights.Add(light);
-		}
-
-		internal static void UnregisterEditorParentLight(LightComponent light)
-		{
-			if (light == null || light.EditorSyncIndex < 0) {
-				return;
-			}
-			RemoveEditorParentLightAt(light.EditorSyncIndex);
-		}
-
-		private static void RemoveEditorParentLightAt(int index)
-		{
-			var last = _editorParentLights.Count - 1;
-			var removed = _editorParentLights[index];
-			if (index != last) {
-				var moved = _editorParentLights[last];
-				_editorParentLights[index] = moved;
-				if (moved != null) {
-					moved.EditorSyncIndex = index;
-				}
-			}
-			_editorParentLights.RemoveAt(last);
-			if (removed != null) {
-				removed.EditorSyncIndex = -1;
-			}
 		}
 
 		private static void RemoveEditorCoverAt(int index)
@@ -400,6 +288,19 @@ namespace VisualPinball.Unity
 				}
 			} else if (light.ManagerFadeIndex >= 0) {
 				RemoveFadeAt(light.ManagerFadeIndex);
+			}
+		}
+
+		internal static void NotifyMaterialEdited(Material material)
+		{
+			if (material == null) {
+				return;
+			}
+			for (var i = _registeredLights.Count - 1; i >= 0; i--) {
+				var light = _registeredLights[i];
+				if (light != null && light.isActiveAndEnabled && light.UsesMaterial(material)) {
+					light.NotifyMaterialsChanged();
+				}
 			}
 		}
 
@@ -535,38 +436,4 @@ namespace VisualPinball.Unity
 			}
 		}
 	}
-
-#if UNITY_EDITOR
-	internal sealed class InsertMaterialAssetPostprocessor : UnityEditor.AssetPostprocessor
-	{
-		private static void OnPostprocessAllAssets(string[] importedAssets, string[] deletedAssets, string[] movedAssets, string[] movedFromAssetPaths)
-		{
-			if (importedAssets == null) {
-				return;
-			}
-			for (var i = 0; i < importedAssets.Length; i++) {
-				var path = importedAssets[i];
-				if (path != null && path.EndsWith(".mat", System.StringComparison.OrdinalIgnoreCase)) {
-					InsertLightManager.BumpMaterialPathRevision(path);
-				}
-			}
-		}
-	}
-
-	internal sealed class InsertMaterialAssetSaveProcessor : UnityEditor.AssetModificationProcessor
-	{
-		private static string[] OnWillSaveAssets(string[] paths)
-		{
-			if (paths != null) {
-				for (var i = 0; i < paths.Length; i++) {
-					var path = paths[i];
-					if (path != null && path.EndsWith(".mat", System.StringComparison.OrdinalIgnoreCase)) {
-						InsertLightManager.BumpMaterialPathRevision(path);
-					}
-				}
-			}
-			return paths;
-		}
-	}
-#endif
 }
