@@ -319,7 +319,7 @@ namespace VisualPinball.Unity
 				),
 				translateWithinPlayfieldMatrix
 			);
-			if (ColliderComponent.FlipperCorrection != null && PhysicsEngine != null) {
+			if (ColliderComponent.FlipperCorrection != null && !ColliderComponent.IsKinematic && PhysicsEngine != null) {
 				ref var correctionTriggerState = ref PhysicsEngine.TriggerState(ColliderComponent.TriggerItemId);
 				correctionTriggerState.FlipperCorrection.FlipperColliderId = ColliderId;
 			}

@@ -132,5 +132,50 @@ namespace VisualPinball.Unity.Test
 				Object.DestroyImmediate(playfieldGo);
 			}
 		}
+
+		[Test]
+		public void ShouldNotSkewKickDirectionWhenPlayfieldTiltsAfterConstruction()
+		{
+			// Mirrors Awake() running on KickerComponent before PlayfieldComponent.ApplyRenderSlope().
+			var tableGo = new GameObject("Table");
+			var playfieldGo = new GameObject("Playfield");
+			var kickerGo = new GameObject("Kicker");
+			try {
+				tableGo.SetActive(false);
+				var player = tableGo.AddComponent<Player>();
+				var physicsEngine = tableGo.AddComponent<PhysicsEngine>();
+				playfieldGo.transform.SetParent(tableGo.transform, false);
+				var playfield = playfieldGo.AddComponent<PlayfieldComponent>();
+				playfield.RenderSlope = 6.5f;
+				kickerGo.transform.SetParent(playfieldGo.transform, false);
+				kickerGo.transform.localPosition = new Vector3(0.15f, 0f, -0.12f);
+				var kicker = kickerGo.AddComponent<KickerComponent>();
+				kicker.Coils[0].Id = "coil_vuk";
+
+				var api = new KickerApi(kickerGo, player, physicsEngine);
+
+				// Apply the runtime playfield slope after KickerApi was already constructed.
+				playfield.ApplyRenderSlope();
+
+				var rawVelocity = KickerApi.GetKickVelocity(0f, 46f, 89f);
+				var rotatedVelocity = math.mul(api.GetKickRotation(), rawVelocity);
+
+				Assert.That(rotatedVelocity.x, Is.EqualTo(rawVelocity.x).Within(0.001f));
+				Assert.That(rotatedVelocity.y, Is.EqualTo(rawVelocity.y).Within(0.001f));
+				Assert.That(rotatedVelocity.z, Is.EqualTo(rawVelocity.z).Within(0.001f));
+			} finally {
+				Object.DestroyImmediate(tableGo);
+			}
+		}
+
+		[Test]
+		public void ShouldApplyPlayfieldRenderSlopeBeforeDefaultAwakeOrder()
+		{
+			var attr = (DefaultExecutionOrder)System.Attribute.GetCustomAttribute(
+				typeof(PlayfieldComponent), typeof(DefaultExecutionOrder));
+
+			Assert.That(attr, Is.Not.Null);
+			Assert.That(attr.order, Is.LessThan(0));
+		}
 	}
 }

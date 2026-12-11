@@ -89,9 +89,11 @@ namespace VisualPinball.Unity
 		// awful linear interpolations : TODO: replace by AnimationCurve equivalent...
 		private static float PSlope(float x, float x1, float y1, float x2, float y2)  //Set up line via two points, no clamping. Input X, output Y
 		{
-			float m = (y2 - y1) / (y2 - x1);
-			float b = y2 - m * y2;
-			return m * x + b;
+			var dx = x2 - x1;
+			if (math.abs(dx) < 1e-6f) {
+				return y1;
+			}
+			return y1 + (y2 - y1) * ((x - x1) / dx);
 		}
 
 		private static float LinearEnvelope(float xInput, ref UnmanagedArray<float2> curve, float defaultValue = 1F)
@@ -99,7 +101,7 @@ namespace VisualPinball.Unity
 			if (curve.Length <= 0)
 				return defaultValue;
 
-			if (xInput <= curve[0].x) //Clamp lower
+			if (curve.Length == 1 || xInput <= curve[0].x) //Clamp lower
 				return curve[0].y;
 			if (xInput >= curve[curve.Length - 1].x) //Clamp upper
 				return curve[curve.Length - 1].y;
@@ -112,33 +114,29 @@ namespace VisualPinball.Unity
 					break;
 				}
 
-			if (L < 0)
+			if (L < 1)
 				return defaultValue;
 
-			if (xInput > curve[curve.Length - 1].x) // catch line overrun
-				L = curve.Length - 1;
-
-			float y = PSlope(xInput, curve[L - 1].x, curve[L - 1].y, curve[L].x, curve[L - 1].y);
-
-			return y;
+			return PSlope(xInput, curve[L - 1].x, curve[L - 1].y, curve[L].x, curve[L].y);
 		}
 
 		// if segments are even on x axis, no need to iterate: faster
-		private static float LinearEnvelopeEven(float xInput, UnmanagedArray<float2> curve, float defaultValue = 1F)
+		internal static float LinearEnvelopeEven(float xInput, UnmanagedArray<float2> curve, float defaultValue = 1F)
 		{
 			if (curve.Length <= 0)
 				return defaultValue;
 
-			if (xInput <= curve[0].x) //Clamp lower
+			if (curve.Length == 1 || xInput <= curve[0].x) //Clamp lower
 				return curve[0].y;
 			if (xInput >= curve[curve.Length - 1].x) //Clamp upper
 				return curve[curve.Length - 1].y;
 
-			int L = (int)((xInput-curve[0].x) * (curve.Length-1) / (curve[curve.Length - 1].x - curve[0].x));
+			var span = curve[curve.Length - 1].x - curve[0].x;
+			if (span <= 0f)
+				return curve[0].y;
 
-			float y = PSlope(xInput, curve[L - 1].x, curve[L - 1].y, curve[L].x, curve[L - 1].y);
-
-			return y;
+			var index = math.clamp((int)((xInput - curve[0].x) * (curve.Length - 1) / span), 0, curve.Length - 2);
+			return PSlope(xInput, curve[index].x, curve[index].y, curve[index + 1].x, curve[index + 1].y);
 		}
 	}
 }
