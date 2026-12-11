@@ -122,6 +122,7 @@ namespace VisualPinball.Unity
 		private bool _ownedSnapshotSuppressionWarningIssued;
 		private bool _floatSnapshotOverflowWarningIssued;
 		private bool _float2SnapshotOverflowWarningIssued;
+		internal Func<long> TimestampProviderForTests;
 
 		internal PhysicsEngineThreading(PhysicsEngine physicsEngine, PhysicsEngineContext ctx, Player player,
 			IKinematicTransformComponent[] kinematicTransformComponents, float4x4 worldToPlayfield)
@@ -239,9 +240,9 @@ namespace VisualPinball.Unity
 		/// </remarks>
 		private void ExecutePhysicsSimulation(ulong currentTimeUsec)
 		{
-			var sw = Stopwatch.StartNew();
+			var busyStartTicks = GetBusyTimestamp();
 			var tracing = SimulationTrace.IsRecording;
-			var tickStartTicks = Stopwatch.GetTimestamp();
+			var tickStartTicks = TimestampProviderForTests == null ? busyStartTicks : Stopwatch.GetTimestamp();
 
 			// Apply kinematic transform updates staged by main thread.
 			ApplyPendingKinematicTransforms(currentTimeUsec);
@@ -305,7 +306,7 @@ namespace VisualPinball.Unity
 				trace.BallOctreeRefits = _ctx.PhysicsCycle.DynamicBroadPhaseRefitCount;
 			}
 
-			RecordPhysicsBusyTime(sw.ElapsedTicks);
+			RecordPhysicsBusyTime(GetBusyTimestamp() - busyStartTicks);
 		}
 
 		/// <summary>
@@ -1139,7 +1140,7 @@ namespace VisualPinball.Unity
 		/// </remarks>
 		internal void ExecutePhysicsUpdate(ulong currentTimeUsec)
 		{
-			var sw = Stopwatch.StartNew();
+			var busyStartTicks = GetBusyTimestamp();
 
 			// check for updated kinematic transforms; compare against the last staged
 			// pose — held or target — not the stepped current pose, which may lag
@@ -1212,7 +1213,7 @@ namespace VisualPinball.Unity
 			// Apply movements to GameObjects
 			ApplyAllMovements(ref state);
 
-			RecordPhysicsBusyTime(sw.ElapsedTicks);
+			RecordPhysicsBusyTime(GetBusyTimestamp() - busyStartTicks);
 		}
 
 		/// <summary>
@@ -1243,18 +1244,17 @@ namespace VisualPinball.Unity
 
 		#region Shared
 
+		private long GetBusyTimestamp() => TimestampProviderForTests != null ? TimestampProviderForTests() : Stopwatch.GetTimestamp();
+
 		/// <summary>
 		/// Record physics busy time for performance monitoring.
 		/// </summary>
 		/// <remarks>
 		/// <b>Thread:</b> Any (thread-safe via <see cref="Interlocked"/>).
 		/// </remarks>
-		private void RecordPhysicsBusyTime(long elapsedTicks)
+		internal void RecordPhysicsBusyTime(long elapsedTicks)
 		{
-			var elapsedUsec = (elapsedTicks * 1_000_000L) / Stopwatch.Frequency;
-			if (elapsedUsec < 0) {
-				elapsedUsec = 0;
-			}
+			var elapsedUsec = elapsedTicks > 0 ? VpeClock.TicksToUsec(elapsedTicks) : 0;
 
 			Interlocked.Add(ref _ctx.PhysicsBusyTotalUsec, elapsedUsec);
 			Interlocked.Increment(ref _ctx.PhysicsBusyCount);
