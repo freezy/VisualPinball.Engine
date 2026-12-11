@@ -370,7 +370,7 @@ MigrationBackup/
 /VisualPinball.Unity/Plugins/**/*.dll
 /VisualPinball.Unity/Plugins/**/*.so
 /VisualPinball.Unity/Plugins/**/*.dylib
-libminiz.so.2.2.0
+libminiz.so.3.0.2
 libvips.so.42
 
 obj.meta
