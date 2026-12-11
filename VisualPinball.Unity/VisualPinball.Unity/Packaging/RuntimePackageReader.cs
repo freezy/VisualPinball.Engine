@@ -291,6 +291,20 @@ namespace VisualPinball.Unity
 					}
 				}
 
+				if (Application.isPlaying && _table && _table.activeInHierarchy && _unknownTypeNames.Count == 0) {
+					try {
+						var batchResult = StaticMeshConsolidator.Consolidate(_table, null, cancellationToken);
+						if (batchResult.CreatedChunks > 0) {
+							LoadAttempt.Current?.Mark("staticBatch");
+						}
+					} catch (Exception ex) when (!(ex is OperationCanceledException)) {
+						Logger.Warn(ex, "RuntimePackageReader: static mesh consolidation failed; keeping unbatched renderers.");
+						_table.GetComponent<StaticMeshConsolidationOwner>()?.RestoreAndDispose();
+					}
+				}
+
+				cancellationToken.ThrowIfCancellationRequested();
+
 				importStopwatch.Stop();
 				ReportProgress(progress, RuntimePackageLoadStage.Finalizing, 1f, "Table ready.");
 				Logger.Info("Imported {File} in {ImportMs} ms (package format {Format}, written by {WrittenBy:l})",
