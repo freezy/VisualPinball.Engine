@@ -333,6 +333,7 @@ namespace VisualPinball.Unity
 			typeof(PhysicsRenderMaskComponent),
 #endif
 			typeof(SoundComponent),
+			typeof(SoundVoiceManager),
 			typeof(CoilSoundComponent),
 			typeof(CollisionSoundComponent),
 			typeof(FlipperSoundComponent),
@@ -364,6 +365,7 @@ namespace VisualPinball.Unity
 			"VisualPinball.Unity.VisualScripting.VisualScriptingGamelogicEngine",
 			"VisualPinball.Unity.VisualScripting.VisualScriptingGamelogicBridge",
 			"VisualPinball.Unity.InsertLightManager",
+			"VisualPinball.Unity.LightComponent+HierarchyRelay",
 			"VisualPinball.Unity.PackagedContentConsentPrompt",
 			"VisualPinball.Engine.Mpf.Unity.MpfGamelogicEngine",
 			"VisualPinball.Engine.Mpf.Unity.MediaController.ObjectToggle.EnableDuringMode",
