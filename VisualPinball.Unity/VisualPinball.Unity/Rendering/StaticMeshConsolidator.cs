@@ -79,6 +79,8 @@ namespace VisualPinball.Unity
 		/// to release CPU copies of merged vertex/index buffers after GPU upload.
 		/// </summary>
 		public bool MarkNoLongerReadable = true;
+
+		internal HashSet<string> AdditionalReferenceScannedTypeFullNames;
 	}
 
 	/// <summary>
@@ -97,6 +99,7 @@ namespace VisualPinball.Unity
 		public readonly int ExcludedMaterialOrShader;
 		public readonly int ExcludedDynamicOrUnsafe;
 		public readonly long ElapsedMilliseconds;
+		public readonly string AbortReason;
 
 		public StaticMeshConsolidationResult(
 			int totalRenderersInspected,
@@ -109,7 +112,8 @@ namespace VisualPinball.Unity
 			int excludedNonTriangle,
 			int excludedMaterialOrShader,
 			int excludedDynamicOrUnsafe,
-			long elapsedMilliseconds)
+			long elapsedMilliseconds,
+			string abortReason = null)
 		{
 			TotalRenderersInspected = totalRenderersInspected;
 			EligibleRenderers = eligibleRenderers;
@@ -122,6 +126,7 @@ namespace VisualPinball.Unity
 			ExcludedMaterialOrShader = excludedMaterialOrShader;
 			ExcludedDynamicOrUnsafe = excludedDynamicOrUnsafe;
 			ElapsedMilliseconds = elapsedMilliseconds;
+			AbortReason = abortReason;
 		}
 	}
 
@@ -188,6 +193,18 @@ namespace VisualPinball.Unity
 			typeof(MetalWireGuideMeshComponent),
 			typeof(MetalWireGuideColliderComponent),
 			typeof(RollingSoundSurfaceComponent),
+			typeof(AudioSource),
+			typeof(SoundComponent),
+			typeof(CollisionSoundComponent),
+			typeof(HitSoundComponent),
+			typeof(SwitchSoundComponent),
+			typeof(CoilSoundComponent),
+			typeof(FlipperSoundComponent),
+			typeof(KickerReleaseSoundComponent),
+			typeof(InputActionSoundComponent),
+			typeof(PinballEventSoundComponent),
+			typeof(CalloutRequester),
+			typeof(MusicRequester),
 			typeof(CabinetComponent),
 			typeof(BackboxComponent),
 			typeof(DragPointSplineComponent),
@@ -198,6 +215,15 @@ namespace VisualPinball.Unity
 		private static readonly HashSet<Type> AllowedAncestorComponentTypes = new(AllowedLeafComponentTypes) {
 			typeof(PlayfieldComponent),
 			typeof(PlayfieldColliderComponent),
+			typeof(PlayfieldMeshComponent),
+			typeof(PhysicsEngine),
+			typeof(SimulationThreadComponent),
+			typeof(VisualNudgeComponent),
+			typeof(CalloutCoordinator),
+			typeof(MusicCoordinator),
+			typeof(MusicPlayer),
+			typeof(RollingSoundComponent),
+			typeof(LightGroupComponent),
 		};
 
 		// Exact audited built-in VPE and Unity runtime MonoBehaviour types whose external renderer
@@ -323,6 +349,18 @@ namespace VisualPinball.Unity
 			"VisualPinball.Engine.PinMAME.PinMameGamelogicEngine",
 			"VisualPinball.Engine.PinMAME.PinMameMechComponent",
 			"VisualPinball.Engine.DOF.Unity.DofTriggerComponent",
+			"VisualPinball.Engine.DMD.Unity.DmdBridgePlayer",
+			"VisualPinball.Engine.DMD.Unity.DmdBridgeBootstrapper+DmdBridgeWatcher",
+			"VisualPinball.Engine.DMD.Unity.InSceneDmdDestination+InSceneDmdFramePump",
+			"VisualPinball.Engine.PinUp.Unity.PinUpPlayerComponent",
+			"VisualPinball.Engine.PinUp.Unity.UnitySoundBank",
+			"VisualPinball.Engine.PinUp.Unity.Ssf2Voice",
+			"VisualPinball.Engine.Kiki.Unity.KikiGamelogicEngine",
+			"VisualPinball.Engine.Kiki.Unity.Native.KikiAudioFilter",
+			"VisualPinball.Engine.Kiki.Unity.NodeBoards.KikiSpike2StepperMotionControllerComponent",
+			"VisualPinball.Engine.Kiki.Unity.NodeBoards.KikiSpike2StepperNodeComponent",
+			"VisualPinball.Unity.WebShow.Uwb.UwbWebViewProvider",
+			"VisualPinball.Unity.WebShow.Uwb.UwbOffscreenClientManager",
 			"VisualPinball.Unity.VisualScripting.VisualScriptingGamelogicEngine",
 			"VisualPinball.Unity.VisualScripting.VisualScriptingGamelogicBridge",
 			"VisualPinball.Unity.InsertLightManager",
@@ -332,12 +370,21 @@ namespace VisualPinball.Unity
 			"VisualPinball.Engine.Mpf.Unity.MediaController.ObjectToggle.ToggleOnEvent",
 			"VisualPinball.Engine.Mpf.Unity.MediaController.Sound.EventSound",
 			"VisualPinball.Engine.Mpf.Unity.MediaController.Sound.ModeSound",
+			"UnityEngine.UI.RawImage",
 			"UnityEngine.Rendering.Volume",
 			"UnityEngine.Rendering.HighDefinition.HDAdditionalLightData",
 			"UnityEngine.Rendering.Universal.UniversalAdditionalLightData",
 			"UnityEngine.Rendering.HighDefinition.HDAdditionalCameraData",
 			"UnityEngine.Rendering.Universal.UniversalAdditionalCameraData",
 			"UnityEngine.Rendering.HighDefinition.HDAdditionalReflectionData",
+		};
+
+		// Companion-package MonoBehaviours that do not mutate arbitrary scene renderers, but DO hold
+		// serialized target Renderer/GameObject references that must be scanned and excluded.
+		private static readonly HashSet<string> AuditedExternalReferenceScannedMonoBehaviourFullNames = new(StringComparer.Ordinal) {
+			"VisualPinball.Engine.PinUp.Unity.PinUpScreenComponent",
+			"VisualPinball.Engine.Kiki.Unity.KikiLcdDisplayComponent",
+			"VisualPinball.Unity.WebShow.WebShowComponent",
 		};
 
 		private static readonly HashSet<string> AllowedShaderNames = new(StringComparer.Ordinal) {
@@ -404,7 +451,8 @@ namespace VisualPinball.Unity
 			CancellationToken cancellationToken = default)
 		{
 			if (!tableRoot || !tableRoot.activeInHierarchy) {
-				return default;
+				var reason = !tableRoot ? "null-root" : "inactive-root";
+				return new StaticMeshConsolidationResult(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, reason);
 			}
 
 			var existingOwner = tableRoot.GetComponent<StaticMeshConsolidationOwner>();
@@ -424,18 +472,38 @@ namespace VisualPinball.Unity
 			var allRenderers = tableRoot.GetComponentsInChildren<MeshRenderer>(true);
 			if (allRenderers.Length < 2) {
 				stopwatch.Stop();
-				return new StaticMeshConsolidationResult(allRenderers.Length, 0, 0, 0, 0, 0, 0, 0, 0, 0, stopwatch.ElapsedMilliseconds);
+				const string fewRenderersReason = "fewer-than-2-renderers";
+				Logger.Info(
+					"StaticMeshConsolidator: skipped '{Table}' (reason={Reason}, total={Total}) in {ElapsedMs} ms.",
+					tableRoot.name, fewRenderersReason, allRenderers.Length, stopwatch.ElapsedMilliseconds);
+				return new StaticMeshConsolidationResult(allRenderers.Length, 0, 0, 0, 0, 0, 0, 0, 0, 0, stopwatch.ElapsedMilliseconds, fewRenderersReason);
 			}
 
-			if (HasWholeTableDynamicBlocker(tableRoot) || IsClassicUrpForwardPipeline()) {
+			if (HasWholeTableDynamicBlocker(tableRoot, out var wholeTableBlockerReason)) {
 				stopwatch.Stop();
-				return new StaticMeshConsolidationResult(allRenderers.Length, 0, 0, 0, 0, 0, 0, 0, 0, allRenderers.Length, stopwatch.ElapsedMilliseconds);
+				Logger.Info(
+					"StaticMeshConsolidator: skipped '{Table}' (reason={Reason}, total={Total}) in {ElapsedMs} ms.",
+					tableRoot.name, wholeTableBlockerReason, allRenderers.Length, stopwatch.ElapsedMilliseconds);
+				return new StaticMeshConsolidationResult(allRenderers.Length, 0, 0, 0, 0, 0, 0, 0, 0, allRenderers.Length, stopwatch.ElapsedMilliseconds, wholeTableBlockerReason);
 			}
 
-			var exclusions = BuildExclusionContext(tableRoot, cancellationToken);
+			if (IsClassicUrpForwardPipeline()) {
+				stopwatch.Stop();
+				const string urpForwardReason = "classic-urp-forward";
+				Logger.Info(
+					"StaticMeshConsolidator: skipped '{Table}' (reason={Reason}, total={Total}) in {ElapsedMs} ms.",
+					tableRoot.name, urpForwardReason, allRenderers.Length, stopwatch.ElapsedMilliseconds);
+				return new StaticMeshConsolidationResult(allRenderers.Length, 0, 0, 0, 0, 0, 0, 0, 0, allRenderers.Length, stopwatch.ElapsedMilliseconds, urpForwardReason);
+			}
+
+			var exclusions = BuildExclusionContext(tableRoot, options.AdditionalReferenceScannedTypeFullNames, cancellationToken);
 			if (exclusions.AbortTableConsolidation) {
 				stopwatch.Stop();
-				return new StaticMeshConsolidationResult(allRenderers.Length, 0, 0, 0, 0, 0, 0, 0, 0, allRenderers.Length, stopwatch.ElapsedMilliseconds);
+				var abortReason = exclusions.AbortReason ?? "exclusion-abort";
+				Logger.Info(
+					"StaticMeshConsolidator: skipped '{Table}' (reason={Reason}, total={Total}) in {ElapsedMs} ms.",
+					tableRoot.name, abortReason, allRenderers.Length, stopwatch.ElapsedMilliseconds);
+				return new StaticMeshConsolidationResult(allRenderers.Length, 0, 0, 0, 0, 0, 0, 0, 0, allRenderers.Length, stopwatch.ElapsedMilliseconds, abortReason);
 			}
 
 			var visibilityScopes = BuildVisibilityScopeLookup(tableRoot);
@@ -509,6 +577,12 @@ namespace VisualPinball.Unity
 
 			if (eligibleRenderers.Count < 2) {
 				stopwatch.Stop();
+				const string fewEligibleReason = "fewer-than-2-eligible";
+				Logger.Info(
+					"StaticMeshConsolidator: 0 chunks for '{Table}' (reason={Reason}, eligible={Eligible}/{Total}, nonReadable={NonReadable}, " +
+					"nonTri={NonTri}, materialSkip={MatSkip}, dynamicSkip={DynSkip}) in {ElapsedMs} ms.",
+					tableRoot.name, fewEligibleReason, eligibleRenderers.Count, allRenderers.Length, excludedNonReadable,
+					excludedNonTriangle, excludedMaterialOrShader, excludedDynamicOrUnsafe, stopwatch.ElapsedMilliseconds);
 				return new StaticMeshConsolidationResult(
 					allRenderers.Length,
 					eligibleRenderers.Count,
@@ -520,7 +594,8 @@ namespace VisualPinball.Unity
 					excludedNonTriangle,
 					excludedMaterialOrShader,
 					excludedDynamicOrUnsafe,
-					stopwatch.ElapsedMilliseconds);
+					stopwatch.ElapsedMilliseconds,
+					fewEligibleReason);
 			}
 
 			var plannedChunks = PlanChunksWithWholeRendererGuarantee(
@@ -535,6 +610,12 @@ namespace VisualPinball.Unity
 
 			if (plannedChunks.Count == 0 || committedRenderers.Count == 0) {
 				stopwatch.Stop();
+				const string noChunksReason = "no-mergeable-chunks";
+				Logger.Info(
+					"StaticMeshConsolidator: 0 chunks for '{Table}' (reason={Reason}, eligible={Eligible}/{Total}, singletons={Singletons}, " +
+					"nonReadable={NonReadable}, nonTri={NonTri}, materialSkip={MatSkip}, dynamicSkip={DynSkip}) in {ElapsedMs} ms.",
+					tableRoot.name, noChunksReason, eligibleRenderers.Count, allRenderers.Length, skippedSingletons,
+					excludedNonReadable, excludedNonTriangle, excludedMaterialOrShader, excludedDynamicOrUnsafe, stopwatch.ElapsedMilliseconds);
 				return new StaticMeshConsolidationResult(
 					allRenderers.Length,
 					eligibleRenderers.Count,
@@ -546,7 +627,8 @@ namespace VisualPinball.Unity
 					excludedNonTriangle,
 					excludedMaterialOrShader,
 					excludedDynamicOrUnsafe,
-					stopwatch.ElapsedMilliseconds);
+					stopwatch.ElapsedMilliseconds,
+					noChunksReason);
 			}
 
 			var ownedMeshes = new List<Mesh>(plannedChunks.Count);
@@ -868,10 +950,11 @@ namespace VisualPinball.Unity
 				&& !string.Equals(renderingMode, "DeferredPlus", StringComparison.Ordinal);
 		}
 
-		private static bool HasWholeTableDynamicBlocker(GameObject tableRoot)
+		private static bool HasWholeTableDynamicBlocker(GameObject tableRoot, out string reason)
 		{
 #if UNITY_EDITOR
 			if (tableRoot.GetComponentInChildren<PhysicsRenderMaskComponent>(true) != null) {
+				reason = "physics-render-mask";
 				return true;
 			}
 #endif
@@ -880,15 +963,18 @@ namespace VisualPinball.Unity
 			for (var i = 0; i < rootComponents.Length; i++) {
 				var comp = rootComponents[i];
 				if (comp == null) {
+					reason = "root-missing-script";
 					return true;
 				}
 
 				if (comp is Animator or Animation or Rigidbody or ArticulationBody
 					or EventRotateComponent or EventTransformComponent or MotionTransformComponent) {
+					reason = $"root-dynamic-component:{comp.GetType().FullName}";
 					return true;
 				}
 
 				if (comp is IKinematicTransformComponent kinematic && kinematic.IsKinematic) {
+					reason = $"root-kinematic-component:{comp.GetType().FullName}";
 					return true;
 				}
 
@@ -896,15 +982,18 @@ namespace VisualPinball.Unity
 #pragma warning disable CS0618
 				if (DerivesFromGeneric(type, typeof(AnimationComponent<>))
 					|| DerivesFromGeneric(type, typeof(AnimationComponentLegacy<,>))) {
+					reason = $"root-animation-component:{type.FullName}";
 					return true;
 				}
 #pragma warning restore CS0618
 
 				if (IsTableAbortingComponentTypeName(type.FullName)) {
+					reason = $"root-aborting-component:{type.FullName}";
 					return true;
 				}
 			}
 
+			reason = null;
 			return false;
 		}
 
@@ -915,7 +1004,10 @@ namespace VisualPinball.Unity
 				or "Unity.VisualScripting.StateMachine";
 		}
 
-		private static ExclusionContext BuildExclusionContext(GameObject tableRoot, CancellationToken cancellationToken)
+		private static ExclusionContext BuildExclusionContext(
+			GameObject tableRoot,
+			HashSet<string> additionalReferenceScannedTypes,
+			CancellationToken cancellationToken)
 		{
 			var ctx = new ExclusionContext();
 			var tableTransform = tableRoot.transform;
@@ -933,6 +1025,7 @@ namespace VisualPinball.Unity
 				if (comp == null) {
 					// A missing script anywhere in the table cannot be proven not to mutate renderers.
 					ctx.AbortTableConsolidation = true;
+					ctx.AbortReason = "missing-script";
 					return ctx;
 				}
 
@@ -942,20 +1035,23 @@ namespace VisualPinball.Unity
 				// Descendant Timelines or Visual Scripting machines can resolve and mutate any target at runtime.
 				if (IsTableAbortingComponentTypeName(fullName)) {
 					ctx.AbortTableConsolidation = true;
+					ctx.AbortReason = $"table-aborting-component:{fullName}";
 					return ctx;
 				}
 
 				// Run exact-type audit & opt-in reference scan FIRST for every MonoBehaviour so no subclass
 				// of a specialized VPE component (e.g. CabinetScreenComponent, PlayfieldComponent) can bypass it.
 				if (comp is MonoBehaviour behaviour && !IsAuditedSafeTableMonoBehaviour(type)) {
-					if (behaviour is IStaticBatchSafeComponent) {
+					if (behaviour is IStaticBatchSafeComponent
+						|| IsAuditedReferenceScannedExternalMonoBehaviour(type, additionalReferenceScannedTypes)) {
 						ScanExternalReferences(behaviour, tableTransform, ctx);
 						if (ctx.AbortTableConsolidation) {
+							ctx.AbortReason ??= $"reference-scan-abort:{fullName}";
 							return ctx;
 						}
 					} else {
-						Logger.Debug("StaticMeshConsolidator: skipping table due to unrecognized component type '{Type}'.", type.FullName);
 						ctx.AbortTableConsolidation = true;
+						ctx.AbortReason = $"unrecognized-component:{fullName}";
 						return ctx;
 					}
 				}
@@ -1062,13 +1158,32 @@ namespace VisualPinball.Unity
 			return ctx;
 		}
 
+		internal static bool IsAuditedSafeExternalMonoBehaviourFullName(string fullName)
+		{
+			return !string.IsNullOrEmpty(fullName) && AuditedExternalSafeMonoBehaviourFullNames.Contains(fullName);
+		}
+
+		internal static bool IsAuditedReferenceScannedExternalMonoBehaviourFullName(string fullName)
+		{
+			return !string.IsNullOrEmpty(fullName) && AuditedExternalReferenceScannedMonoBehaviourFullNames.Contains(fullName);
+		}
+
 		private static bool IsAuditedSafeTableMonoBehaviour(Type type)
 		{
 			if (AuditedBuiltInSafeTableMonoBehaviours.Contains(type)) {
 				return true;
 			}
+			return IsAuditedSafeExternalMonoBehaviourFullName(type.FullName);
+		}
+
+		private static bool IsAuditedReferenceScannedExternalMonoBehaviour(Type type, HashSet<string> additionalTypes)
+		{
 			var fullName = type.FullName;
-			return !string.IsNullOrEmpty(fullName) && AuditedExternalSafeMonoBehaviourFullNames.Contains(fullName);
+			if (string.IsNullOrEmpty(fullName)) {
+				return false;
+			}
+			return AuditedExternalReferenceScannedMonoBehaviourFullNames.Contains(fullName)
+				|| (additionalTypes != null && additionalTypes.Contains(fullName));
 		}
 
 		private static void ProtectPlayfieldBoardRenderer(PlayfieldComponent playfield, bool hasInserts, ExclusionContext ctx)
@@ -2285,6 +2400,7 @@ namespace VisualPinball.Unity
 		private sealed class ExclusionContext
 		{
 			public bool AbortTableConsolidation;
+			public string AbortReason;
 			public readonly HashSet<Transform> ExcludedSubtrees = new();
 			public readonly HashSet<Renderer> ExcludedRenderers = new();
 			public readonly HashSet<GameObject> ExcludedRendererGameObjects = new();
