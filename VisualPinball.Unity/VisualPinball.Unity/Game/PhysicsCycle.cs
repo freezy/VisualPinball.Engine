@@ -114,6 +114,7 @@ namespace VisualPinball.Unity
 		private NativeList<BallBroadPhaseBounds> _ballBounds;
 		private NativeList<int> _overlappingBalls;
 		private NativeList<int> _sortedColliders;
+		private NativeList<RollingCandidate> _rollingCandidates;
 		private static readonly ProfilerMarker PerfMarker = new("PhysicsCycle");
 		private static readonly ProfilerMarker PerfMarkerDisplacement = new("Displacement");
 		private static readonly ProfilerMarker PerfMarkerCollision = new("Collision");
@@ -127,6 +128,7 @@ namespace VisualPinball.Unity
 			_ballBounds = new NativeList<BallBroadPhaseBounds>(0, a);
 			_overlappingBalls = new NativeList<int>(0, a);
 			_sortedColliders = new NativeList<int>(0, a);
+			_rollingCandidates = new NativeList<RollingCandidate>(RollingPhysics.MaxCandidates, a);
 			DynamicBroadPhasePrepareCount = 0;
 			Counters = default;
 		}
@@ -336,7 +338,7 @@ namespace VisualPinball.Unity
 				PerfMarkerContacts.End();
 
 				rollingTime += hitTime * PhysicsConstants.DefaultStepTime / 1000000.0;
-				RollingPhysics.Observe(ref state, ref _contacts, hitTime, rollingTime);
+				RollingPhysics.Observe(ref state, ref _contacts, ref _rollingCandidates, hitTime, rollingTime);
 
 				// clear contacts
 				_contacts.Clear();
@@ -731,6 +733,9 @@ namespace VisualPinball.Unity
 			}
 			if (_sortedColliders.IsCreated) {
 				_sortedColliders.Dispose();
+			}
+			if (_rollingCandidates.IsCreated) {
+				_rollingCandidates.Dispose();
 			}
 		}
 	}

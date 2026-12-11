@@ -61,10 +61,13 @@ namespace VisualPinball.Unity.Test
 		{
 			using var ring = new RollingTransitionRing(1024, Allocator.Temp); var writable = ring;
 			var ball = new RollingBallState { BallId = 1 };
-			var candidates = new FixedList4096Bytes<RollingCandidate>(); candidates.Add(new RollingCandidate { Surface = 0, Weight = 1 });
-			RollingPhysics.Reduce(ref ball, ref candidates, .001, ref writable);
-			candidates.Clear(); candidates.Add(new RollingCandidate { Surface = 5, Weight = 1 }); RollingPhysics.Reduce(ref ball, ref candidates, .002, ref writable);
-			Assert.That(ring.Entries[1].To, Is.EqualTo(5)); Assert.That(ring.Entries[1].Air, Is.False);
+			var candidates = new NativeList<RollingCandidate>(16, Allocator.Temp);
+			try {
+				candidates.Add(new RollingCandidate { Surface = 0, Weight = 1 });
+				RollingPhysics.Reduce(ref ball, ref candidates, .001, ref writable);
+				candidates.Clear(); candidates.Add(new RollingCandidate { Surface = 5, Weight = 1 }); RollingPhysics.Reduce(ref ball, ref candidates, .002, ref writable);
+				Assert.That(ring.Entries[1].To, Is.EqualTo(5)); Assert.That(ring.Entries[1].Air, Is.False);
+			} finally { candidates.Dispose(); }
 		}
 
 		[Test]
@@ -112,7 +115,7 @@ namespace VisualPinball.Unity.Test
 		{
 			using var harness = new PhysicsStateHarness(); var playfield = new GameObject("support test playfield");
 			var transforms = new NativeParallelHashMap<int, float4x4>(0, Allocator.Temp); var references = new ColliderReference(ref transforms, Allocator.Temp, kinematic);
-			var rolling = new RollingPhysicsState(1,1024,Allocator.Temp); var disabled = new NativeParallelHashSet<int>(0,Allocator.Temp); var contacts = new NativeList<ContactBufferElement>(Allocator.Temp);
+			var rolling = new RollingPhysicsState(1,1024,Allocator.Temp); var disabled = new NativeParallelHashSet<int>(0,Allocator.Temp); var contacts = new NativeList<ContactBufferElement>(Allocator.Temp); var candidates = new NativeList<RollingCandidate>(16,Allocator.Temp);
 			try {
 				references.Add(new PlaneCollider(new float3(0,0,1),0,new ColliderInfo { ItemId=99, ItemType=ItemType.Primitive, RollingSurfaceId=3 }));
 				var colliders = new NativeColliders(ref references,Allocator.Temp);
@@ -124,10 +127,10 @@ namespace VisualPinball.Unity.Test
 					harness.Balls[1]=new BallState { Id=1,Radius=25,Mass=1,Position=new float3(0,0,25),Velocity=new float3(10,0,0) };rolling.RegisterBall(1,1);
 					var evt=CollisionEventData.None;evt.SetCollider(0,kinematic);evt.HitNormal=new float3(0,0,1);evt.IsContact=true;
 					contacts.Add(new ContactBufferElement(1,evt) { FrictionVelocity=new float3(10,0,0) });
-					RollingPhysics.Observe(ref state,ref contacts,.1f,.001);
+					RollingPhysics.Observe(ref state,ref contacts,ref candidates,.1f,.001);
 					Assert.That(rolling.Balls[1].Surface,Is.EqualTo(3));Assert.That(rolling.Balls[1].History[0].Weight,Is.EqualTo(.05f).Within(.00001));
 				}finally{colliders.Dispose();}
-			}finally{contacts.Dispose();disabled.Dispose();rolling.Dispose();references.Dispose();transforms.Dispose();Object.DestroyImmediate(playfield);}
+			}finally{candidates.Dispose();contacts.Dispose();disabled.Dispose();rolling.Dispose();references.Dispose();transforms.Dispose();Object.DestroyImmediate(playfield);}
 		}
 
 		[Test]
