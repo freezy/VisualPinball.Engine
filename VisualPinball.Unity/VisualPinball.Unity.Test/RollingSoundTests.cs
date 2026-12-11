@@ -178,5 +178,117 @@ namespace VisualPinball.Unity.Test
 			} finally { Object.DestroyImmediate(root); context.Rolling.Dispose(); Object.DestroyImmediate(material); Object.DestroyImmediate(tag); Object.DestroyImmediate(bank); Object.DestroyImmediate(clip); MechanicalSoundGain.Gain = gain; }
 		}
 
+		[Test]
+		public void PooledRollingBankTransitionsAndBoundaryOneShotsAllocateZeroBytesAndZeroSourcesAfterWarmUp()
+		{
+			var root = new GameObject("pooled rolling voices");
+			var context = new PhysicsEngineContext();
+			var wood = ScriptableObject.CreateInstance<RollingSoundMaterialAsset>();
+			var ramp = ScriptableObject.CreateInstance<RollingSoundMaterialAsset>();
+			var tag = ScriptableObject.CreateInstance<BallSoundMaterialAsset>();
+			var woodLoop = ScriptableObject.CreateInstance<SoundEffectAsset>();
+			var rampLoop = ScriptableObject.CreateInstance<SoundEffectAsset>();
+			var enterBank = ScriptableObject.CreateInstance<SoundEffectAsset>();
+			var exitBank = ScriptableObject.CreateInstance<SoundEffectAsset>();
+			var clip = AudioClip.Create("rolling pool clip", 44100, 1, 44100, false);
+			var gain = MechanicalSoundGain.Gain;
+			try {
+				MechanicalSoundGain.Gain = 1;
+				woodLoop.Clips = new[] { clip };
+				rampLoop.Clips = new[] { clip };
+				enterBank.Clips = new[] { clip };
+				exitBank.Clips = new[] { clip };
+				var loopField = typeof(SoundEffectAsset).GetField("_loop", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+				loopField.SetValue(woodLoop, true);
+				loopField.SetValue(rampLoop, true);
+				loopField.SetValue(enterBank, false);
+				loopField.SetValue(exitBank, false);
+
+				wood.name = "WoodRollingSurface";
+				ramp.name = "RampRollingSurface";
+				wood.VariantMode = RollingVariantMode.FirstFreeSlot;
+				wood.SlotPool = null;
+				ramp.VariantMode = RollingVariantMode.FirstFreeSlot;
+				ramp.SlotPool = null;
+				wood.Responses = new[] { new RollingSoundResponse { BallMaterial = tag, Loop = woodLoop, Enter = enterBank, Exit = exitBank, CrossfadeSeconds = 0.05f, TransitionCooldownSeconds = 0f, TransitionMinimumSpeed = 0f } };
+				ramp.Responses = new[] { new RollingSoundResponse { BallMaterial = tag, Loop = rampLoop, Enter = enterBank, Exit = exitBank, CrossfadeSeconds = 0.05f, TransitionCooldownSeconds = 0f, TransitionMinimumSpeed = 0f } };
+
+				var renderer = root.AddComponent<RollingSoundComponent>();
+				renderer.DefaultBallMaterial = tag;
+				renderer.Prepare(context);
+				renderer.WarmUpPool(40);
+
+				var woodObj = new GameObject("wood"); woodObj.transform.SetParent(root.transform, false);
+				var woodSetting = woodObj.AddComponent<RollingSoundSurfaceComponent>(); woodSetting.Mode = RollingSurfaceMode.Override; woodSetting.Material = wood;
+				var woodId = RollingSoundComponent.SurfaceId(woodSetting, null);
+
+				var rampObj = new GameObject("ramp"); rampObj.transform.SetParent(root.transform, false);
+				var rampSetting = rampObj.AddComponent<RollingSoundSurfaceComponent>(); rampSetting.Mode = RollingSurfaceMode.Override; rampSetting.Material = ramp;
+				var rampId = RollingSoundComponent.SurfaceId(rampSetting, null);
+
+				var ballObj = new GameObject("ball"); ballObj.transform.SetParent(root.transform, false);
+				var ball = ballObj.AddComponent<BallComponent>();
+				context.BallComponents[ball.Id] = ball;
+				context.RollingGenerations[ball.Id] = 1;
+
+				// Warm up pools, dictionaries, and one-shot / crossfade paths up to the 32 one-shot cap.
+				double simTime = 0.1;
+				for (var i = 0; i < 20; i++) {
+					var from = (i & 1) == 0 ? woodId : rampId;
+					var to = (i & 1) == 0 ? rampId : woodId;
+					context.Rolling.Balls[ball.Id] = new RollingBallState { BallId = ball.Id, Generation = 1, Surface = to, ReservedSurface = to, Supported = true, ReservedSupport = true, Speed = 10, Velocity = new float3(10, 0, 0) };
+					context.Rolling.Transitions.Push(new RollingTransition { BallId = ball.Id, Generation = 1, From = from, To = to, Speed = 10, Time = simTime });
+					simTime += 0.1;
+					renderer.Capture();
+					renderer.Apply();
+					renderer.UpdateVoices(0.1f);
+				}
+				// Stop active one-shots so their pooled sources return cleanly before measuring steady-state reuse.
+				foreach (var source in root.GetComponentsInChildren<AudioSource>()) {
+					if (!source.loop) source.Stop();
+				}
+				renderer.UpdateVoices(0.1f);
+
+				var createdBefore = renderer.TotalCreatedAudioSources;
+				var destroyedBefore = renderer.TotalDestroyedAudioSources;
+				var loopStartsBefore = renderer.LoopStarts;
+				var allocBefore = GC.GetAllocatedBytesForCurrentThread();
+
+				for (var i = 0; i < 40; i++) {
+					var from = (i & 1) == 0 ? woodId : rampId;
+					var to = (i & 1) == 0 ? rampId : woodId;
+					context.Rolling.Balls[ball.Id] = new RollingBallState { BallId = ball.Id, Generation = 1, Surface = to, ReservedSurface = to, Supported = true, ReservedSupport = true, Speed = 10, Velocity = new float3(10, 0, 0) };
+					context.Rolling.Transitions.Push(new RollingTransition { BallId = ball.Id, Generation = 1, From = from, To = to, Speed = 10, Time = simTime });
+					simTime += 0.1;
+					renderer.Capture();
+					renderer.Apply();
+					renderer.UpdateVoices(0.1f);
+				}
+
+				var allocAfter = GC.GetAllocatedBytesForCurrentThread();
+				var activeOneShots = root.GetComponentsInChildren<AudioSource>().Count(source => !source.loop);
+
+				Assert.That(allocAfter - allocBefore, Is.Zero, "steady-state rolling bank transitions and boundary one-shots must allocate 0 B after pool warm-up");
+				Assert.That(renderer.LoopStarts, Is.GreaterThan(loopStartsBefore), "measured transitions must start new rolling loop sessions");
+				Assert.That(activeOneShots, Is.GreaterThan(0), "measured transitions must spawn boundary one-shots");
+				Assert.That(renderer.TotalCreatedAudioSources, Is.EqualTo(createdBefore), "0 runtime AddComponent<AudioSource> during steady-state rolling transitions");
+				Assert.That(renderer.TotalDestroyedAudioSources, Is.EqualTo(destroyedBefore), "0 runtime Destroy during steady-state rolling transitions");
+				Assert.That(renderer.PooledAudioSourceCount, Is.GreaterThan(0), "released rolling voices must return to the pool");
+			}
+			finally {
+				Object.DestroyImmediate(root);
+				context.Rolling.Dispose();
+				Object.DestroyImmediate(wood);
+				Object.DestroyImmediate(ramp);
+				Object.DestroyImmediate(tag);
+				Object.DestroyImmediate(woodLoop);
+				Object.DestroyImmediate(rampLoop);
+				Object.DestroyImmediate(enterBank);
+				Object.DestroyImmediate(exitBank);
+				Object.DestroyImmediate(clip);
+				MechanicalSoundGain.Gain = gain;
+			}
+		}
+
 	}
 }

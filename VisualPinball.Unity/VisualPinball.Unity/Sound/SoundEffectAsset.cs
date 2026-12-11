@@ -54,6 +54,9 @@ namespace VisualPinball.Unity
 	{
 		public override bool Loop => _loop;
 		[JsonIgnore] public SoundEffectType Type => _type;
+		internal float FadeInTime => _fadeInTime;
+		internal float FadeOutTime => _fadeOutTime;
+		internal float Cooldown => _cooldown;
 
 		[SerializeField, JsonProperty]
 		private Vector2 _volumeRange = new(1f, 1f);

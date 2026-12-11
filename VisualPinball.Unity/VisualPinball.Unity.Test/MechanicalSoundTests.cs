@@ -134,8 +134,10 @@ namespace VisualPinball.Unity.Test
 				var sound = obj.AddComponent<MechanicalSoundTestFlipper>();
 				sound.MultiPlayMode = mode;
 				sound.PlayLayers(attack, up);
-				Assert.That(obj.GetComponents<AudioSource>().Length, Is.EqualTo(2));
-				Assert.That(Array.TrueForAll(obj.GetComponents<AudioSource>(), a => a.isPlaying), Is.True);
+				Assert.That(obj.GetComponents<AudioSource>(), Is.Empty, "mechanical sounds must use pooled voices instead of adding AudioSource components to the emitter");
+				Assert.That(sound.ActiveVoiceCount, Is.EqualTo(2));
+				Assert.That(sound.GetActiveAudioSource(0).isPlaying, Is.True);
+				Assert.That(sound.GetActiveAudioSource(1).isPlaying, Is.True);
 			}
 			finally {
 				Object.DestroyImmediate(obj);
@@ -247,23 +249,27 @@ namespace VisualPinball.Unity.Test
 				Invoke(sound, "OnEnableAfterAfterAwake");
 				emitter.Emit(1);
 				Assert.That(sound.IsPlayingOrRequestingSound(), Is.True, "initial sound must start");
-				var stoppedSource = obj.GetComponent<AudioSource>();
+				var firstSource = sound.GetActiveAudioSource(0);
+				Assert.That(firstSource, Is.Not.Null);
+				Assert.That(firstSource.isPlaying, Is.True);
 				emitter.Emit(0);
+				Assert.That(firstSource.isPlaying, Is.False, "the old pooled voice must stop immediately");
+				Assert.That(firstSource.enabled, Is.False, "the old pooled voice must be returned to the pool");
 				emitter.Emit(1);
-				// Observe the new playback after the canceled source has finished cleaning up.
-				var deadline = UnityEditor.EditorApplication.timeSinceStartup + 5;
-				while (stoppedSource && UnityEditor.EditorApplication.timeSinceStartup < deadline) yield return null;
-				Assert.That(stoppedSource == null, Is.True, "the old source must be released");
+				yield return null;
 				Assert.That(sound.IsPlayingOrRequestingSound(), Is.EqualTo(loop), "loops resume without another predicate transition; one-shot cooldown remains enforced");
-				Assert.That(obj.GetComponents<AudioSource>(), Has.Length.EqualTo(loop ? 1 : 0));
-				if (loop) Assert.That(obj.GetComponent<AudioSource>().isPlaying, Is.True);
+				Assert.That(sound.ActiveVoiceCount, Is.EqualTo(loop ? 1 : 0));
+				if (loop) Assert.That(sound.GetActiveAudioSource(0).isPlaying, Is.True);
 				emitter.Emit(2);
-				Assert.That(obj.GetComponents<AudioSource>(), Has.Length.EqualTo(loop ? 1 : 0), "a held true predicate must not restart playback");
-				stoppedSource = obj.GetComponent<AudioSource>();
+				Assert.That(sound.ActiveVoiceCount, Is.EqualTo(loop ? 1 : 0), "a held true predicate must not restart playback");
+				var activeSource = sound.GetActiveAudioSource(0);
 				emitter.Emit(0);
-				deadline = UnityEditor.EditorApplication.timeSinceStartup + 5;
-				while (stoppedSource && UnityEditor.EditorApplication.timeSinceStartup < deadline) yield return null;
-				Assert.That(stoppedSource == null, Is.True, "the final stop must release its source");
+				yield return null;
+				if (activeSource != null) {
+					Assert.That(activeSource.isPlaying, Is.False, "the final stop must stop its pooled voice");
+					Assert.That(activeSource.enabled, Is.False, "the final stop must return its voice to the pool");
+				}
+				Assert.That(sound.ActiveVoiceCount, Is.Zero);
 				Assert.That(sound.IsPlayingOrRequestingSound(), Is.False);
 			}
 			finally {
@@ -286,7 +292,7 @@ namespace VisualPinball.Unity.Test
 				sound.SoundAsset = asset;
 				sound.Play();
 				sound.Play();
-				Assert.That(obj.GetComponents<AudioSource>(), Has.Length.EqualTo(1), "without a stop, loop starts must still respect bank cooldown");
+				Assert.That(sound.ActiveVoiceCount, Is.EqualTo(1), "without a stop, loop starts must still respect bank cooldown");
 			}
 			finally {
 				Object.DestroyImmediate(obj);
@@ -320,6 +326,475 @@ namespace VisualPinball.Unity.Test
 			finally { Object.DestroyImmediate(obj); }
 		}
 
+		[Test]
+		public void PooledMechanicalAndPositionalHitsAllocateZeroBytesAndZeroSourcesAfterWarmUp()
+		{
+			var obj = new GameObject("Pooled hit allocation test");
+			var asset = ScriptableObject.CreateInstance<SoundEffectAsset>();
+			var clip = AudioClip.Create("Pooled hit clip", 44100, 1, 44100, false);
+			try {
+				asset.Clips = new[] { clip };
+				SetPrivateField(asset, "_type", SoundEffectType.Mechanical);
+				SetPrivateField(asset, "_cooldown", 0f);
+				var sound = obj.AddComponent<MechanicalSoundTestPlayer>();
+				sound.SoundAsset = asset;
+				sound.MultiPlayMode = MultiPlayMode.PlayInParallel;
+				Invoke(sound, "OnEnableAfterAfterAwake");
+
+				var manager = sound.GetOrCreateVoiceManager();
+				manager.WarmUp(220);
+
+				// Warm up internal dictionaries, lists, and voice pool across 200 overlapping hits.
+				var warmupImpact = new SoundEffectPlayback {
+					Clip = clip,
+					Position = new Vector3(1f, 2f, 3f),
+					Pitch = 1.1f,
+					BypassCooldown = true,
+				};
+				for (var i = 0; i < 100; i++) {
+					sound.Play();
+					sound.PlayImpact(asset, 0.8f, warmupImpact);
+				}
+				manager.Tick(0.016f);
+				sound.StopAll(false);
+				Assert.That(sound.ActiveVoiceCount, Is.Zero);
+				Assert.That(manager.ActiveVoiceCount, Is.Zero);
+
+				var createdBefore = manager.TotalCreatedAudioSources;
+				var destroyedBefore = manager.TotalDestroyedAudioSources;
+				var allocBeforeHits = GC.GetAllocatedBytesForCurrentThread();
+
+				for (var i = 0; i < 100; i++) {
+					sound.Play();
+					sound.PlayImpact(asset, 0.8f, new SoundEffectPlayback {
+						Clip = clip,
+						Position = new Vector3(i * 0.01f, 0.5f, -i * 0.02f),
+						Pitch = 1f,
+						BypassCooldown = true,
+					});
+				}
+
+				var allocAfterHits = GC.GetAllocatedBytesForCurrentThread();
+				for (var frame = 0; frame < 10; frame++) {
+					manager.Tick(0.016f);
+				}
+				var allocAfterTick = GC.GetAllocatedBytesForCurrentThread();
+				sound.StopAll(false);
+				var allocAfterStop = GC.GetAllocatedBytesForCurrentThread();
+
+				Assert.That(allocAfterHits - allocBeforeHits, Is.Zero, "200 overlapping mechanical + positional hits must allocate 0 B after warm-up");
+				Assert.That(allocAfterTick - allocAfterHits, Is.Zero, "SoundVoiceManager.Tick must allocate 0 B per frame");
+				Assert.That(allocAfterStop - allocAfterTick, Is.Zero, "Stopping 200 pooled voices must allocate 0 B");
+				Assert.That(manager.TotalCreatedAudioSources, Is.EqualTo(createdBefore), "0 runtime AddComponent<AudioSource> after pool warm-up");
+				Assert.That(manager.TotalDestroyedAudioSources, Is.EqualTo(destroyedBefore), "0 runtime Destroy after pool warm-up");
+				Assert.That(obj.GetComponents<AudioSource>(), Is.Empty);
+
+				// Also verify MechanicalSoundGain register/update/unregister allocates 0 B in steady state on pooled sources.
+				var oldGain = MechanicalSoundGain.Gain;
+				MechanicalSoundGain.Gain = 0.75f;
+				try {
+					var pooledSources = new AudioSource[200];
+					for (var i = 0; i < 200; i++) {
+						sound.Play();
+						pooledSources[i] = sound.GetActiveAudioSource(i);
+					}
+					for (var i = 0; i < 200; i++) {
+						MechanicalSoundGain.Register(pooledSources[i]);
+						MechanicalSoundGain.SetAuthoredLevel(pooledSources[i], 0.5f);
+						MechanicalSoundGain.Unregister(pooledSources[i]);
+					}
+					var gainAllocBefore = GC.GetAllocatedBytesForCurrentThread();
+					for (var i = 0; i < 200; i++) {
+						MechanicalSoundGain.Register(pooledSources[i]);
+						MechanicalSoundGain.SetAuthoredLevel(pooledSources[i], 0.5f);
+						MechanicalSoundGain.Unregister(pooledSources[i]);
+					}
+					var gainAllocAfter = GC.GetAllocatedBytesForCurrentThread();
+					Assert.That(gainAllocAfter - gainAllocBefore, Is.Zero, "MechanicalSoundGain steady-state register/set/unregister on pooled sources must allocate 0 B");
+					sound.StopAll(false);
+				}
+				finally {
+					MechanicalSoundGain.Gain = oldGain;
+				}
+
+				// Verify non-positional voice follows owner transform while positional impact stays fixed.
+				obj.transform.position = new Vector3(1f, 0f, 2f);
+				sound.Play();
+				var impactPos = new Vector3(5f, 1f, -3f);
+				sound.PlayImpact(asset, 1f, new SoundEffectPlayback {
+					Clip = clip,
+					Position = impactPos,
+					Pitch = 1f,
+					BypassCooldown = true,
+				});
+				var followSource = sound.GetActiveAudioSource(0);
+				var impactSource = sound.GetActiveAudioSource(1);
+				Assert.That(followSource.transform.position, Is.EqualTo(new Vector3(1f, 0f, 2f)));
+				Assert.That(impactSource.transform.position, Is.EqualTo(impactPos));
+				Assert.That(followSource.spatialBlend, Is.EqualTo(1f));
+				Assert.That(impactSource.spatialBlend, Is.EqualTo(1f));
+
+				obj.transform.position = new Vector3(4f, 0.5f, 6f);
+				manager.SyncFollowPositions();
+				Assert.That(followSource.transform.position, Is.EqualTo(new Vector3(4f, 0.5f, 6f)));
+				Assert.That(impactSource.transform.position, Is.EqualTo(impactPos));
+			}
+			finally {
+				Object.DestroyImmediate(obj);
+				Object.DestroyImmediate(asset);
+				Object.DestroyImmediate(clip);
+			}
+		}
+
+		[Test]
+		public void MultiPlayModesPreserveAllFourOverlapPolicies()
+		{
+			var obj = new GameObject("MultiPlayMode test");
+			var asset = ScriptableObject.CreateInstance<SoundEffectAsset>();
+			var clipA = AudioClip.Create("MultiPlayMode clip A", 44100, 1, 44100, false);
+			var clipB = AudioClip.Create("MultiPlayMode clip B", 44100, 1, 44100, false);
+			try {
+				asset.Clips = new[] { clipA, clipB };
+				SetPrivateField(asset, "_loop", true);
+				SetPrivateField(asset, "_cooldown", 0f);
+				SetPrivateField(asset, "_fadeOutTime", 0.5f);
+				var sound = obj.AddComponent<MechanicalSoundTestPlayer>();
+				sound.SoundAsset = asset;
+				var manager = sound.GetOrCreateVoiceManager();
+
+				// PlayInParallel
+				sound.MultiPlayMode = MultiPlayMode.PlayInParallel;
+				sound.Play();
+				sound.Play();
+				Assert.That(sound.ActiveVoiceCount, Is.EqualTo(2));
+				sound.StopAll(false);
+
+				// DoNotPlay
+				sound.MultiPlayMode = MultiPlayMode.DoNotPlay;
+				sound.Play();
+				var firstHandle = sound.GetActiveVoiceHandle(0);
+				var first = sound.GetActiveAudioSource(0);
+				sound.Play();
+				Assert.That(sound.ActiveVoiceCount, Is.EqualTo(1));
+				Assert.That(sound.GetActiveVoiceHandle(0), Is.EqualTo(firstHandle));
+				Assert.That(sound.GetActiveAudioSource(0), Is.SameAs(first));
+				sound.StopAll(false);
+
+				// StopPrevious
+				sound.MultiPlayMode = MultiPlayMode.StopPrevious;
+				sound.Play();
+				var previousHandle = sound.GetActiveVoiceHandle(0);
+				var previousSource = sound.GetActiveAudioSource(0);
+				var previousClip = previousSource.clip;
+				sound.Play();
+				Assert.That(manager.IsVoiceActive(previousHandle), Is.False, "previous voice handle must be invalidated immediately");
+				Assert.That(sound.ActiveVoiceCount, Is.EqualTo(1));
+				var replacementSource = sound.GetActiveAudioSource(0);
+				Assert.That(replacementSource, Is.SameAs(previousSource), "stopped pooled AudioSource should be reused immediately");
+				Assert.That(replacementSource.isPlaying, Is.True);
+				Assert.That(replacementSource.clip, Is.Not.SameAs(previousClip), "replacement voice must play the newly selected clip");
+				sound.StopAll(false);
+
+				// FadeOutPrevious
+				sound.MultiPlayMode = MultiPlayMode.FadeOutPrevious;
+				sound.Play();
+				var fadingHandle = sound.GetActiveVoiceHandle(0);
+				var fading = sound.GetActiveAudioSource(0);
+				sound.Play();
+				Assert.That(sound.ActiveVoiceCount, Is.EqualTo(2), "previous voice must remain active while fading out");
+				manager.Tick(0.25f);
+				Assert.That(fading.volume, Is.EqualTo(0.5f).Within(0.01f));
+				// Another FadeOutPrevious trigger must not reset the already-fading voice's fade-out progress.
+				sound.Play();
+				manager.Tick(0.26f);
+				Assert.That(manager.IsVoiceActive(fadingHandle), Is.False, "already-fading voice must finish on its original fade schedule");
+				Assert.That(fading.enabled, Is.False);
+				sound.StopAll(false);
+				Assert.That(sound.ActiveVoiceCount, Is.Zero);
+			}
+			finally {
+				Object.DestroyImmediate(obj);
+				Object.DestroyImmediate(asset);
+				Object.DestroyImmediate(clipA);
+				Object.DestroyImmediate(clipB);
+			}
+		}
+
+		[Test]
+		public void LoopFadePauseMutePitchAndUnloadSemanticsArePreserved()
+		{
+			var obj = new GameObject("Fade pause mute unload test");
+			var asset = ScriptableObject.CreateInstance<SoundEffectAsset>();
+			var clip = AudioClip.Create("Fade clip", 44100, 1, 44100, false);
+			var oldListenerPause = AudioListener.pause;
+			try {
+				asset.Clips = new[] { clip };
+				SetPrivateField(asset, "_loop", true);
+				SetPrivateField(asset, "_cooldown", 0f);
+				SetPrivateField(asset, "_fadeInTime", 1f);
+				SetPrivateField(asset, "_fadeOutTime", 0.5f);
+				SetPrivateField(asset, "_pitchRange", new Vector2(0.8f, 1.2f));
+				SetPrivateField(asset, "_quadraticPitchVariation", true);
+
+				var sound = obj.AddComponent<MechanicalSoundTestPlayer>();
+				sound.SoundAsset = asset;
+				sound.Volume = 0.8f;
+				var manager = sound.GetOrCreateVoiceManager();
+
+				sound.Play();
+				var source = sound.GetActiveAudioSource(0);
+				Assert.That(source, Is.Not.Null);
+				Assert.That(source.volume, Is.EqualTo(0f).Within(0.0001f), "fading loop must start silent");
+				Assert.That(source.pitch, Is.InRange(0.8f, 1.2f));
+
+				// Advance halfway through fade-in.
+				manager.Tick(0.5f);
+				Assert.That(source.volume, Is.EqualTo(0.4f).Within(0.01f));
+
+				// Pausing via AudioListener.pause with zero scaled deltaTime keeps voice alive and holds fade.
+				AudioListener.pause = true;
+				manager.Tick(0f);
+				Assert.That(sound.ActiveVoiceCount, Is.EqualTo(1));
+				Assert.That(source.volume, Is.EqualTo(0.4f).Within(0.01f));
+				AudioListener.pause = false;
+
+				// Pausing via SoundPlayback.Pause keeps the voice alive (not evicted by HasStopped) while scaled deltaTime advances fade.
+				SoundPlayback.Pause(source);
+				manager.Tick(0.25f);
+				Assert.That(sound.ActiveVoiceCount, Is.EqualTo(1));
+				Assert.That(source.volume, Is.EqualTo(0.6f).Within(0.01f));
+				SoundPlayback.UnPause(source);
+
+				// Finish fade-in.
+				manager.Tick(0.25f);
+				Assert.That(source.volume, Is.EqualTo(0.8f).Within(0.01f));
+
+				// Explicit pitch multiplier on impact playback.
+				SetPrivateField(asset, "_pitchRange", new Vector2(1f, 1f));
+				SetPrivateField(asset, "_quadraticPitchVariation", false);
+				sound.PlayImpact(asset, 0.5f, new SoundEffectPlayback {
+					Clip = clip,
+					Position = Vector3.zero,
+					Pitch = 1.5f,
+					BypassCooldown = true,
+				});
+				var pitchedSource = sound.GetActiveAudioSource(1);
+				Assert.That(pitchedSource.pitch, Is.EqualTo(1.5f).Within(0.0001f));
+
+				// Mute via AudioSource.mute does not kill the voice prematurely.
+				source.mute = true;
+				manager.Tick(0.016f);
+				Assert.That(sound.ActiveVoiceCount, Is.EqualTo(2));
+
+				// Disabling only the SoundComponent allows looping voices to fade out;
+				// subsequently deactivating the emitter GameObject must silence the fading voice on the next tick.
+				// (In EditMode, Unity does not auto-dispatch OnDisable/OnDestroy on non-ExecuteAlways MonoBehaviours.)
+				sound.enabled = false;
+				Invoke(sound, "OnDisable");
+				Assert.That(sound.ActiveVoiceCount, Is.EqualTo(2), "disabling component alone should allow fade-out");
+				obj.SetActive(false);
+				manager.Tick(0.016f);
+				Assert.That(sound.ActiveVoiceCount, Is.EqualTo(1), "deactivating emitter after disabling component must release attached follow voice while leaving positional impact independent");
+				obj.SetActive(true);
+				sound.enabled = true;
+				sound.StopAll(false);
+
+				// Deactivating the emitter GameObject while component is enabled must silence pooled voices immediately.
+				sound.Play();
+				Assert.That(sound.ActiveVoiceCount, Is.EqualTo(1));
+				obj.SetActive(false);
+				Invoke(sound, "OnDisable");
+				Assert.That(sound.ActiveVoiceCount, Is.Zero, "deactivating emitter GameObject must stop voices immediately");
+				obj.SetActive(true);
+
+				// Start voice + fade-out, then destroy owner (table unload) -> must release immediately with cleared refs.
+				sound.Play();
+				var unloadSource = sound.GetActiveAudioSource(0);
+				sound.StopAll(true);
+				Assert.That(sound.ActiveVoiceCount, Is.EqualTo(1));
+				Invoke(sound, "OnDestroy");
+				Object.DestroyImmediate(obj);
+				obj = null;
+				Assert.That(manager.ActiveVoiceCount, Is.Zero, "destroying sound owner must immediately release active and fading voices");
+				Assert.That(unloadSource.enabled, Is.False);
+				Assert.That(unloadSource.clip, Is.Null);
+				Assert.That(unloadSource.outputAudioMixerGroup, Is.Null);
+
+				// Scene unload (manager destruction) must cleanly stop and release active voices.
+				obj = new GameObject("Scene unload test");
+				var sceneSound = obj.AddComponent<MechanicalSoundTestPlayer>();
+				sceneSound.SoundAsset = asset;
+				sceneSound.Play();
+				Assert.That(sceneSound.IsPlayingOrRequestingSound(), Is.True);
+				SoundVoiceManager.ShutdownAll();
+				Assert.That(sceneSound.IsPlayingOrRequestingSound(), Is.False);
+			}
+			finally {
+				AudioListener.pause = oldListenerPause;
+				if (obj != null) Object.DestroyImmediate(obj);
+				Object.DestroyImmediate(asset);
+				Object.DestroyImmediate(clip);
+			}
+		}
+
+		[Test]
+		public void SoundComponentCachesPcmRendererAcrossHierarchyAndDisabledRendererRemoval()
+		{
+			var tableA = new GameObject("Table A");
+			var tableB = new GameObject("Table B");
+			var disabledHolder = new GameObject("Disabled Renderer Holder");
+			var child = new GameObject("Bumper Sound");
+			var asset = ScriptableObject.CreateInstance<SoundEffectAsset>();
+			var clip = AudioClip.Create("PCM hierarchy test clip", 4410, 1, 44100, false);
+			try {
+				clip.SetData(new float[4410], 0);
+				asset.Clips = new[] { clip };
+				SetPrivateField(asset, "_type", SoundEffectType.Mechanical);
+				SetPrivateField(asset, "_cooldown", 0f);
+
+				var rendererA = tableA.AddComponent<PcmAudioRenderer>();
+				var rendererB = tableB.AddComponent<PcmAudioRenderer>();
+				child.transform.SetParent(tableA.transform, false);
+				var sound = child.AddComponent<MechanicalSoundTestPlayer>();
+				sound.SoundAsset = asset;
+				sound.MultiPlayMode = MultiPlayMode.StopPrevious;
+				Invoke(sound, "OnEnableAfterAfterAwake");
+
+				Assert.That(sound.GetPcmRenderer(), Is.SameAs(rendererA));
+
+				// Hierarchy change invalidates cached renderer.
+				child.transform.SetParent(tableB.transform, false);
+				Assert.That(sound.GetPcmRenderer(), Is.SameAs(rendererB));
+
+				// Destroying a disabled child renderer beneath an ancestor renderer must invalidate the cache.
+				disabledHolder.transform.SetParent(tableB.transform, false);
+				var disabledChildRenderer = disabledHolder.AddComponent<PcmAudioRenderer>();
+				disabledChildRenderer.enabled = false;
+				child.transform.SetParent(disabledHolder.transform, false);
+				Assert.That(sound.GetPcmRenderer(), Is.SameAs(disabledChildRenderer));
+				Object.DestroyImmediate(disabledChildRenderer);
+				Assert.That(sound.GetPcmRenderer(), Is.SameAs(rendererB), "destroying a disabled nearest renderer must refresh cache to ancestor");
+
+				// Renderer not ready -> falls back to Unity Reference playback.
+				Assert.That(rendererB.IsReady, Is.False);
+				sound.Play();
+				var refSource = sound.GetActiveAudioSource(0);
+				Assert.That(refSource, Is.Not.Null);
+				Assert.That(SoundPlayback.IsCentralVoice(refSource), Is.False);
+				Assert.That(refSource.isPlaying, Is.True);
+				sound.StopAll(false);
+			}
+			finally {
+				Object.DestroyImmediate(child);
+				Object.DestroyImmediate(disabledHolder);
+				Object.DestroyImmediate(tableA);
+				Object.DestroyImmediate(tableB);
+				Object.DestroyImmediate(asset);
+				Object.DestroyImmediate(clip);
+			}
+		}
+
+		[Test]
+		public void CentralPcmRoutingSynchronizeZeroAllocationAndReadinessFallback()
+		{
+			NativePcmSession session;
+			try {
+				session = new NativePcmSession();
+			} catch (DllNotFoundException) {
+				Assert.Ignore("Build the desktop VpePcm native library to run central PCM pooling tests.");
+				return;
+			}
+
+			var table = new GameObject("Central PCM Table");
+			var child = new GameObject("Central PCM Bumper");
+			var asset = ScriptableObject.CreateInstance<SoundEffectAsset>();
+			var clip = AudioClip.Create("Central PCM clip", 4410, 1, 44100, false);
+			try {
+				var samples = new float[4410];
+				for (var i = 0; i < samples.Length; i++) {
+					samples[i] = 0.25f;
+				}
+				clip.SetData(samples, 0);
+				asset.Clips = new[] { clip };
+				asset.BusId = "future.unknown.bus";
+				// SoundEffectAsset.cs.meta binds a default AudioMixerGroup in the Editor, which intentionally
+				// forces Reference playback in PcmAudioRenderer.TryClip; clear it to test central PCM routing.
+				SetPrivateField(asset, "_audioMixerGroup", null);
+				SetPrivateField(asset, "_type", SoundEffectType.Mechanical);
+				SetPrivateField(asset, "_cooldown", 0f);
+
+				var renderer = table.AddComponent<PcmAudioRenderer>();
+				child.transform.SetParent(table.transform, false);
+				var sound = child.AddComponent<MechanicalSoundTestPlayer>();
+				sound.SoundAsset = asset;
+				sound.MultiPlayMode = MultiPlayMode.StopPrevious;
+				Invoke(sound, "OnEnableAfterAfterAwake");
+
+				var rendered = new float[64];
+				session.Render(rendered, 2, 44100, false);
+				SetPrivateField(renderer, "_session", session);
+				session = null;
+				Assert.That(renderer.IsReady, Is.True);
+
+				var manager = sound.GetOrCreateVoiceManager();
+				manager.WarmUp(8);
+
+				// First play uploads clip naturally via TryClip, logs unknown bus once, and starts central PCM voice.
+				sound.Play();
+				var pcmSource = sound.GetActiveAudioSource(0);
+				Assert.That(pcmSource, Is.Not.Null);
+				Assert.That(
+					SoundPlayback.IsCentralVoice(pcmSource),
+					Is.True,
+					$"ready PcmAudioRenderer must route pooled voice to central PCM (cached={sound.GetPcmRenderer() == renderer}, ready={renderer.IsReady}, bypassed={renderer.BypassedVoices}, mixer={pcmSource.outputAudioMixerGroup}, loadState={clip.loadState}, sourceActive={pcmSource.isActiveAndEnabled})"
+				);
+				Assert.That(SoundPlayback.IsPlaying(pcmSource), Is.True);
+				Assert.That(pcmSource.isPlaying, Is.False, "central PCM voice must never also play through Unity");
+				SoundPlayback.Synchronize(renderer);
+				manager.Tick(0.016f);
+				sound.StopAll(false);
+
+				// Steady-state central PCM play + Synchronize + Tick + Stop (including repeated unknown BusId) must allocate 0 B.
+				var allocBefore = GC.GetAllocatedBytesForCurrentThread();
+				for (var i = 0; i < 20; i++) {
+					sound.Play();
+					SoundPlayback.Synchronize(renderer);
+					manager.Tick(0.016f);
+					sound.StopAll(false);
+				}
+				var allocAfter = GC.GetAllocatedBytesForCurrentThread();
+				Assert.That(allocAfter - allocBefore, Is.Zero, "steady-state central PCM play/Synchronize/Tick/stop must allocate 0 B");
+
+				// Readiness toggle back to not-ready -> falls back cleanly to Unity Reference.
+				renderer.StopRouting();
+				Assert.That(renderer.IsReady, Is.False);
+				sound.Play();
+				var fallbackSource = sound.GetActiveAudioSource(0);
+				Assert.That(SoundPlayback.IsCentralVoice(fallbackSource), Is.False, "stopped PcmAudioRenderer must fall back to Unity Reference");
+				Assert.That(fallbackSource.isPlaying, Is.True);
+				sound.StopAll(false);
+			}
+			finally {
+				session?.Dispose();
+				Object.DestroyImmediate(child);
+				Object.DestroyImmediate(table);
+				Object.DestroyImmediate(asset);
+				Object.DestroyImmediate(clip);
+			}
+		}
+
+		private static void SetPrivateField(object target, string name, object value)
+		{
+			for (var type = target.GetType(); type != null; type = type.BaseType) {
+				var field = type.GetField(name, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
+				if (field != null) {
+					field.SetValue(target, value);
+					return;
+				}
+			}
+			throw new MissingFieldException(target.GetType().Name, name);
+		}
+
 		private static void Invoke(object target, string name) {
 			for (var type = target.GetType(); type != null; type = type.BaseType) {
 				var method = type.GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
@@ -348,6 +823,8 @@ namespace VisualPinball.Unity.Test
 	public class MechanicalSoundTestPlayer : SoundComponent
 	{
 		public void Play() => StartSound();
+		public void PlayImpact(SoundEffectAsset asset, float gain, SoundEffectPlayback playback) => StartImpactSound(asset, gain, playback);
+		public void StopAll(bool allowFade) => StopAllSounds(allowFade);
 	}
 
 	public class MechanicalSoundTestFlipper : FlipperSoundComponent
