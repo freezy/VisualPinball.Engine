@@ -418,21 +418,18 @@ namespace VisualPinball.Unity
 			       * math.max(0f, workRadius - math.distance(ballPosition, target));
 		}
 
-		private static bool HasValidProxyGap(in BallState ball, in SpringHingeState hinge,
+		internal static bool HasValidProxyGap(in BallState ball, in SpringHingeState hinge,
 			in float3 target, ref PhysicsState state)
 		{
-			for (var colliderId = 0; colliderId < state.Colliders.Length; colliderId++) {
-				if (state.Colliders.GetHeader(colliderId).Type != ColliderType.SpringHinge) {
-					continue;
-				}
-				ref var collider = ref state.Colliders.SpringHinge(colliderId);
+			var springHingeCount = state.Colliders.SpringHingeLength;
+			for (var i = 0; i < springHingeCount; i++) {
+				ref readonly var collider = ref state.Colliders.SpringHingeAt(i);
 				if (collider.HingeOwnerId != hinge.Static.OwnerId) {
 					continue;
 				}
 				var targetGap = collider.Distance(in hinge, in target, ball.Radius).Separation;
-				var currentGap = collider.Distance(in hinge, ball.Position, ball.Radius).Separation;
 				if (math.abs(targetGap) <= PhysicsConstants.PhysTouch
-				    && currentGap >= -PhysicsConstants.PhysTouch) {
+				    && collider.Distance(in hinge, ball.Position, ball.Radius).Separation >= -PhysicsConstants.PhysTouch) {
 					return true;
 				}
 			}

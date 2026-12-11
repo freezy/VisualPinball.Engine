@@ -54,7 +54,7 @@ namespace VisualPinball.Unity
 			_fullTravelAabb = new Aabb(pivot - radius, pivot + radius);
 		}
 
-		internal SpringHingeDistance Distance(in SpringHingeState hinge, in float3 sphereCentre,
+		internal readonly SpringHingeDistance Distance(in SpringHingeState hinge, in float3 sphereCentre,
 			float sphereRadius, float time = 0f)
 		{
 			var angle = math.clamp(hinge.Movement.Angle + hinge.Movement.AngularVelocity * time,

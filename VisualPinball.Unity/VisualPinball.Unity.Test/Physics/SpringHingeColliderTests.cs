@@ -311,11 +311,63 @@ namespace VisualPinball.Unity.Test
 				try {
 					Assert.That(native.GetHeader(id).Type, Is.EqualTo(ColliderType.SpringHinge));
 					Assert.That(native.SpringHinge(id).HingeOwnerId, Is.EqualTo(12));
+					Assert.That(native.SpringHingeLength, Is.EqualTo(1));
+					Assert.That(native.SpringHingeAt(0).HingeOwnerId, Is.EqualTo(12));
+					Assert.That(native.SpringHingeAt(0).Id, Is.EqualTo(id));
 					Assert.That(native.GetAabb(id), Is.EqualTo(CreateCollider().Bounds.Aabb));
 					Assert.That(native.ToArray()[id], Is.TypeOf<SpringHingeCollider>());
 				} finally {
 					native.Dispose();
 				}
+			} finally {
+				references.Dispose();
+				transforms.Dispose();
+			}
+		}
+
+		[Test]
+		public void TypedSpringHingeAccessorTracksOrderBoundsAndDisposal()
+		{
+			var defaultColliders = default(NativeColliders);
+			Assert.That(defaultColliders.SpringHingeLength, Is.Zero);
+#if ENABLE_UNITY_COLLECTIONS_CHECKS
+			Assert.Throws<IndexOutOfRangeException>(() => { _ = defaultColliders.SpringHingeAt(0); });
+#endif
+
+			var transforms = new NativeParallelHashMap<int, float4x4>(1, Allocator.Temp);
+			var references = new ColliderReference(ref transforms, Allocator.Temp);
+			try {
+				var pointInfo = new ColliderInfo { ItemId = 99 };
+				references.Add(new PointCollider(float3.zero, pointInfo), float4x4.identity);
+				var firstId = references.Add(CreateCollider());
+				references.Add(new PointCollider(new float3(1f, 0f, 0f), pointInfo), float4x4.identity);
+				var secondCollider = new SpringHingeCollider(24, float3.zero, new float3(20f, 0f, 0f),
+					new float3(2f, 2f, 2f), new float3(1f, 0f, 0f), new float3(0f, 1f, 0f),
+					new float3(0f, 0f, 1f), new ColliderInfo { ItemId = 24 });
+				var secondId = references.Add(secondCollider);
+
+				var native = new NativeColliders(ref references, Allocator.Persistent);
+				var staleCopy = native;
+				try {
+					Assert.That(native.Length, Is.EqualTo(4));
+					Assert.That(native.SpringHingeLength, Is.EqualTo(2));
+					Assert.That(native.SpringHingeAt(0).Id, Is.EqualTo(firstId));
+					Assert.That(native.SpringHingeAt(0).HingeOwnerId, Is.EqualTo(12));
+					Assert.That(native.SpringHingeAt(1).Id, Is.EqualTo(secondId));
+					Assert.That(native.SpringHingeAt(1).HingeOwnerId, Is.EqualTo(24));
+#if ENABLE_UNITY_COLLECTIONS_CHECKS
+					Assert.Throws<IndexOutOfRangeException>(() => { _ = native.SpringHingeAt(-1); });
+					Assert.Throws<IndexOutOfRangeException>(() => { _ = native.SpringHingeAt(2); });
+#endif
+				} finally {
+					native.Dispose();
+				}
+
+				Assert.That(native.SpringHingeLength, Is.Zero);
+#if ENABLE_UNITY_COLLECTIONS_CHECKS
+				Assert.Throws<IndexOutOfRangeException>(() => { _ = native.SpringHingeAt(0); });
+				Assert.Throws<ObjectDisposedException>(() => { _ = staleCopy.SpringHingeAt(0); });
+#endif
 			} finally {
 				references.Dispose();
 				transforms.Dispose();
