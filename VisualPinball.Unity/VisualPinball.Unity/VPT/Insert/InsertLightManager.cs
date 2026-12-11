@@ -110,7 +110,7 @@ namespace VisualPinball.Unity
 		/// surviving [ExecuteAlways] inserts do not receive a fresh OnEnable on Play Mode entry.
 		/// </summary>
 		[RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
-		private static void InitializeSurvivingInsertsOnPlayModeEntry()
+		internal static void InitializeSurvivingInsertsOnPlayModeEntry()
 		{
 			var inserts = FindObjectsByType<InsertComponent>(FindObjectsInactive.Exclude);
 			for (var i = 0; i < inserts.Length; i++) {
@@ -165,7 +165,7 @@ namespace VisualPinball.Unity
 			}
 		}
 
-		private static void ReleaseAllPlayModeRuntimeMaterials()
+		internal static void ReleaseAllPlayModeRuntimeMaterials()
 		{
 			var inserts = FindObjectsByType<InsertComponent>(FindObjectsInactive.Include);
 			for (var i = 0; i < inserts.Length; i++) {

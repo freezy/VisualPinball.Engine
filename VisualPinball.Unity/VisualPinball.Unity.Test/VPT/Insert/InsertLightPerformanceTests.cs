@@ -21,9 +21,6 @@ namespace VisualPinball.Unity.Test
 	public class InsertLightPerformanceTests
 	{
 		private readonly List<Object> _cleanup = new();
-		private bool _savedEnterPlayModeSettings;
-		private bool _prevEnterPlayModeEnabled;
-		private EnterPlayModeOptions _prevEnterPlayModeOptions;
 
 		private T Track<T>(T obj) where T : Object
 		{
@@ -33,20 +30,10 @@ namespace VisualPinball.Unity.Test
 			return obj;
 		}
 
-		private void RestoreEnterPlayModeSettings()
-		{
-			if (_savedEnterPlayModeSettings) {
-				EditorSettings.enterPlayModeOptionsEnabled = _prevEnterPlayModeEnabled;
-				EditorSettings.enterPlayModeOptions = _prevEnterPlayModeOptions;
-				_savedEnterPlayModeSettings = false;
-			}
-		}
-
 		[TearDown]
 		public void CleanUpEditModeAssets()
 		{
 			if (!Application.isPlaying) {
-				RestoreEnterPlayModeSettings();
 				DestroyTrackedObjects();
 			}
 		}
@@ -58,7 +45,6 @@ namespace VisualPinball.Unity.Test
 			if (Application.isPlaying) {
 				yield return new ExitPlayMode();
 			}
-			RestoreEnterPlayModeSettings();
 			DestroyTrackedObjects();
 		}
 
@@ -83,17 +69,18 @@ namespace VisualPinball.Unity.Test
 		[UnityTest]
 		public IEnumerator SteadyAndOff120InsertsPerformZeroWritesAndZeroAllocationsPerFrame()
 		{
-			var bodyShader = Shader.Find("Pinball/Insert Hybrid");
-			var coverShader = Shader.Find("Pinball/Insert Cover");
-			if (bodyShader == null || coverShader == null) {
-				Assert.Ignore("Requires the insert hybrid and cover shaders.");
-			}
-
 			Assert.That(Application.isPlaying, Is.False);
 			yield return EnterPlayModeWithCurrentSettings();
 			Assert.That(Application.isPlaying, Is.True);
 
-			var bodyMat = Track(new Material(bodyShader) { name = "Shared Insert Body" });
+			try {
+				var bodyShader = Shader.Find("Pinball/Insert Hybrid");
+				var coverShader = Shader.Find("Pinball/Insert Cover");
+				if (bodyShader == null || coverShader == null) {
+					Assert.Ignore("Requires the insert hybrid and cover shaders.");
+				}
+
+				var bodyMat = Track(new Material(bodyShader) { name = "Shared Insert Body" });
 			bodyMat.SetFloat("_InsertLuminosity", 5f);
 			bodyMat.SetFloat("_InsertLampLevel", 1f);
 			bodyMat.SetColor("_EmissiveColor", Color.white * 5f);
@@ -228,22 +215,29 @@ namespace VisualPinball.Unity.Test
 			foreach (var clone in clonedMaterials) {
 				Assert.That(clone == null, Is.True, "All owned runtime material clones must be destroyed on table unload/destroy.");
 			}
+			} finally {
+				DestroyTrackedObjects();
+			}
 
 			yield return new ExitPlayMode();
+			Assert.That(Application.isPlaying, Is.False);
 		}
 
 		[UnityTest]
 		public IEnumerator DirectBulbRgbMultiBulbAndFadeInvalidateAndSettleCleanly()
 		{
-			var bodyShader = Shader.Find("Pinball/Insert Hybrid");
-			var coverShader = Shader.Find("Pinball/Insert Cover");
-			if (bodyShader == null || coverShader == null) {
-				Assert.Ignore("Requires the insert hybrid and cover shaders.");
-			}
-
+			Assert.That(Application.isPlaying, Is.False);
 			yield return EnterPlayModeWithCurrentSettings();
+			Assert.That(Application.isPlaying, Is.True);
 
-			var bodyMat = Track(new Material(bodyShader) { name = "RGB Body Source" });
+			try {
+				var bodyShader = Shader.Find("Pinball/Insert Hybrid");
+				var coverShader = Shader.Find("Pinball/Insert Cover");
+				if (bodyShader == null || coverShader == null) {
+					Assert.Ignore("Requires the insert hybrid and cover shaders.");
+				}
+
+				var bodyMat = Track(new Material(bodyShader) { name = "RGB Body Source" });
 			bodyMat.SetFloat("_InsertLuminosity", 10f);
 			bodyMat.SetVector("_OpticalLamp", new Vector4(0f, -0.01f, 0f, 0.008f));
 			bodyMat.SetVector("_OpticalLampB", new Vector4(0.01f, -0.01f, 0f, 0.008f));
@@ -373,22 +367,29 @@ namespace VisualPinball.Unity.Test
 			yield return null;
 			Assert.That(runtimeBody == null, Is.True);
 			Assert.That(runtimeCover == null, Is.True);
+			} finally {
+				DestroyTrackedObjects();
+			}
 
 			yield return new ExitPlayMode();
+			Assert.That(Application.isPlaying, Is.False);
 		}
 
 		[UnityTest]
 		public IEnumerator ParentLightComponentDrivesInsertWithoutPropertyBlocksAndInvalidatesProperly()
 		{
-			var bodyShader = Shader.Find("Pinball/Insert Hybrid");
-			var coverShader = Shader.Find("Pinball/Insert Cover");
-			if (bodyShader == null || coverShader == null) {
-				Assert.Ignore("Requires the insert hybrid and cover shaders.");
-			}
-
+			Assert.That(Application.isPlaying, Is.False);
 			yield return EnterPlayModeWithCurrentSettings();
+			Assert.That(Application.isPlaying, Is.True);
 
-			var bodyMat = Track(new Material(bodyShader) { name = "Parent Driven Body" });
+			try {
+				var bodyShader = Shader.Find("Pinball/Insert Hybrid");
+				var coverShader = Shader.Find("Pinball/Insert Cover");
+				if (bodyShader == null || coverShader == null) {
+					Assert.Ignore("Requires the insert hybrid and cover shaders.");
+				}
+
+				var bodyMat = Track(new Material(bodyShader) { name = "Parent Driven Body" });
 			bodyMat.SetFloat("_InsertLuminosity", 8f);
 			bodyMat.SetColor("_EmissiveColor", Color.white * 8f);
 			var coverMat = Track(new Material(coverShader) { name = "Parent Driven Cover" });
@@ -969,22 +970,29 @@ namespace VisualPinball.Unity.Test
 			if (runtimeBodyOrdinary != null) {
 				Assert.That(runtimeBodyOrdinary == null, Is.True);
 			}
+			} finally {
+				DestroyTrackedObjects();
+			}
 
 			yield return new ExitPlayMode();
+			Assert.That(Application.isPlaying, Is.False);
 		}
 
 		[UnityTest]
 		public IEnumerator RuntimeMaterialSwapsCoverProjectionThicknessAndDisableCleanUpClones()
 		{
-			var bodyShader = Shader.Find("Pinball/Insert Hybrid");
-			var coverShader = Shader.Find("Pinball/Insert Cover");
-			if (bodyShader == null || coverShader == null) {
-				Assert.Ignore("Requires the insert hybrid and cover shaders.");
-			}
-
+			Assert.That(Application.isPlaying, Is.False);
 			yield return EnterPlayModeWithCurrentSettings();
+			Assert.That(Application.isPlaying, Is.True);
 
-			var bodyMatA = Track(new Material(bodyShader) { name = "Body A" });
+			try {
+				var bodyShader = Shader.Find("Pinball/Insert Hybrid");
+				var coverShader = Shader.Find("Pinball/Insert Cover");
+				if (bodyShader == null || coverShader == null) {
+					Assert.Ignore("Requires the insert hybrid and cover shaders.");
+				}
+
+				var bodyMatA = Track(new Material(bodyShader) { name = "Body A" });
 			bodyMatA.SetFloat("_InsertLuminosity", 4f);
 			var bodyMatB = Track(new Material(bodyShader) { name = "Body B" });
 			bodyMatB.SetFloat("_InsertLuminosity", 12f);
@@ -1142,21 +1150,28 @@ namespace VisualPinball.Unity.Test
 			Assert.That(cloneCoverC == null, Is.True, "Destroying InsertComponent must destroy runtime cover clone.");
 			Assert.That(mr.sharedMaterials[0], Is.SameAs(bodyMatB), "Destroying InsertComponent must restore source body material on surviving renderer.");
 			Assert.That(mr.sharedMaterials[1], Is.SameAs(coverMatC), "Destroying InsertComponent must restore source cover material on surviving renderer.");
+			} finally {
+				DestroyTrackedObjects();
+			}
 
 			yield return new ExitPlayMode();
+			Assert.That(Application.isPlaying, Is.False);
 		}
 
 		[UnityTest]
 		public IEnumerator SpillLightTogglingAndFadingSkipRedundantConverterCalls()
 		{
-			var bodyShader = Shader.Find("Pinball/Insert Hybrid");
-			if (bodyShader == null) {
-				Assert.Ignore("Requires the insert hybrid shader.");
-			}
-
+			Assert.That(Application.isPlaying, Is.False);
 			yield return EnterPlayModeWithCurrentSettings();
+			Assert.That(Application.isPlaying, Is.True);
 
-			var bodyMat = Track(new Material(bodyShader) { name = "Spill Guard Body" });
+			try {
+				var bodyShader = Shader.Find("Pinball/Insert Hybrid");
+				if (bodyShader == null) {
+					Assert.Ignore("Requires the insert hybrid shader.");
+				}
+
+				var bodyMat = Track(new Material(bodyShader) { name = "Spill Guard Body" });
 			bodyMat.SetFloat("_InsertLuminosity", 5f);
 			var root = Track(new GameObject("Spill Guard Test"));
 			root.SetActive(false);
@@ -1246,85 +1261,140 @@ namespace VisualPinball.Unity.Test
 			spill2.enabled = true;
 			control.Apply();
 			Assert.That(spill2.enabled, Is.False);
+			} finally {
+				DestroyTrackedObjects();
+			}
 
 			yield return new ExitPlayMode();
+			Assert.That(Application.isPlaying, Is.False);
 		}
 
 		[UnityTest]
 		public IEnumerator EditModePreviewTransitionsCleanlyToPlayModeAndBack()
 		{
-			var bodyShader = Shader.Find("Pinball/Insert Hybrid");
-			var coverShader = Shader.Find("Pinball/Insert Cover");
-			if (bodyShader == null || coverShader == null) {
-				Assert.Ignore("Requires the insert hybrid and cover shaders.");
-			}
-
 			Assert.That(Application.isPlaying, Is.False);
 
-			var bodyMat = Track(new Material(bodyShader) { name = "Transition Body" });
-			bodyMat.SetFloat("_InsertLuminosity", 6f);
-			bodyMat.SetColor("_EmissiveColor", Color.white * 6f);
-			var coverMat = Track(new Material(coverShader) { name = "Transition Cover" });
+			// Part 1: Verify EditMode preview uses MPBs without mutating shared material assets,
+			// then tear down before EnterPlayMode so no test-assembly scripts survive into Play Mode serialization.
+			{
+				var editBodyShader = Shader.Find("Pinball/Insert Hybrid");
+				var editCoverShader = Shader.Find("Pinball/Insert Cover");
+				if (editBodyShader == null || editCoverShader == null) {
+					Assert.Ignore("Requires the insert hybrid and cover shaders.");
+				}
+				var editBodyMat = Track(new Material(editBodyShader) { name = "Transition Edit Body" });
+				editBodyMat.SetFloat("_InsertLuminosity", 6f);
+				editBodyMat.SetColor("_EmissiveColor", Color.white * 6f);
+				var editCoverMat = Track(new Material(editCoverShader) { name = "Transition Edit Cover" });
 
-			var root = Track(new GameObject("Transition Table"));
-			root.AddComponent<TableComponent>();
-			root.AddComponent<TestLampGamelogicEngine>();
-			var pfGo = new GameObject("Playfield");
-			pfGo.transform.SetParent(root.transform, false);
-			pfGo.AddComponent<PlayfieldComponent>();
-			root.AddComponent<Player>();
+				var editRoot = Track(new GameObject("Transition Edit Table"));
+				editRoot.AddComponent<TableComponent>();
+				var editLightGo = new GameObject("ParentLight");
+				editLightGo.transform.SetParent(editRoot.transform, false);
+				var editDriver = editLightGo.AddComponent<LightComponent>();
+				var editGo = new GameObject("Insert");
+				editGo.transform.SetParent(editLightGo.transform, false);
+				var editInsert = editGo.AddComponent<InsertComponent>();
+				var editMr = editGo.GetComponent<MeshRenderer>();
+				editMr.sharedMaterial = editBodyMat;
+				editInsert.SetCoverMaterial(editCoverMat);
+				var editControl = editGo.AddComponent<InsertLightComponent>();
+				editControl.TintWithLamp = true;
+				editControl.LampTint = 0.5f;
 
-			var lightGo = new GameObject("ParentLight");
-			lightGo.transform.SetParent(root.transform, false);
-			var driver = lightGo.AddComponent<LightComponent>();
+				editDriver.Enabled = true;
+				editControl.Apply();
+				Assert.That(editMr.sharedMaterials[0], Is.SameAs(editBodyMat));
+				Assert.That(editMr.sharedMaterials[1], Is.SameAs(editCoverMat));
+				Assert.That(editMr.HasPropertyBlock(), Is.True, "EditMode preview uses MaterialPropertyBlock without mutating assets.");
+				DestroyTrackedObjects();
+			}
 
-			var go = new GameObject("Insert");
-			go.transform.SetParent(lightGo.transform, false);
-			var insert = go.AddComponent<InsertComponent>();
-			var mr = go.GetComponent<MeshRenderer>();
-			mr.sharedMaterial = bodyMat;
-			insert.SetCoverMaterial(coverMat);
-			var control = go.AddComponent<InsertLightComponent>();
-			control.TintWithLamp = true;
-			control.LampTint = 0.5f;
+			// Part 2: Enter Play Mode using the project's existing EditorSettings (never mutating EditorSettings mid-test),
+			// then verify surviving-insert MPB clearing, LightComponent preview-cache deduplication, and ExitingPlayMode restore.
+			yield return EnterPlayModeWithCurrentSettings();
+			Assert.That(Application.isPlaying, Is.True);
 
-			// Exercise EditMode preview BEFORE entering Play Mode (populates MPBs and LightComponent._materials).
-			driver.Enabled = true;
-			control.Apply();
-			Assert.That(mr.sharedMaterials[0], Is.SameAs(bodyMat));
-			Assert.That(mr.sharedMaterials[1], Is.SameAs(coverMat));
-			Assert.That(mr.HasPropertyBlock(), Is.True, "EditMode preview uses MaterialPropertyBlock without mutating assets.");
+			try {
+				var bodyShader = Shader.Find("Pinball/Insert Hybrid");
+				var coverShader = Shader.Find("Pinball/Insert Cover");
+				if (bodyShader == null || coverShader == null) {
+					Assert.Ignore("Requires the insert hybrid and cover shaders.");
+				}
 
-			// Enter Play Mode with Domain & Scene reload disabled so the EditMode objects genuinely survive the transition.
-			_prevEnterPlayModeEnabled = EditorSettings.enterPlayModeOptionsEnabled;
-			_prevEnterPlayModeOptions = EditorSettings.enterPlayModeOptions;
-			_savedEnterPlayModeSettings = true;
-			EditorSettings.enterPlayModeOptionsEnabled = true;
-			EditorSettings.enterPlayModeOptions = EnterPlayModeOptions.DisableDomainReload | EnterPlayModeOptions.DisableSceneReload;
+				var bodyMat = Track(new Material(bodyShader) { name = "Transition Play Body" });
+				bodyMat.SetFloat("_InsertLuminosity", 6f);
+				bodyMat.SetColor("_EmissiveColor", Color.white * 6f);
+				var coverMat = Track(new Material(coverShader) { name = "Transition Play Cover" });
 
-			yield return new EnterPlayMode(expectDomainReload: false);
-			yield return null;
-			yield return null;
+				var root = Track(new GameObject("Transition Play Table"));
+				root.SetActive(false);
+				root.AddComponent<TableComponent>();
+				root.AddComponent<TestLampGamelogicEngine>();
+				var pfGo = new GameObject("Playfield");
+				pfGo.transform.SetParent(root.transform, false);
+				pfGo.AddComponent<PlayfieldComponent>();
+				root.AddComponent<Player>();
 
-			// After transitioning to Play Mode, surviving renderers must be off MPBs and have no duplicate LightComponent entries.
-			Assert.That(mr.HasPropertyBlock(), Is.False, "Surviving EditMode insert must clear MPBs on Play Mode entry.");
-			var runtimeBody = mr.sharedMaterials[0];
-			var runtimeCover = mr.sharedMaterials[1];
-			Assert.That(runtimeBody, Is.Not.SameAs(bodyMat));
-			Assert.That(runtimeCover, Is.Not.SameAs(coverMat));
-			var materials = (ICollection)typeof(LightComponent).GetField("_materials", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(driver);
-			Assert.That(materials.Count, Is.EqualTo(1), "Play Mode Awake must clear prior EditMode preview entries.");
+				var lightGo = new GameObject("ParentLight");
+				lightGo.transform.SetParent(root.transform, false);
+				var driver = lightGo.AddComponent<LightComponent>();
+
+				var go = new GameObject("Insert");
+				go.transform.SetParent(lightGo.transform, false);
+				var insert = go.AddComponent<InsertComponent>();
+				var mr = go.GetComponent<MeshRenderer>();
+				mr.sharedMaterial = bodyMat;
+				insert.SetCoverMaterial(coverMat);
+				var control = go.AddComponent<InsertLightComponent>();
+				control.TintWithLamp = true;
+				control.LampTint = 0.5f;
+
+				// Seed a pre-Awake LightComponent._materials entry (simulating prior EditMode preview cache before Play Mode Awake).
+				typeof(LightComponent).GetMethod("CollectFauxBulbs", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(driver, null);
+
+				root.SetActive(true);
+				yield return null;
+
+				// Seed leftover EditMode MPBs AFTER OnEnable so we directly verify InitializeSurvivingInsertsOnPlayModeEntry() clears them.
+				var leftoverBlock = new MaterialPropertyBlock();
+				leftoverBlock.SetFloat("_InsertLampLevel", 1f);
+				mr.SetPropertyBlock(leftoverBlock, 0);
+				mr.SetPropertyBlock(leftoverBlock, 1);
+				Assert.That(mr.HasPropertyBlock(), Is.True);
+
+				InsertLightManager.InitializeSurvivingInsertsOnPlayModeEntry();
+				Assert.That(mr.HasPropertyBlock(), Is.False, "InitializeSurvivingInsertsOnPlayModeEntry must immediately clear surviving EditMode MPBs.");
+				yield return null;
+
+				var runtimeBody = mr.sharedMaterials[0];
+				var runtimeCover = mr.sharedMaterials[1];
+				Assert.That(runtimeBody, Is.Not.SameAs(bodyMat));
+				Assert.That(runtimeCover, Is.Not.SameAs(coverMat));
+				var materials = (ICollection)typeof(LightComponent).GetField("_materials", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(driver);
+				Assert.That(materials.Count, Is.EqualTo(1), "Play Mode Awake must clear prior EditMode preview entries.");
+
+				// Simulate ExitingPlayMode cleanup (identical hook invoked by PlayModeStateChange.ExitingPlayMode).
+				var originalBulb0Mm = control.BulbPosition(0);
+				Assert.That(control.SetBulbPosition(0, new Vector3(5f, -5f, 5f)), Is.True);
+				InsertLightManager.ReleaseAllPlayModeRuntimeMaterials();
+				yield return null;
+
+				Assert.That(mr.sharedMaterials[0], Is.SameAs(bodyMat), "ExitingPlayMode cleanup must restore source body material.");
+				Assert.That(mr.sharedMaterials[1], Is.SameAs(coverMat), "ExitingPlayMode cleanup must restore source cover material.");
+				Assert.That(runtimeBody == null, Is.True, "ExitingPlayMode cleanup must destroy runtime body clone.");
+				Assert.That(runtimeCover == null, Is.True, "ExitingPlayMode cleanup must destroy runtime cover clone.");
+
+				// Re-applying from the same source must NOT resurrect stale runtime bulb overrides on the fresh runtime clone.
+				control.Apply();
+				Assert.That(mr.sharedMaterials[0], Is.Not.SameAs(bodyMat));
+				Assert.That(control.BulbPosition(0), Is.EqualTo(originalBulb0Mm), "ExitingPlayMode cleanup must clear runtime bulb overrides so a fresh clone starts from authored positions.");
+			} finally {
+				DestroyTrackedObjects();
+			}
 
 			yield return new ExitPlayMode();
-			yield return null;
-			RestoreEnterPlayModeSettings();
-
-			// After exiting Play Mode, source materials must be restored and runtime clones destroyed.
-			Assert.That(mr, Is.Not.Null);
-			Assert.That(mr.sharedMaterials[0], Is.SameAs(bodyMat));
-			Assert.That(mr.sharedMaterials[1], Is.SameAs(coverMat));
-			Assert.That(runtimeBody == null, Is.True);
-			Assert.That(runtimeCover == null, Is.True);
+			Assert.That(Application.isPlaying, Is.False);
 		}
 
 		[Test]
