@@ -1,0 +1,68 @@
+// Visual Pinball Engine
+// Copyright (C) 2026 freezy and VPE Team
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Computes the average hemisphere luminance of the active sky reflection cubemap
+// at mip 6 along (+Y, +X, -X, +Z, -Z), matching InsertSkyAverage() in InsertOptics.hlsl.
+// Writes the single float result into a 1x1 R32_SFloat RWTexture2D so insert
+// fragment shaders read one cached texel (_VpeSkyAverageTex) instead of issuing
+// five sky cubemap fetches per fragment, with same-frame accuracy and zero CPU readback.
+
+#pragma kernel SampleCube
+#pragma kernel SampleCubeArray
+
+RWTexture2D<float> _VpeSkyAverageTexOut;
+
+#if defined(SHADER_API_GLES3) || defined(SHADER_API_WEBGPU)
+// Inline sampler states and TextureCubeArray are not uniformly available on GLES3/WebGPU;
+// C# gates those APIs onto the 5-tap shader fallback so these stubs are never dispatched.
+[numthreads(1, 1, 1)]
+void SampleCube(uint3 id : SV_DispatchThreadID)
+{
+	_VpeSkyAverageTexOut[uint2(0, 0)] = 0.0;
+}
+
+[numthreads(1, 1, 1)]
+void SampleCubeArray(uint3 id : SV_DispatchThreadID)
+{
+	_VpeSkyAverageTexOut[uint2(0, 0)] = 0.0;
+}
+#else
+TextureCube<float4> _VpeSkyCube;
+TextureCubeArray<float4> _SkyTexture;
+SamplerState sampler_TrilinearClamp;
+float4 _VpeSkyDecodeHdr;
+
+static const float3 kLum = float3(0.2126, 0.7152, 0.0722);
+static const float kMip = 6.0;
+
+// Matches DecodeHDREnvironment() in com.unity.render-pipelines.core/ShaderLibrary/EntityLighting.hlsl.
+float3 DecodeHdrEnv(float4 encoded, float4 decode)
+{
+	float alpha = max(decode.w * (encoded.a - 1.0) + 1.0, 0.0);
+	float gain = decode.x * (alpha > 0.0 ? pow(alpha, decode.y) : (decode.y == 0.0 ? 1.0 : 0.0));
+	return gain * encoded.rgb;
+}
+
+[numthreads(1, 1, 1)]
+void SampleCube(uint3 id : SV_DispatchThreadID)
+{
+	float sum = dot(DecodeHdrEnv(_VpeSkyCube.SampleLevel(sampler_TrilinearClamp, float3(0.0, 1.0, 0.0), kMip), _VpeSkyDecodeHdr), kLum)
+		+ dot(DecodeHdrEnv(_VpeSkyCube.SampleLevel(sampler_TrilinearClamp, float3(1.0, 0.0, 0.0), kMip), _VpeSkyDecodeHdr), kLum)
+		+ dot(DecodeHdrEnv(_VpeSkyCube.SampleLevel(sampler_TrilinearClamp, float3(-1.0, 0.0, 0.0), kMip), _VpeSkyDecodeHdr), kLum)
+		+ dot(DecodeHdrEnv(_VpeSkyCube.SampleLevel(sampler_TrilinearClamp, float3(0.0, 0.0, 1.0), kMip), _VpeSkyDecodeHdr), kLum)
+		+ dot(DecodeHdrEnv(_VpeSkyCube.SampleLevel(sampler_TrilinearClamp, float3(0.0, 0.0, -1.0), kMip), _VpeSkyDecodeHdr), kLum);
+	_VpeSkyAverageTexOut[uint2(0, 0)] = max(sum * 0.2, 1e-6);
+}
+
+[numthreads(1, 1, 1)]
+void SampleCubeArray(uint3 id : SV_DispatchThreadID)
+{
+	float sum = dot(_SkyTexture.SampleLevel(sampler_TrilinearClamp, float4(0.0, 1.0, 0.0, 0.0), kMip).rgb, kLum)
+		+ dot(_SkyTexture.SampleLevel(sampler_TrilinearClamp, float4(1.0, 0.0, 0.0, 0.0), kMip).rgb, kLum)
+		+ dot(_SkyTexture.SampleLevel(sampler_TrilinearClamp, float4(-1.0, 0.0, 0.0, 0.0), kMip).rgb, kLum)
+		+ dot(_SkyTexture.SampleLevel(sampler_TrilinearClamp, float4(0.0, 0.0, 1.0, 0.0), kMip).rgb, kLum)
+		+ dot(_SkyTexture.SampleLevel(sampler_TrilinearClamp, float4(0.0, 0.0, -1.0, 0.0), kMip).rgb, kLum);
+	_VpeSkyAverageTexOut[uint2(0, 0)] = max(sum * 0.2, 1e-6);
+}
+#endif
