@@ -25,6 +25,8 @@ using UnityEngine.Events;
 using UnityEngine.Rendering;
 using UnityEngine.Splines;
 using UnityEngine.TestTools;
+using VisualPinball.Unity.Playfield;
+using VisualPinball.Unity.Simulation;
 using Object = UnityEngine.Object;
 
 namespace VisualPinball.Unity.Test
@@ -270,6 +272,13 @@ namespace VisualPinball.Unity.Test
 
 		private sealed class UncontractedCustomScript : MonoBehaviour
 		{
+		}
+
+		private sealed class ExternalTargetScreenStub : MonoBehaviour
+		{
+			[SerializeField] private Renderer _surfaceRenderer;
+
+			public void SetSurfaceRenderer(Renderer renderer) => _surfaceRenderer = renderer;
 		}
 
 		private sealed class CustomSoundSubclass : SoundComponent
@@ -601,8 +610,137 @@ namespace VisualPinball.Unity.Test
 
 			Assert.That(result.ConsolidatedRenderers, Is.EqualTo(0));
 			Assert.That(result.CreatedChunks, Is.EqualTo(0));
+			Assert.That(result.AbortReason, Is.EqualTo($"unrecognized-component:{typeof(UncontractedCustomScript).FullName}"));
 			Assert.That(r1.enabled, Is.True);
 			Assert.That(r2.enabled, Is.True);
+		}
+
+		[Test]
+		public void PackagedPlayfieldHierarchy_WithPlayfieldMeshCoordinatorsAudioAndLightGroup_ConsolidatesStaticChildrenOnly()
+		{
+			var table = CreateTableRoot("PackagedHierarchyTable");
+			table.AddComponent<RollingSoundGraphOwner>();
+			var mat = CreateSafeMaterial("SharedMat");
+			var mesh = CreateQuadMesh();
+
+			// Realistic packaged Playfield node carrying PlayfieldMesh, simulation, audio coordinators,
+			// and its own board MeshRenderer (which must remain excluded while static children merge).
+			var playfieldGo = new GameObject("Playfield");
+			playfieldGo.transform.SetParent(table.transform, false);
+			playfieldGo.AddComponent<PlayfieldComponent>();
+			playfieldGo.AddComponent<PlayfieldColliderComponent>();
+			playfieldGo.AddComponent<PlayfieldMeshComponent>();
+			playfieldGo.AddComponent<PhysicsEngine>();
+			playfieldGo.AddComponent<SimulationThreadComponent>();
+			playfieldGo.AddComponent<CalloutCoordinator>();
+			playfieldGo.AddComponent<MusicCoordinator>();
+			playfieldGo.AddComponent<CollisionSoundComponent>();
+			playfieldGo.AddComponent<RollingSoundSurfaceComponent>();
+			playfieldGo.AddComponent<MeshFilter>().sharedMesh = mesh;
+			var playfieldBoardMr = playfieldGo.AddComponent<MeshRenderer>();
+			playfieldBoardMr.sharedMaterial = mat;
+
+			// Leaf static meshes with pure audio components attached directly (common on walls/posts/ramps).
+			var audioLeaf1 = AddStaticChild(playfieldGo.transform, "PostWithSound1", mesh, mat, new Vector3(0.01f, 0f, 0f));
+			audioLeaf1.gameObject.AddComponent<CollisionSoundComponent>();
+			audioLeaf1.gameObject.AddComponent<AudioSource>();
+			var audioLeaf2 = AddStaticChild(playfieldGo.transform, "PostWithSound2", mesh, mat, new Vector3(0.02f, 0f, 0f));
+			audioLeaf2.gameObject.AddComponent<HitSoundComponent>();
+
+			// LightGroup folder containing both static fixture meshes and a dynamic LightComponent child.
+			var lightGroupGo = new GameObject("LightGroupFolder");
+			lightGroupGo.transform.SetParent(playfieldGo.transform, false);
+			lightGroupGo.AddComponent<LightGroupComponent>();
+			var fixture1 = AddStaticChild(lightGroupGo.transform, "StaticFixture1", mesh, mat, new Vector3(0.03f, 0f, 0f));
+			var fixture2 = AddStaticChild(lightGroupGo.transform, "StaticFixture2", mesh, mat, new Vector3(0.04f, 0f, 0f));
+			var dynamicLightGo = new GameObject("DynamicLamp");
+			dynamicLightGo.transform.SetParent(lightGroupGo.transform, false);
+			dynamicLightGo.AddComponent<LightComponent>();
+			var dynamicLightMr = AddStaticChild(dynamicLightGo.transform, "LampBulb", mesh, mat, new Vector3(0.05f, 0f, 0f));
+
+			var result = StaticMeshConsolidator.Consolidate(table, new StaticMeshConsolidationOptions {
+				CellSize = 1f,
+				MarkNoLongerReadable = false,
+			});
+
+			Assert.That(result.AbortReason, Is.Null);
+			Assert.That(result.ConsolidatedRenderers, Is.EqualTo(4), "All 4 static child renderers must consolidate despite PlayfieldMesh/audio/LightGroup ancestors.");
+			Assert.That(result.CreatedChunks, Is.EqualTo(1));
+			Assert.That(audioLeaf1.enabled || audioLeaf2.enabled || fixture1.enabled || fixture2.enabled, Is.False);
+			Assert.That(playfieldBoardMr.enabled, Is.True, "Playfield board renderer must stay excluded.");
+			Assert.That(dynamicLightMr.enabled, Is.True, "Dynamic LightComponent child inside LightGroup must stay excluded.");
+		}
+
+		[Test]
+		public void AuditedExternalPluginAllowlists_CoverRuntimePluginsAndReferenceScanTargetRenderers()
+		{
+			Assert.That(StaticMeshConsolidator.IsAuditedSafeExternalMonoBehaviourFullName("VisualPinball.Engine.DMD.Unity.DmdBridgePlayer"), Is.True);
+			Assert.That(StaticMeshConsolidator.IsAuditedSafeExternalMonoBehaviourFullName("VisualPinball.Engine.DMD.Unity.InSceneDmdDestination+InSceneDmdFramePump"), Is.True);
+			Assert.That(StaticMeshConsolidator.IsAuditedSafeExternalMonoBehaviourFullName("VisualPinball.Engine.PinUp.Unity.PinUpPlayerComponent"), Is.True);
+			Assert.That(StaticMeshConsolidator.IsAuditedSafeExternalMonoBehaviourFullName("VisualPinball.Engine.PinUp.Unity.UnitySoundBank"), Is.True);
+			Assert.That(StaticMeshConsolidator.IsAuditedSafeExternalMonoBehaviourFullName("UnityEngine.UI.RawImage"), Is.True);
+			Assert.That(StaticMeshConsolidator.IsAuditedSafeExternalMonoBehaviourFullName("VisualPinball.Engine.Kiki.Unity.KikiGamelogicEngine"), Is.True);
+
+			// Companion components that hold serialized Renderer references must NOT be blindly safe;
+			// they must route through the reference scanner so their target renderers stay excluded.
+			Assert.That(StaticMeshConsolidator.IsAuditedSafeExternalMonoBehaviourFullName("VisualPinball.Engine.PinUp.Unity.PinUpScreenComponent"), Is.False);
+			Assert.That(StaticMeshConsolidator.IsAuditedReferenceScannedExternalMonoBehaviourFullName("VisualPinball.Engine.PinUp.Unity.PinUpScreenComponent"), Is.True);
+			Assert.That(StaticMeshConsolidator.IsAuditedSafeExternalMonoBehaviourFullName("VisualPinball.Engine.Kiki.Unity.KikiLcdDisplayComponent"), Is.False);
+			Assert.That(StaticMeshConsolidator.IsAuditedReferenceScannedExternalMonoBehaviourFullName("VisualPinball.Engine.Kiki.Unity.KikiLcdDisplayComponent"), Is.True);
+			Assert.That(StaticMeshConsolidator.IsAuditedSafeExternalMonoBehaviourFullName("VisualPinball.Unity.WebShow.WebShowComponent"), Is.False);
+			Assert.That(StaticMeshConsolidator.IsAuditedReferenceScannedExternalMonoBehaviourFullName("VisualPinball.Unity.WebShow.WebShowComponent"), Is.True);
+
+			// Behavioral check: an external screen component NOT implementing IStaticBatchSafeComponent
+			// must exclude its serialized target renderer while allowing unrelated static renderers to merge.
+			var table = CreateTableRoot("ExternalRefScanTable");
+			var mat = CreateSafeMaterial("SharedMat");
+			var mesh = CreateQuadMesh();
+			var boundScreenMr = AddStaticChild(table.transform, "BoundScreenMesh", mesh, mat, new Vector3(0.01f, 0f, 0f));
+			var clean1 = AddStaticChild(table.transform, "Clean1", mesh, mat, new Vector3(0.02f, 0f, 0f));
+			var clean2 = AddStaticChild(table.transform, "Clean2", mesh, mat, new Vector3(0.03f, 0f, 0f));
+
+			var pluginGo = new GameObject("ExternalPluginScreen");
+			pluginGo.transform.SetParent(table.transform, false);
+			pluginGo.AddComponent<ExternalTargetScreenStub>().SetSurfaceRenderer(boundScreenMr);
+
+			var blocked = StaticMeshConsolidator.Consolidate(table, new StaticMeshConsolidationOptions {
+				CellSize = 1f,
+				MarkNoLongerReadable = false,
+			});
+			Assert.That(blocked.ConsolidatedRenderers, Is.EqualTo(0));
+			Assert.That(blocked.AbortReason, Is.EqualTo($"unrecognized-component:{typeof(ExternalTargetScreenStub).FullName}"));
+
+			var scanned = StaticMeshConsolidator.Consolidate(table, new StaticMeshConsolidationOptions {
+				CellSize = 1f,
+				MarkNoLongerReadable = false,
+				AdditionalReferenceScannedTypeFullNames = new HashSet<string>(StringComparer.Ordinal) {
+					typeof(ExternalTargetScreenStub).FullName,
+				},
+			});
+			Assert.That(scanned.AbortReason, Is.Null);
+			Assert.That(scanned.ConsolidatedRenderers, Is.EqualTo(2));
+			Assert.That(scanned.CreatedChunks, Is.EqualTo(1));
+			Assert.That(boundScreenMr.enabled, Is.True, "Bound external screen target renderer must remain excluded.");
+			Assert.That(clean1.enabled || clean2.enabled, Is.False, "Unrelated static pair must consolidate.");
+
+			// Zero-chunk and inactive AbortReasons are consistently populated.
+			var inactiveTable = CreateTableRoot("InactiveReasonTable");
+			inactiveTable.SetActive(false);
+			Assert.That(StaticMeshConsolidator.Consolidate(inactiveTable).AbortReason, Is.EqualTo("inactive-root"));
+
+			var singleRendererTable = CreateTableRoot("SingleRendererTable");
+			AddStaticChild(singleRendererTable.transform, "OnlyOne", mesh, mat);
+			Assert.That(StaticMeshConsolidator.Consolidate(singleRendererTable).AbortReason, Is.EqualTo("fewer-than-2-renderers"));
+
+			var allSingletonsTable = CreateTableRoot("AllSingletonsTable");
+			AddStaticChild(allSingletonsTable.transform, "MatA", mesh, mat, new Vector3(0.01f, 0f, 0f));
+			AddStaticChild(allSingletonsTable.transform, "MatB", mesh, CreateSafeMaterial("SecondMat"), new Vector3(0.02f, 0f, 0f));
+			var singletonResult = StaticMeshConsolidator.Consolidate(allSingletonsTable, new StaticMeshConsolidationOptions {
+				CellSize = 1f,
+				MarkNoLongerReadable = false,
+			});
+			Assert.That(singletonResult.CreatedChunks, Is.EqualTo(0));
+			Assert.That(singletonResult.AbortReason, Is.EqualTo("no-mergeable-chunks"));
 		}
 
 		[Test]

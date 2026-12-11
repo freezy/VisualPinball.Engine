@@ -291,15 +291,24 @@ namespace VisualPinball.Unity
 					}
 				}
 
-				if (Application.isPlaying && _table && _table.activeInHierarchy && _unknownTypeNames.Count == 0) {
-					try {
-						var batchResult = StaticMeshConsolidator.Consolidate(_table, null, cancellationToken);
-						if (batchResult.CreatedChunks > 0) {
-							LoadAttempt.Current?.Mark("staticBatch");
+				if (Application.isPlaying && _table) {
+					if (!_table.activeInHierarchy) {
+						Logger.Info("RuntimePackageReader: skipped static mesh consolidation (table inactive after activation).");
+					} else if (_unknownTypeNames.Count > 0) {
+						Logger.Info(
+							"RuntimePackageReader: skipped static mesh consolidation ({Count} unknown package component types: {Types}).",
+							_unknownTypeNames.Count,
+							string.Join(", ", _unknownTypeNames));
+					} else {
+						try {
+							var batchResult = StaticMeshConsolidator.Consolidate(_table, null, cancellationToken);
+							if (batchResult.CreatedChunks > 0) {
+								LoadAttempt.Current?.Mark("staticBatch");
+							}
+						} catch (Exception ex) when (!(ex is OperationCanceledException)) {
+							Logger.Warn(ex, "RuntimePackageReader: static mesh consolidation failed; keeping unbatched renderers.");
+							_table.GetComponent<StaticMeshConsolidationOwner>()?.RestoreAndDispose();
 						}
-					} catch (Exception ex) when (!(ex is OperationCanceledException)) {
-						Logger.Warn(ex, "RuntimePackageReader: static mesh consolidation failed; keeping unbatched renderers.");
-						_table.GetComponent<StaticMeshConsolidationOwner>()?.RestoreAndDispose();
 					}
 				}
 
