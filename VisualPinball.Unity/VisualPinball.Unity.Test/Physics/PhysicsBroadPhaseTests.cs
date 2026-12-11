@@ -162,9 +162,11 @@ namespace VisualPinball.Unity.Test
 		[Test]
 		public void BroadSpanningCollidersStayMemoryBoundedInOctree()
 		{
-			// Adversarial case: 70 thin coplanar playfield-spanning AABBs (exceeding objectsPerNode=64)
-			// plus 2 infinite plane bounds. At depth 10 this explodes to ~4^10 * 70 (~73M entries);
-			// at DefaultOctreeMaxDepth=5 it stays bounded by 4^5 leaves.
+			// Adversarial case: 70 thin playfield-spanning slabs (2 VPU thick, exceeding objectsPerNode=64)
+			// plus 2 infinite plane bounds. Holding objectsPerNode=64 at depth 10 (where each Z layer is
+			// ~0.205 VPU, so the 2 VPU slab spans ~10 layers) would explode to ~10 * 4^10 * 70 (~734M entries;
+			// the old objectsPerNode=1024 threshold would not split 70 slabs); at DefaultOctreeMaxDepth=5 it
+			// stays bounded by 4^5 XY leaves.
 			const int spanningCount = 70;
 			const int localCount = 200;
 			var totalCount = spanningCount + 2 + localCount;
@@ -781,6 +783,85 @@ namespace VisualPinball.Unity.Test
 				staticOctree.Dispose();
 				disabled.Dispose();
 				overlapping.Dispose();
+			}
+		}
+
+		[Test]
+		public void DynamicBroadPhaseCoversStaticTimeHorizonRaiseMidIteration()
+		{
+			using var harness = new PhysicsStateHarness();
+			var nonTransformable = new NativeParallelHashMap<int, float4x4>(1, Allocator.Persistent);
+			var staticRefs = new ColliderReference(ref nonTransformable, Allocator.Persistent);
+			var overlapping = new NativeParallelHashSet<int>(16, Allocator.Persistent);
+			var disabled = new NativeParallelHashSet<int>(1, Allocator.Persistent);
+			var bounds = new AABB(new float3(-50f, -50f, -50f), new float3(50f, 300f, 150f));
+			var staticOctree = PhysicsStaticBroadPhase.CreateOctree(bounds, Allocator.Persistent);
+			var kinematicOctree = PhysicsStaticBroadPhase.CreateOctree(bounds, Allocator.Persistent);
+			var cycle = new PhysicsCycle(Allocator.Persistent);
+			try {
+				var elasticWall = new ColliderInfo {
+					ItemId = 1,
+					ItemType = ItemType.Primitive,
+					Material = new PhysicsMaterialData { Elasticity = 1f, Friction = 0f }
+				};
+				// Two opposing vertical walls at x = +/-1.15 around y = 0 so the trigger ball (radius 1, vx = 400)
+				// exhausts PhysicsConstants.StaticCnts (10) in 0.007125 step units, leaving dTime = 0.000875 on
+				// iteration 11 where ApplyStaticTime raises hitTime from 0.000875 up to StaticTime (0.02).
+				staticRefs.Add(new TriangleCollider(
+					new float3(1.15f, -40f, 0f), new float3(1.15f, 40f, 0f), new float3(1.15f, -40f, 100f), elasticWall), float4x4.identity);
+				staticRefs.Add(new TriangleCollider(
+					new float3(-1.15f, -40f, 0f), new float3(-1.15f, -40f, 100f), new float3(-1.15f, 40f, 0f), elasticWall), float4x4.identity);
+				harness.SetStaticColliders(ref staticRefs);
+
+				// Read actual map enumeration order so triggerId runs before ballAId and ballBId.
+				harness.Balls.Add(1, default);
+				harness.Balls.Add(2, default);
+				harness.Balls.Add(3, default);
+				var order = new List<int>(3);
+				using (var it = harness.Balls.GetEnumerator()) {
+					while (it.MoveNext()) {
+						order.Add(it.Current.Key);
+					}
+				}
+				var triggerId = order[0];
+				var ballAId = order[1];
+				var ballBId = order[2];
+
+				harness.Balls[triggerId] = new BallState {
+					Id = triggerId, Position = new float3(0f, 0f, 25f), Velocity = new float3(400f, 0f, 0f),
+					Radius = 1f, Mass = 1f, CollisionEvent = CollisionEventData.None
+				};
+				// After 0.007125 step units, Ball A reaches x = 0.35625 and Ball B reaches x = 3.85625
+				// (center distance 3.5, radii 1 each -> collide at t = 0.015 inside the raised 0.02 StaticTime window).
+				harness.Balls[ballAId] = new BallState {
+					Id = ballAId, Position = new float3(0f, 200f, 25f), Velocity = new float3(50f, 0f, 0f),
+					Radius = 1f, Mass = 1f, CollisionEvent = CollisionEventData.None
+				};
+				harness.Balls[ballBId] = new BallState {
+					Id = ballBId, Position = new float3(4.2125f, 200f, 25f), Velocity = new float3(-50f, 0f, 0f),
+					Radius = 1f, Mass = 1f, CollisionEvent = CollisionEventData.None
+				};
+
+				var state = harness.CreateState();
+				state.Octree = staticOctree;
+				state.DisabledCollisionItems = disabled;
+				PhysicsPopulate.Populate(ref state.Colliders, ref state.Octree);
+
+				cycle.ResetCounters();
+				cycle.Simulate(ref state, ref overlapping, ref kinematicOctree, 0.008f);
+
+				Assert.That(state.Balls[ballAId].Velocity.x, Is.LessThan(0f),
+					"Ball A must rebound instead of tunneling when ApplyStaticTime raises hitTime to StaticTime");
+				Assert.That(state.Balls[ballBId].Velocity.x, Is.GreaterThan(0f),
+					"Ball B must rebound instead of tunneling when ApplyStaticTime raises hitTime to StaticTime");
+			} finally {
+				cycle.Dispose();
+				kinematicOctree.Dispose();
+				staticOctree.Dispose();
+				disabled.Dispose();
+				overlapping.Dispose();
+				staticRefs.Dispose();
+				nonTransformable.Dispose();
 			}
 		}
 

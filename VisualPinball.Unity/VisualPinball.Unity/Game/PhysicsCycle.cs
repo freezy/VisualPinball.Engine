@@ -154,7 +154,11 @@ namespace VisualPinball.Unity
 
 				var checkDynamicBroadPhase = false;
 				if (hasMultipleActiveBalls) {
-					PhysicsDynamicBroadPhase.Prepare(ref state.Balls, hitTime, ref _ballBounds);
+					// ApplyStaticTime can raise hitTime up to PhysicsConstants.StaticTime once
+					// staticCounts is exhausted mid-loop, so prepare candidate bounds over the
+					// widest horizon any ball query in this iteration can search.
+					var dynamicPrepareTime = math.max(hitTime, PhysicsConstants.StaticTime);
+					PhysicsDynamicBroadPhase.Prepare(ref state.Balls, dynamicPrepareTime, ref _ballBounds);
 					DynamicBroadPhasePrepareCount++;
 					if (_ballBounds.Length > 1) {
 						checkDynamicBroadPhase = true;
