@@ -754,23 +754,23 @@ namespace VisualPinball.Unity
 
 			// create polarities and velocities curves
 			var polarities = new float2[fc.PolaritiesCurveSlicingCount + 1];
-			if (fc.Polarities != null) {
+			if (fc.Polarities != null && fc.Polarities.length > 0) {
 				Discretize(fc.Polarities, polarities);
 
 			} else {
 				for (var i = 0; i < fc.PolaritiesCurveSlicingCount + 1; i++) {
-					polarities[i++] = new float2(i / (float)fc.PolaritiesCurveSlicingCount, 0);
+					polarities[i] = new float2(i / (float)fc.PolaritiesCurveSlicingCount, 0);
 				}
 			}
 			triggerCollider.FlipperPolarities = polarities;
 
 			var velocities = new float2[fc.VelocitiesCurveSlicingCount + 1];
-			if (fc.Velocities != null) {
+			if (fc.Velocities != null && fc.Velocities.length > 0) {
 				Discretize(fc.Velocities, velocities);
 
 			} else {
 				for (var i = 0; i < fc.VelocitiesCurveSlicingCount + 1; i++) {
-					velocities[i++] = new float2(i / (float)fc.PolaritiesCurveSlicingCount, 1f);
+					velocities[i] = new float2(i / (float)fc.VelocitiesCurveSlicingCount, 1f);
 				}
 			}
 			triggerCollider.FlipperVelocities = velocities;

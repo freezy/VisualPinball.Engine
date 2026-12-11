@@ -370,18 +370,17 @@ namespace VisualPinball.Unity
 			if (output == IntPtr.Zero) return false;
 			return (_asio ? VpeAsioOutputMetrics(output, values, values.Length) : VpePcmOutputMetrics(output, values, values.Length)) != 0;
 		}
-		/// <summary>Whether the open WASAPI device output is currently running in exclusive mode (null if closed, ASIO, or older native library).</summary>
-		internal bool? DeviceOutputIsExclusive
+		/// <summary>Live WASAPI output state: 1 exclusive, 0 shared, 2 reconnecting (no endpoint open), or -1 if closed, ASIO, or older native library.</summary>
+		internal int DeviceOutputModeState
 		{
 			get {
 				var output = Volatile.Read(ref _output);
-				if (_outputModeUnsupported || _asio || output == IntPtr.Zero) return null;
+				if (_outputModeUnsupported || _asio || output == IntPtr.Zero) return -1;
 				try {
-					int mode = VpePcmOutputIsExclusive(output);
-					return mode < 0 ? (bool?)null : mode != 0;
+					return VpePcmOutputIsExclusive(output);
 				} catch (EntryPointNotFoundException) {
 					_outputModeUnsupported = true;
-					return null;
+					return -1;
 				}
 			}
 		}
