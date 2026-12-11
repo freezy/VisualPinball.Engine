@@ -51,9 +51,7 @@ namespace VisualPinball.Unity
 		private readonly HashSet<(RollingSoundMaterialAsset, BallSoundMaterialAsset)> _missingResponses = new();
 		private PhysicsEngineContext _context;
 		private Player _player;
-		private PcmAudioRenderer _pcmRenderer;
-		private Transform _cachedParent;
-		private int _pcmRendererVersion = -1;
+		private PcmRendererCache _pcmRendererCache;
 		private long _overflow;
 		private bool _lostTransitions;
 		private bool _resuming = true;
@@ -71,7 +69,7 @@ namespace VisualPinball.Unity
 			_context = context; _player = GetComponent<Player>();
 			_materials.Clear(); _materials.Add(null);
 			_materialNames.Clear(); _materialNames.Add(null);
-			_pcmRendererVersion = -1;
+			_pcmRendererCache.Invalidate();
 			GetPcmRenderer();
 			WarmUpPool(DefaultRollingPoolSize);
 			context.Rolling = new RollingPhysicsState(128, System.Math.Max(TransitionCapacity, 1024), Allocator.Persistent);
@@ -90,17 +88,7 @@ namespace VisualPinball.Unity
 			}
 		}
 
-		private PcmAudioRenderer GetPcmRenderer()
-		{
-			var version = PcmAudioRenderer.TopologyVersion;
-			var parent = transform.parent;
-			if (_pcmRendererVersion != version || !ReferenceEquals(_cachedParent, parent) || (!ReferenceEquals(_pcmRenderer, null) && _pcmRenderer == null)) {
-				_pcmRenderer = GetComponentInParent<PcmAudioRenderer>();
-				_pcmRendererVersion = version;
-				_cachedParent = parent;
-			}
-			return _pcmRenderer;
-		}
+		internal PcmAudioRenderer GetPcmRenderer() => _pcmRendererCache.Get(this);
 
 		/// <summary>Called while colliders are generated, before the producer starts. Material inheritance ignores PhysicsOverwrite.</summary>
 		internal static int SurfaceId(Component item, PhysicsMaterialAsset physicalMaterial)
@@ -471,10 +459,10 @@ namespace VisualPinball.Unity
 		}
 		private static void PauseSource(AudioSource source, bool paused) { if (!source) return; if (paused) SoundPlayback.Pause(source); else SoundPlayback.UnPause(source); }
 		private void OnApplicationPause(bool paused) => SetPaused(paused);
-		private void OnTransformParentChanged() { _pcmRendererVersion = -1; _pcmRenderer = null; _cachedParent = null; }
-		private void OnEnable() { _resuming = true; _paused = false; _pcmRendererVersion = -1; }
-		private void OnDisable() { _pcmRendererVersion = -1; StopAll(); }
-		private void OnDestroy() { _destroying = true; StopAll(); DestroyPool(); _pcmRenderer = null; _cachedParent = null; }
+		private void OnTransformParentChanged() => _pcmRendererCache.Invalidate();
+		private void OnEnable() { _resuming = true; _paused = false; _pcmRendererCache.Invalidate(); }
+		private void OnDisable() { _pcmRendererCache.Invalidate(); StopAll(); }
+		private void OnDestroy() { _destroying = true; StopAll(); DestroyPool(); _pcmRendererCache.Invalidate(); }
 
 		[Serializable] private struct Data { public float Volume, PlayfieldVolume, RampVolume; public bool Transitions; public int Capacity; }
 		public byte[] Pack() => PackageApi.Packer.Pack(new Data { Volume = Volume, PlayfieldVolume = PlayfieldVolume, RampVolume = RampVolume, Transitions = MaterialTransitionSounds, Capacity = TransitionCapacity });

@@ -181,7 +181,9 @@ namespace VisualPinball.Unity.Test
 		[Test]
 		public void PooledRollingBankTransitionsAndBoundaryOneShotsAllocateZeroBytesAndZeroSourcesAfterWarmUp()
 		{
+			var tableRoot = new GameObject("pooled rolling table");
 			var root = new GameObject("pooled rolling voices");
+			root.transform.SetParent(tableRoot.transform, false);
 			var context = new PhysicsEngineContext();
 			var wood = ScriptableObject.CreateInstance<RollingSoundMaterialAsset>();
 			var ramp = ScriptableObject.CreateInstance<RollingSoundMaterialAsset>();
@@ -213,9 +215,11 @@ namespace VisualPinball.Unity.Test
 				wood.Responses = new[] { new RollingSoundResponse { BallMaterial = tag, Loop = woodLoop, Enter = enterBank, Exit = exitBank, CrossfadeSeconds = 0.05f, TransitionCooldownSeconds = 0f, TransitionMinimumSpeed = 0f } };
 				ramp.Responses = new[] { new RollingSoundResponse { BallMaterial = tag, Loop = rampLoop, Enter = enterBank, Exit = exitBank, CrossfadeSeconds = 0.05f, TransitionCooldownSeconds = 0f, TransitionMinimumSpeed = 0f } };
 
+				var pcmRenderer = tableRoot.AddComponent<PcmAudioRenderer>();
 				var renderer = root.AddComponent<RollingSoundComponent>();
 				renderer.DefaultBallMaterial = tag;
 				renderer.Prepare(context);
+				Assert.That(renderer.GetPcmRenderer(), Is.SameAs(pcmRenderer));
 				renderer.WarmUpPool(40);
 
 				var woodObj = new GameObject("wood"); woodObj.transform.SetParent(root.transform, false);
@@ -276,7 +280,7 @@ namespace VisualPinball.Unity.Test
 				Assert.That(renderer.PooledAudioSourceCount, Is.GreaterThan(0), "released rolling voices must return to the pool");
 			}
 			finally {
-				Object.DestroyImmediate(root);
+				Object.DestroyImmediate(tableRoot);
 				context.Rolling.Dispose();
 				Object.DestroyImmediate(wood);
 				Object.DestroyImmediate(ramp);
@@ -287,6 +291,64 @@ namespace VisualPinball.Unity.Test
 				Object.DestroyImmediate(exitBank);
 				Object.DestroyImmediate(clip);
 				MechanicalSoundGain.Gain = gain;
+			}
+		}
+
+		[Test]
+		public void RollingSoundComponentRefreshesCachedPcmRendererAcrossAncestorMoves()
+		{
+			var sharedRoot = new GameObject("Shared Rolling Root");
+			var plainBranch = new GameObject("Plain Rolling Branch");
+			var tableA = new GameObject("Rolling Table A");
+			var tableB = new GameObject("Rolling Table B");
+			var subtree = new GameObject("Rolling Subtree");
+			var rollingObj = new GameObject("Rolling Sound");
+			try {
+				var rendererA = tableA.AddComponent<PcmAudioRenderer>();
+				var rendererB = tableB.AddComponent<PcmAudioRenderer>();
+				subtree.transform.SetParent(tableA.transform, false);
+				rollingObj.transform.SetParent(subtree.transform, false);
+				var rolling = rollingObj.AddComponent<RollingSoundComponent>();
+
+				Assert.That(rolling.GetPcmRenderer(), Is.SameAs(rendererA));
+
+				subtree.transform.SetParent(tableB.transform, false);
+				Assert.That(rolling.GetPcmRenderer(), Is.SameAs(rendererB), "moving ancestor subtree to another renderer root must update cache");
+
+				subtree.transform.SetParent(null, false);
+				Assert.That(rolling.GetPcmRenderer(), Is.Null, "detaching ancestor subtree must clear cached renderer");
+
+				subtree.transform.SetParent(tableA.transform, false);
+				Assert.That(rolling.GetPcmRenderer(), Is.SameAs(rendererA), "reattaching detached ancestor subtree under a renderer root must resolve it");
+
+				// Prime cache under sharedRoot before same-root moves so tests exercise ancestor fingerprinting directly.
+				tableA.transform.SetParent(sharedRoot.transform, false);
+				tableB.transform.SetParent(sharedRoot.transform, false);
+				plainBranch.transform.SetParent(sharedRoot.transform, false);
+				Assert.That(rolling.GetPcmRenderer(), Is.SameAs(rendererA));
+
+				subtree.transform.SetParent(tableB.transform, false);
+				Assert.That(rolling.GetPcmRenderer(), Is.SameAs(rendererB), "moving ancestor subtree between sibling renderers under a shared root must update cache");
+
+				subtree.transform.SetParent(plainBranch.transform, false);
+				Assert.That(rolling.GetPcmRenderer(), Is.Null, "moving ancestor subtree to a renderer-free branch under the same root must clear cache");
+
+				subtree.transform.SetParent(tableA.transform, false);
+				Assert.That(rolling.GetPcmRenderer(), Is.SameAs(rendererA), "moving ancestor subtree from a renderer-free branch to a renderer under the same root must resolve it");
+
+				var outerRenderer = sharedRoot.AddComponent<PcmAudioRenderer>();
+				subtree.transform.SetParent(plainBranch.transform, false);
+				Assert.That(rolling.GetPcmRenderer(), Is.SameAs(outerRenderer));
+				subtree.transform.SetParent(tableB.transform, false);
+				Assert.That(rolling.GetPcmRenderer(), Is.SameAs(rendererB), "moving ancestor subtree beneath a nearer nested renderer under the same root must update cache");
+			}
+			finally {
+				Object.DestroyImmediate(rollingObj);
+				Object.DestroyImmediate(subtree);
+				Object.DestroyImmediate(tableA);
+				Object.DestroyImmediate(tableB);
+				Object.DestroyImmediate(plainBranch);
+				Object.DestroyImmediate(sharedRoot);
 			}
 		}
 

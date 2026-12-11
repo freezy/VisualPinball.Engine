@@ -52,9 +52,7 @@ namespace VisualPinball.Unity
 		private CalloutCoordinator _calloutCoordinator;
 		private MusicCoordinator _musicCoordinator;
 		private SoundVoiceManager _voiceManager;
-		private PcmAudioRenderer _pcmRenderer;
-		private Transform _cachedParent;
-		private int _pcmRendererVersion = -1;
+		private PcmRendererCache _pcmRendererCache;
 		private readonly List<VoiceRef> _voices = new(4);
 		private List<ISoundComponentSoundPlayer> _coordinatorPlayers;
 		private readonly SoundPlaybackContext _playbackContext = new();
@@ -141,8 +139,7 @@ namespace VisualPinball.Unity
 			base.OnEnableAfterAfterAwake();
 			_calloutCoordinator = GetComponentInParent<CalloutCoordinator>();
 			_musicCoordinator = GetComponentInParent<MusicCoordinator>();
-			_pcmRendererVersion = -1;
-			_pcmRenderer = null;
+			_pcmRendererCache.Invalidate();
 			GetPcmRenderer();
 			// only sounds that need a coordinator care whether there is one
 			if (SoundAsset is CalloutAsset && _calloutCoordinator == null) {
@@ -155,14 +152,12 @@ namespace VisualPinball.Unity
 
 		protected virtual void OnTransformParentChanged()
 		{
-			_pcmRendererVersion = -1;
-			_pcmRenderer = null;
-			_cachedParent = null;
+			_pcmRendererCache.Invalidate();
 		}
 
 		protected virtual void OnDisable()
 		{
-			_pcmRendererVersion = -1;
+			_pcmRendererCache.Invalidate();
 			// Deactivating the emitter hierarchy immediately silenced attached AudioSources;
 			// disabling only the SoundComponent allowed looping voices to fade out.
 			StopAllSounds(allowFade: gameObject.activeInHierarchy);
@@ -179,9 +174,7 @@ namespace VisualPinball.Unity
 				_coordinatorPlayers.Clear();
 			}
 			_voiceManager = null;
-			_pcmRenderer = null;
-			_cachedParent = null;
-			_pcmRendererVersion = -1;
+			_pcmRendererCache.Invalidate();
 		}
 
 		protected void StartSound() => StartSound(SoundAsset, 1f);
@@ -301,17 +294,7 @@ namespace VisualPinball.Unity
 			return _voiceManager;
 		}
 
-		internal PcmAudioRenderer GetPcmRenderer()
-		{
-			var version = PcmAudioRenderer.TopologyVersion;
-			var parent = transform.parent;
-			if (_pcmRendererVersion != version || !ReferenceEquals(_cachedParent, parent) || (!ReferenceEquals(_pcmRenderer, null) && _pcmRenderer == null)) {
-				_pcmRenderer = GetComponentInParent<PcmAudioRenderer>();
-				_pcmRendererVersion = version;
-				_cachedParent = parent;
-			}
-			return _pcmRenderer;
-		}
+		internal PcmAudioRenderer GetPcmRenderer() => _pcmRendererCache.Get(this);
 
 		private void PruneFinishedCoordinatorPlayers()
 		{

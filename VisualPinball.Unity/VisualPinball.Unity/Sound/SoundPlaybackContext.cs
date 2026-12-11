@@ -24,10 +24,15 @@ namespace VisualPinball.Unity
 
 		internal void Reset(SoundEffectAsset asset) => _starts.Remove(asset);
 
+		internal bool CanStart(SoundEffectAsset asset, float now, float cooldown) =>
+			!(_starts.TryGetValue(asset, out var last) && now >= last && now - last < cooldown);
+
+		internal void RecordStart(SoundEffectAsset asset, float now) => _starts[asset] = now;
+
 		public bool TryStart(SoundEffectAsset asset, float now, float cooldown) {
-			if (_starts.TryGetValue(asset, out var last) && now >= last && now - last < cooldown)
+			if (!CanStart(asset, now, cooldown))
 				return false;
-			_starts[asset] = now;
+			RecordStart(asset, now);
 			return true;
 		}
 	}
