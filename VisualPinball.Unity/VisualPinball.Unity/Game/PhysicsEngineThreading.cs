@@ -275,7 +275,6 @@ namespace VisualPinball.Unity
 				ref _ctx.PhysicsEnv,
 				ref _ctx.OverlappingColliders,
 				ref _ctx.KinematicOctree,
-				ref _ctx.BallOctree,
 				ref _ctx.PhysicsCycle,
 				currentTimeUsec
 			);
@@ -303,7 +302,7 @@ namespace VisualPinball.Unity
 				trace.PhysicsAdvanceUsec = (int)(_ctx.PhysicsEnv.CurPhysicsFrameTime - physicsTimeBefore);
 				trace.MovingItems = _kinematicMovingSinceUsec.Count;
 				trace.Counters = _ctx.PhysicsCycle.Counters;
-				trace.BallOctreeRefits = _ctx.PhysicsCycle.DynamicBroadPhaseRefitCount;
+				trace.BallOctreeRefits = 0;
 			}
 
 			RecordPhysicsBusyTime(GetBusyTimestamp() - busyStartTicks);
@@ -1186,7 +1185,6 @@ namespace VisualPinball.Unity
 				ref _ctx.PhysicsEnv,
 				ref _ctx.OverlappingColliders,
 				ref _ctx.KinematicOctree,
-				ref _ctx.BallOctree,
 				ref _ctx.PhysicsCycle,
 				currentTimeUsec
 			);

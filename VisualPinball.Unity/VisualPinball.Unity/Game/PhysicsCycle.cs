@@ -111,29 +111,33 @@ namespace VisualPinball.Unity
 	public struct PhysicsCycle : IDisposable
 	{
 		private NativeList<ContactBufferElement> _contacts;
+		private NativeList<BallBroadPhaseBounds> _ballBounds;
+		private NativeList<int> _overlappingBalls;
+		private NativeList<int> _sortedColliders;
 		private static readonly ProfilerMarker PerfMarker = new("PhysicsCycle");
 		private static readonly ProfilerMarker PerfMarkerDisplacement = new("Displacement");
 		private static readonly ProfilerMarker PerfMarkerCollision = new("Collision");
 		private static readonly ProfilerMarker PerfMarkerContacts = new("Contacts");
-		internal int DynamicBroadPhaseRefitCount { get; private set; }
+		internal int DynamicBroadPhasePrepareCount { get; private set; }
 		internal PhysicsCounters Counters;
 
 		public PhysicsCycle(Allocator a)
 		{
 			_contacts = new NativeList<ContactBufferElement>(a);
-			DynamicBroadPhaseRefitCount = 0;
+			_ballBounds = new NativeList<BallBroadPhaseBounds>(0, a);
+			_overlappingBalls = new NativeList<int>(0, a);
+			_sortedColliders = new NativeList<int>(0, a);
+			DynamicBroadPhasePrepareCount = 0;
 			Counters = default;
 		}
 
-		internal void Simulate(ref PhysicsState state, ref NativeParallelHashSet<int> overlappingColliders, ref NativeOctree<int> kinematicOctree, ref NativeOctree<int> ballOctree, float dTime, ulong physicsTimeUsec = 0)
+		internal void Simulate(ref PhysicsState state, ref NativeParallelHashSet<int> overlappingColliders, ref NativeOctree<int> kinematicOctree, float dTime, ulong physicsTimeUsec = 0)
 		{
 			PerfMarker.Begin();
 			var staticCounts = PhysicsConstants.StaticCnts;
 			var rollingTime = physicsTimeUsec / 1000000.0;
 
-			// rebuild octree of ball-to-ball collision (clear + re-insert, no alloc)
-			// it's okay to have this code outside of the inner loop, as the ball hitrects already include the maximum distance they can travel in that timespan
-			PhysicsDynamicBroadPhase.RebuildOctree(ref ballOctree, ref state.Balls, dTime);
+			var hasMultipleActiveBalls = PhysicsDynamicBroadPhase.HasMultipleActiveBalls(ref state.Balls);
 
 			while (dTime > 0) {
 				Counters.Iterations++;
@@ -147,6 +151,17 @@ namespace VisualPinball.Unity
 
 				// clear contacts
 				_contacts.Clear();
+
+				var checkDynamicBroadPhase = false;
+				if (hasMultipleActiveBalls) {
+					PhysicsDynamicBroadPhase.Prepare(ref state.Balls, hitTime, ref _ballBounds);
+					DynamicBroadPhasePrepareCount++;
+					if (_ballBounds.Length > 1) {
+						checkDynamicBroadPhase = true;
+					} else {
+						hasMultipleActiveBalls = false;
+					}
+				}
 
 				using (var enumerator = state.Balls.GetEnumerator()) {
 					while (enumerator.MoveNext()) {
@@ -163,11 +178,13 @@ namespace VisualPinball.Unity
 						// broad phase covers the same time window the narrow phase searches
 						var hitTestsBefore = Counters.HitTests;
 						PhysicsStaticBroadPhase.FindOverlaps(in state.Octree, in ball, ref overlappingColliders, hitTime, ref Counters);
-						PhysicsStaticNarrowPhase.FindNextCollision(ref state.Colliders, ref ball, ref overlappingColliders, ref _contacts, ref state, ref Counters);
+						PhysicsStaticNarrowPhase.FindNextCollision(ref state.Colliders, ref ball, ref overlappingColliders, ref _sortedColliders, ref _contacts, ref state, ref Counters);
 
-						PhysicsStaticBroadPhase.FindOverlaps(in kinematicOctree, in ball, ref overlappingColliders, hitTime, ref Counters);
-						PhysicsStaticBroadPhase.FindMovingKinematicOverlaps(ref state, in ball, ref overlappingColliders, hitTime);
-						PhysicsStaticNarrowPhase.FindNextCollision(ref state.KinematicColliders, ref ball, ref overlappingColliders, ref _contacts, ref state, ref Counters);
+						if (state.KinematicColliders.Length > 0) {
+							PhysicsStaticBroadPhase.FindOverlaps(in kinematicOctree, in ball, ref overlappingColliders, hitTime, ref Counters);
+							PhysicsStaticBroadPhase.FindMovingKinematicOverlaps(ref state, in ball, ref overlappingColliders, hitTime);
+							PhysicsStaticNarrowPhase.FindNextCollision(ref state.KinematicColliders, ref ball, ref overlappingColliders, ref _sortedColliders, ref _contacts, ref state, ref Counters);
+						}
 						RecordSpringHingeHitTime(ref springHingeHitTime, in ball, ref state);
 
 						// no negative time allowed
@@ -175,8 +192,12 @@ namespace VisualPinball.Unity
 							ball.CollisionEvent.ClearCollider();
 						}
 
-						PhysicsDynamicBroadPhase.FindOverlaps(in ballOctree, in ball, ref overlappingColliders, ref state.Balls, hitTime);
-						PhysicsDynamicNarrowPhase.FindNextCollision(ref ball, ref overlappingColliders, ref _contacts, ref state, ref Counters);
+						if (checkDynamicBroadPhase) {
+							PhysicsDynamicBroadPhase.FindOverlaps(in _ballBounds, in ball, hitTime, ref _overlappingBalls);
+							if (_overlappingBalls.Length > 0) {
+								PhysicsDynamicNarrowPhase.FindNextCollision(ref ball, ref _overlappingBalls, ref _contacts, ref state, ref Counters);
+							}
+						}
 
 						var ballHitTests = Counters.HitTests - hitTestsBefore;
 						if (ballHitTests > Counters.MaxBallHitTests) {
@@ -189,9 +210,10 @@ namespace VisualPinball.Unity
 						ApplyStaticTime(ref hitTime, ref staticCounts, in ball);
 					}
 				}
-				Counters.Contacts += _contacts.Length;
 				ClampToMechanismStop(ref hitTime, mechanismStopTime);
 				ClampToSpringHingeHit(ref hitTime, springHingeHitTime);
+				PruneContactsAfterHitTime(ref _contacts, hitTime);
+				Counters.Contacts += _contacts.Length;
 
 				#region Displacement
 				PerfMarkerDisplacement.Begin();
@@ -322,10 +344,6 @@ namespace VisualPinball.Unity
 				}
 
 				dTime -= hitTime;
-				if (PhysicsDynamicBroadPhase.RebuildIfMotionEscapes(ref ballOctree,
-					    ref state.Balls, dTime)) {
-					DynamicBroadPhaseRefitCount++;
-				}
 
 				state.SwapBallCollisionHandling = !state.SwapBallCollisionHandling;
 			}
@@ -333,9 +351,9 @@ namespace VisualPinball.Unity
 			PerfMarker.End();
 		}
 
-		internal void ResetDynamicBroadPhaseRefitCount()
+		internal void ResetCounters()
 		{
-			DynamicBroadPhaseRefitCount = 0;
+			DynamicBroadPhasePrepareCount = 0;
 			Counters = default;
 			Counters.DeepestHitDistance = float.MaxValue;
 		}
@@ -538,6 +556,22 @@ namespace VisualPinball.Unity
 			}
 		}
 
+		internal static void PruneContactsAfterHitTime(ref NativeList<ContactBufferElement> contacts, float hitTime)
+		{
+			var write = 0;
+			for (var i = 0; i < contacts.Length; i++) {
+				if (contacts[i].CollEvent.HitTime <= hitTime) {
+					if (write != i) {
+						contacts[write] = contacts[i];
+					}
+					write++;
+				}
+			}
+			if (write != contacts.Length) {
+				contacts.ResizeUninitialized(write);
+			}
+		}
+
 		private static bool IsBallContact(in ContactBufferElement contact)
 			=> contact.CollEvent.ColliderId < 0 && contact.CollEvent.BallId != 0;
 
@@ -685,6 +719,15 @@ namespace VisualPinball.Unity
 		public void Dispose()
 		{
 			_contacts.Dispose();
+			if (_ballBounds.IsCreated) {
+				_ballBounds.Dispose();
+			}
+			if (_overlappingBalls.IsCreated) {
+				_overlappingBalls.Dispose();
+			}
+			if (_sortedColliders.IsCreated) {
+				_sortedColliders.Dispose();
+			}
 		}
 	}
 }

@@ -158,10 +158,9 @@ namespace VisualPinball.Unity.Test
 			var overlapping = new NativeParallelHashSet<int>(1, Allocator.Temp);
 			NativeTrees.AABB bounds = new Aabb(new float3(-100f), new float3(100f));
 			var kinematicOctree = new NativeOctree<int>(bounds, 16, 4, Allocator.Temp);
-			var ballOctree = new NativeOctree<int>(bounds, 16, 4, Allocator.Temp);
 			var cycle = new PhysicsCycle(Allocator.Temp);
 			try {
-				cycle.Simulate(ref state, ref overlapping, ref kinematicOctree, ref ballOctree, 0.1f);
+				cycle.Simulate(ref state, ref overlapping, ref kinematicOctree, 0.1f);
 
 				ref var updated = ref state.SpringHingeStates.GetValueByRef(hinge.AnimationItemId);
 				Assert.That(updated.Movement.Angle, Is.EqualTo(0.25f));
@@ -169,7 +168,6 @@ namespace VisualPinball.Unity.Test
 				Assert.That(updated.Movement.ActiveStop, Is.EqualTo(1));
 			} finally {
 				cycle.Dispose();
-				ballOctree.Dispose();
 				kinematicOctree.Dispose();
 				overlapping.Dispose();
 			}

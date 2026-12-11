@@ -9,7 +9,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Reflection;
 using System.Threading;
-using NativeTrees;
 using NUnit.Framework;
 using Unity.Collections;
 using Unity.Mathematics;
@@ -67,7 +66,6 @@ namespace VisualPinball.Unity.Test
 			var kinematicCollidersAtIdentityCreated = false;
 			var octreeCreated = false;
 			var kinematicOctreeCreated = false;
-			var ballOctreeCreated = false;
 			var physicsCycleCreated = false;
 
 			try {
@@ -116,12 +114,10 @@ namespace VisualPinball.Unity.Test
 				}
 
 				_ctx.PlayfieldBounds = playfield.Bounds;
-				_ctx.Octree = new NativeOctree<int>(_ctx.PlayfieldBounds, 1024, 10, Allocator.Persistent);
+				_ctx.Octree = PhysicsStaticBroadPhase.CreateOctree(_ctx.PlayfieldBounds, Allocator.Persistent);
 				octreeCreated = true;
-				_ctx.KinematicOctree = new NativeOctree<int>(_ctx.PlayfieldBounds, 1024, 10, Allocator.Persistent);
+				_ctx.KinematicOctree = PhysicsStaticBroadPhase.CreateOctree(_ctx.PlayfieldBounds, Allocator.Persistent);
 				kinematicOctreeCreated = true;
-				_ctx.BallOctree = new NativeOctree<int>(_ctx.PlayfieldBounds, 1024, 10, Allocator.Persistent);
-				ballOctreeCreated = true;
 				_ctx.PhysicsCycle = new PhysicsCycle(Allocator.Persistent);
 				physicsCycleCreated = true;
 				_ctx.SimulationNativeResourcesCreated = true;
@@ -153,7 +149,6 @@ namespace VisualPinball.Unity.Test
 							kinematicCollidersAtIdentityCreated,
 							octreeCreated,
 							kinematicOctreeCreated,
-							ballOctreeCreated,
 							physicsCycleCreated);
 					}
 				} finally {
@@ -542,7 +537,6 @@ namespace VisualPinball.Unity.Test
 			bool kinematicCollidersAtIdentityCreated,
 			bool octreeCreated,
 			bool kinematicOctreeCreated,
-			bool ballOctreeCreated,
 			bool physicsCycleCreated)
 		{
 			if (_ctx == null) {
@@ -583,9 +577,6 @@ namespace VisualPinball.Unity.Test
 			}
 			if (kinematicOctreeCreated) {
 				_ctx.KinematicOctree.Dispose();
-			}
-			if (ballOctreeCreated) {
-				_ctx.BallOctree.Dispose();
 			}
 			if (physicsCycleCreated) {
 				_ctx.PhysicsCycle.Dispose();

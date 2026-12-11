@@ -30,6 +30,7 @@ namespace VisualPinball.Unity
 			ref NativeColliders colliders,
 			ref BallState ball,
 			ref NativeParallelHashSet<int> overlappingColliders,
+			ref NativeList<int> sortedColliders,
 			ref NativeList<ContactBufferElement> contacts,
 			ref PhysicsState state,
 			ref PhysicsCounters counters
@@ -37,62 +38,106 @@ namespace VisualPinball.Unity
 		{
 			PerfMarkerNarrowPhase.Begin();
 
+			var capacity = overlappingColliders.Capacity;
+			if (capacity == 0) {
+				PerfMarkerNarrowPhase.End();
+				return;
+			}
+
+			// Pre-size from Capacity (O(1), avoiding Count()'s per-thread free-list scan
+			// and IsEmpty's extra bucket scan) so indexed writes never bump a shared
+			// Allocator.Temp safety handle while the hash-set enumerator is live.
+			sortedColliders.ResizeUninitialized(capacity);
+			var activeCount = 0;
 			using (var enumerator = overlappingColliders.GetEnumerator()) {
 				while (enumerator.MoveNext()) {
-					var overlappingColliderId = enumerator.Current;
-					if (!state.IsColliderActive(ref colliders, overlappingColliderId)) {
-						continue;
+					var candidateId = enumerator.Current;
+					if (state.IsColliderActive(ref colliders, candidateId)) {
+						sortedColliders[activeCount++] = candidateId;
 					}
-					counters.CountHitTest(state.GetColliderType(ref colliders, overlappingColliderId));
-
-					float newTime;
-					var newCollEvent = new CollisionEventData();
-
-					if (!colliders.IsTransformed(overlappingColliderId)) {
-
-						ref var matrix = ref state.GetNonTransformableColliderMatrix(overlappingColliderId, ref colliders);
-						var ballTransformed = ball;
-						ballTransformed.Transform(math.inverse(matrix));
-
-						// test in the collider's reference frame: a moving kinematic collider must
-						// see the ball's relative velocity, otherwise a surface gaining on a slower
-						// ball reads as "receding" and generates no events (the ball gets swallowed)
-						ballTransformed.Velocity -= state.GetKinematicSurfaceVelocity(ref colliders, overlappingColliderId, ballTransformed.Position);
-
-						newTime = state.HitTest(ref colliders, overlappingColliderId, ref ballTransformed, ref newCollEvent, ref contacts);
-
-						if (IsValidHit(ref ball, newTime)) {
-							// transform hit normal back to world space
-							newCollEvent.Transform(matrix);
-						}
-
-					} else if (colliders.IsKinematic) {
-						// same as above, for baked (fully transformed) kinematic colliders
-						var ballRelative = ball;
-						ballRelative.Velocity -= state.GetKinematicSurfaceVelocity(ref colliders, overlappingColliderId, ball.Position);
-						newTime = state.HitTest(ref colliders, overlappingColliderId, ref ballRelative, ref newCollEvent, ref contacts);
-
-					} else {
-						newTime = state.HitTest(ref colliders, overlappingColliderId, ref ball, ref newCollEvent, ref contacts);
-					}
-
-					SaveCollisions(ref ball, ref newCollEvent, ref contacts, overlappingColliderId, newTime, colliders.IsKinematic, ref state, ref counters);
 				}
+			}
+			sortedColliders.ResizeUninitialized(activeCount);
+			if (activeCount == 0) {
+				PerfMarkerNarrowPhase.End();
+				return;
+			}
+
+			// Canonicalize candidate evaluation order by ColliderId before hit tests
+			// can shorten CollisionEvent.HitTime, keeping impacts and positive-time
+			// contacts invariant to octree subdivision and hash-bucket layout.
+			if (activeCount > 1) {
+				if (activeCount <= PhysicsDynamicBroadPhase.DirectLoopMaxBalls) {
+					PhysicsDynamicBroadPhase.SortAscending(ref sortedColliders);
+				} else {
+					sortedColliders.Sort();
+				}
+			}
+
+			for (var i = 0; i < activeCount; i++) {
+				var overlappingColliderId = sortedColliders[i];
+				counters.CountHitTest(state.GetColliderType(ref colliders, overlappingColliderId));
+
+				float newTime;
+				var newCollEvent = new CollisionEventData();
+
+				if (!colliders.IsTransformed(overlappingColliderId)) {
+
+					ref var matrix = ref state.GetNonTransformableColliderMatrix(overlappingColliderId, ref colliders);
+					var ballTransformed = ball;
+					ballTransformed.Transform(math.inverse(matrix));
+
+					// test in the collider's reference frame: a moving kinematic collider must
+					// see the ball's relative velocity, otherwise a surface gaining on a slower
+					// ball reads as "receding" and generates no events (the ball gets swallowed)
+					ballTransformed.Velocity -= state.GetKinematicSurfaceVelocity(ref colliders, overlappingColliderId, ballTransformed.Position);
+
+					newTime = state.HitTest(ref colliders, overlappingColliderId, ref ballTransformed, ref newCollEvent, ref contacts);
+
+					if (newCollEvent.IsContact || IsValidHit(ref ball, newTime, overlappingColliderId, colliders.IsKinematic)) {
+						// transform hit normal back to world space
+						newCollEvent.Transform(matrix);
+					}
+
+				} else if (colliders.IsKinematic) {
+					// same as above, for baked (fully transformed) kinematic colliders
+					var ballRelative = ball;
+					ballRelative.Velocity -= state.GetKinematicSurfaceVelocity(ref colliders, overlappingColliderId, ball.Position);
+					newTime = state.HitTest(ref colliders, overlappingColliderId, ref ballRelative, ref newCollEvent, ref contacts);
+
+				} else {
+					newTime = state.HitTest(ref colliders, overlappingColliderId, ref ball, ref newCollEvent, ref contacts);
+				}
+
+				SaveCollisions(ref ball, ref newCollEvent, ref contacts, overlappingColliderId, newTime, colliders.IsKinematic, ref state, ref counters);
 			}
 
 			PerfMarkerNarrowPhase.End();
 		}
 
-		private static bool IsValidHit(ref BallState ball, float newTime)
+		internal static bool IsValidHit(ref BallState ball, float newTime, int colliderId, bool isKinematic)
 		{
-			return newTime >= 0f && !Math.Sign(newTime) && newTime <= ball.CollisionEvent.HitTime;
+			ref var current = ref ball.CollisionEvent;
+			if (!(newTime >= 0f) || Math.Sign(newTime) || !(newTime <= current.HitTime)) {
+				return false;
+			}
+			if (newTime < current.HitTime) {
+				return true;
+			}
+			if (!current.HasCollider()) {
+				return true;
+			}
+			if (isKinematic != current.IsKinematic) {
+				return isKinematic;
+			}
+			return colliderId < current.ColliderId;
 		}
 
 		private static void SaveCollisions(ref BallState ball, ref CollisionEventData newCollEvent,
 			ref NativeList<ContactBufferElement> contacts, int colliderId, float newTime, bool isKinematic,
 			ref PhysicsState state, ref PhysicsCounters counters)
 		{
-			if (newCollEvent.IsContact || IsValidHit(ref ball, newTime)) { // todo why newCollEvent.IsContact? it's not in vpx source
+			if (newCollEvent.IsContact || IsValidHit(ref ball, newTime, colliderId, isKinematic)) { // todo why newCollEvent.IsContact? it's not in vpx source
 				newCollEvent.SetCollider(colliderId, isKinematic);
 				newCollEvent.HitTime = newTime;
 				// diagnostics: every accepted hit, since a later one at the same time replaces the event

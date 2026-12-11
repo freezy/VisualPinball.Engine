@@ -85,30 +85,29 @@ namespace VisualPinball.Unity
 		/// it (its <c>bool</c>s): every call copied the whole state out and back, a few hundred
 		/// microseconds of each millisecond tick on the simulation thread. A pointer is passed as it is.
 		/// </remarks>
-		public static unsafe void Execute(ref PhysicsState state, ref PhysicsEnv env, ref NativeParallelHashSet<int> overlappingColliders, ref NativeOctree<int> kinematicOctree, ref NativeOctree<int> ballOctree, ref PhysicsCycle cycle, ulong initialTimeUsec)
+		public static unsafe void Execute(ref PhysicsState state, ref PhysicsEnv env, ref NativeParallelHashSet<int> overlappingColliders, ref NativeOctree<int> kinematicOctree, ref PhysicsCycle cycle, ulong initialTimeUsec)
 		{
 			fixed (PhysicsState* statePtr = &state)
 			fixed (PhysicsEnv* envPtr = &env)
 			fixed (NativeParallelHashSet<int>* overlappingCollidersPtr = &overlappingColliders)
 			fixed (NativeOctree<int>* kinematicOctreePtr = &kinematicOctree)
-			fixed (NativeOctree<int>* ballOctreePtr = &ballOctree)
 			fixed (PhysicsCycle* cyclePtr = &cycle) {
-				ExecuteBurst(statePtr, envPtr, overlappingCollidersPtr, kinematicOctreePtr, ballOctreePtr, cyclePtr, initialTimeUsec);
+				ExecuteBurst(statePtr, envPtr, overlappingCollidersPtr, kinematicOctreePtr, cyclePtr, initialTimeUsec);
 			}
 		}
 
 		[BurstCompile]
-		public static unsafe void ExecuteBurst(PhysicsState* state, PhysicsEnv* env, NativeParallelHashSet<int>* overlappingColliders, NativeOctree<int>* kinematicOctree, NativeOctree<int>* ballOctree, PhysicsCycle* cycle, ulong initialTimeUsec)
-			=> Advance(ref *state, ref *env, ref *overlappingColliders, ref *kinematicOctree, ref *ballOctree, ref *cycle, initialTimeUsec);
+		public static unsafe void ExecuteBurst(PhysicsState* state, PhysicsEnv* env, NativeParallelHashSet<int>* overlappingColliders, NativeOctree<int>* kinematicOctree, PhysicsCycle* cycle, ulong initialTimeUsec)
+			=> Advance(ref *state, ref *env, ref *overlappingColliders, ref *kinematicOctree, ref *cycle, initialTimeUsec);
 
-		private static void Advance(ref PhysicsState state, ref PhysicsEnv env, ref NativeParallelHashSet<int> overlappingColliders, ref NativeOctree<int> kinematicOctree, ref NativeOctree<int> ballOctree, ref PhysicsCycle cycle, ulong initialTimeUsec)
+		private static void Advance(ref PhysicsState state, ref PhysicsEnv env, ref NativeParallelHashSet<int> overlappingColliders, ref NativeOctree<int> kinematicOctree, ref PhysicsCycle cycle, ulong initialTimeUsec)
 		{
 			// ref var state = ref UnsafeUtility.AsRef<PhysicsState>(statePtr.ToPointer());
 			// ref var env = ref UnsafeUtility.AsRef<PhysicsEnv>(envPtr.ToPointer());
 			// ref var overlappingColliders = ref UnsafeUtility.AsRef<NativeParallelHashSet<int>>(overlappingCollidersPtr.ToPointer());
 
 			var subSteps = 0;
-			cycle.ResetDynamicBroadPhaseRefitCount();
+			cycle.ResetCounters();
 			while (env.CurPhysicsFrameTime < initialTimeUsec)  // loop here until current (real) time matches the physics (simulated) time
 			{
 				// Safety cap: if we've been catching up for too many iterations (e.g. after
@@ -191,7 +190,7 @@ namespace VisualPinball.Unity
 				#endregion
 
 				// primary physics loop
-				cycle.Simulate(ref state, ref overlappingColliders, ref kinematicOctree, ref ballOctree, physicsDiffTime, env.CurPhysicsFrameTime);
+				cycle.Simulate(ref state, ref overlappingColliders, ref kinematicOctree, physicsDiffTime, env.CurPhysicsFrameTime);
 
 				// ball trail, keep old pos of balls
 				using (var enumerator = state.Balls.GetEnumerator()) {

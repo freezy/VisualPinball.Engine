@@ -93,13 +93,13 @@ namespace VisualPinball.Unity.Test
 				context.KinematicColliderLookups = new NativeParallelHashMap<int, NativeColliderIds>(0, Allocator.Persistent);
 				context.ElasticityOverVelocityLUTs = new NativeParallelHashMap<int, FixedList512Bytes<float>>(0, Allocator.Persistent); context.FrictionOverVelocityLUTs = new NativeParallelHashMap<int, FixedList512Bytes<float>>(0, Allocator.Persistent);
 				var bounds = new AABB(new float3(-100), new float3(200));
-				context.Octree = new NativeOctree<int>(bounds, 16, 8, Allocator.Persistent); context.KinematicOctree = new NativeOctree<int>(bounds,16,8,Allocator.Persistent); context.BallOctree = new NativeOctree<int>(bounds,16,8,Allocator.Persistent);
+				context.Octree = new NativeOctree<int>(bounds, 16, 8, Allocator.Persistent); context.KinematicOctree = new NativeOctree<int>(bounds,16,8,Allocator.Persistent);
 				context.Octree.Insert(0, bounds);
 				context.PhysicsCycle = new PhysicsCycle(Allocator.Persistent); context.SimulationNativeResourcesCreated = true;
 				context.BallStates.Ref[7] = new BallState { Id = 7, Radius = 25, Mass = 1, Position = new float3(0,0,25), Velocity = new float3(2,0,0), CollisionEvent = CollisionEventData.None };
 				context.Rolling.RegisterBall(7,1);
 				var state = context.CreateState();
-				PhysicsUpdate.Execute(ref state, ref context.PhysicsEnv, ref context.OverlappingColliders, ref context.KinematicOctree, ref context.BallOctree, ref context.PhysicsCycle, 10000);
+				PhysicsUpdate.Execute(ref state, ref context.PhysicsEnv, ref context.OverlappingColliders, ref context.KinematicOctree, ref context.PhysicsCycle, 10000);
 				Assert.That(state.Env.CurPhysicsFrameTime, Is.Zero, "the state environment is deliberately an old copy");
 				Assert.That(context.Rolling.Balls[7].LastSupportTime, Is.GreaterThan(.009), "all ten catch-up ticks must advance rolling time");
 			} finally { context.Dispose(); empty.Dispose(); colliders.Dispose(); transforms.Dispose(); Object.DestroyImmediate(playfield); }
