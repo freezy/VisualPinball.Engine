@@ -269,6 +269,7 @@ namespace VisualPinball.Unity
 		private bool StartDeviceOutput(bool paused)
 		{
 			ActiveOutputMode = PcmOutputMode.Shared;
+			_deviceReconnecting = false;
 			_session.StopTapOutputs();
 			RoutingStatus = string.Empty; _extraDevices = 0; _plan = null;
 			Array.Clear(_tapDown, 0, _tapDown.Length); Array.Clear(_tapMissing, 0, _tapMissing.Length);
@@ -488,7 +489,6 @@ namespace VisualPinball.Unity
 		public void ReopenOutput()
 		{
 			if (_session == null || _session.Context == IntPtr.Zero) return;
-			_deviceReconnecting = false;
 			_session.StopTapOutputs();
 			_session.StopDeviceOutput();
 			DestroyCarrier();

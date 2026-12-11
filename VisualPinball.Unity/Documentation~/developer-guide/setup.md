@@ -85,7 +85,7 @@ Long story short, you'll end up with something like this very soon:
 
 You don't want to commit this because it will break CI and package publishing. We also can't put them into `.gitignore` because that only applies to files that exist and you don't want to commit (here it's the other way around - you deleted files you don't want to commit).
 
-The workaround is to tell git to explicitly ignore those files. You only do that once after cloning, though if you upgrade an existing clone across a native dependency version bump (such as the four `libminiz` `3.0.2` metadata paths below), rerun those updated commands because Git does not transfer `assume-unchanged` to renamed paths:
+The workaround is to tell git to explicitly ignore those files. You only do that once after cloning, though if you upgrade an existing clone across a native dependency version bump (such as the four `libminiz` `3.0.2` metadata paths below), close Unity, rebuild the native dependencies, restore any missing `.meta` files (`git checkout -- VisualPinball.Unity/Plugins`), and then rerun the updated commands because Git does not transfer `assume-unchanged` to renamed paths:
 
 <details>
 <summary>Show all <code>assume-unchanged</code> commands</summary>
