@@ -964,6 +964,7 @@ namespace VisualPinball.Unity.Editor
 							var data = packageable.Pack();
 							var entry = new PackagedItems.Entry {
 								Type = packName,
+								ColliderDisabled = component is ICollidableComponent && component is Behaviour { enabled: false },
 								Data = data?.Length > 0 ? ValidPayload(data, $"data of {packName}", t) : null,
 							};
 							node.Components.Add(entry);

@@ -634,6 +634,7 @@ namespace VisualPinball.Unity
 					if (!comp) {
 						throw new Exception($"Cannot create component {entry.Type} on '{item.name}'.");
 					}
+					entry.RestoreColliderState(comp);
 					var data = entry.Data ?? EmptyPayload;
 					if (comp is IPackable packable) {
 						packable.Unpack(data);

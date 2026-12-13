@@ -61,6 +61,16 @@ namespace VisualPinball.Unity
 			/// <summary>The component's registered pack name, see <see cref="PackAsAttribute"/>.</summary>
 			public string Type;
 
+			/// <summary>The component is disabled independently of its GameObject.</summary>
+			public bool ColliderDisabled;
+
+			public void RestoreColliderState(Component component)
+			{
+				if (component is ICollidableComponent && component is Behaviour collider) {
+					collider.enabled = !ColliderDisabled;
+				}
+			}
+
 			/// <summary>What <see cref="IPackable.Pack"/> returned. Null stands for an empty object.</summary>
 			public byte[] Data;
 
@@ -114,6 +124,9 @@ namespace VisualPinball.Unity
 						}
 						Append(stream, j == 0 ? "{\"type\":" : ",{\"type\":");
 						Append(stream, JsonConvert.ToString(entry.Type));
+						if (entry.ColliderDisabled) {
+							Append(stream, ",\"colliderDisabled\":true");
+						}
 						AppendPayload(stream, ",\"data\":", entry.Data);
 						AppendPayload(stream, ",\"refs\":", entry.Refs);
 						stream.WriteByte((byte)'}');
@@ -232,6 +245,10 @@ namespace VisualPinball.Unity
 						Once(scanner, ref seen, 1, key);
 						entry.Type = scanner.ReadString();
 						break;
+					case "colliderDisabled":
+						Once(scanner, ref seen, 8, key);
+						entry.ColliderDisabled = scanner.ReadBoolean();
+						break;
 					case "data":
 						Once(scanner, ref seen, 2, key);
 						entry.Data = scanner.ReadPayload();
@@ -315,6 +332,14 @@ namespace VisualPinball.Unity
 				if (_pos != _json.Length) {
 					throw Error("it continues after its value");
 				}
+			}
+
+			public bool ReadBoolean()
+			{
+				SkipWhitespace();
+				var value = _pos < _json.Length && _json[_pos] == 't';
+				ValidateLiteral(value ? "true" : "false");
+				return value;
 			}
 
 			public string ReadString()
