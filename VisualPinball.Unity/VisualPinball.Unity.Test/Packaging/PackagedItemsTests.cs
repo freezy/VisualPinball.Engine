@@ -26,6 +26,7 @@ using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.TestTools;
+using VisualPinball.Engine.Math;
 using VisualPinball.Unity.Editor;
 using Object = UnityEngine.Object;
 
@@ -77,6 +78,19 @@ namespace VisualPinball.Unity.Test
 			Assert.Throws<InvalidOperationException>(() => PackagedItems.Write(new List<PackagedItems.Node> { new() }));
 		}
 
+		[TestCase(true)]
+		[TestCase(false)]
+		public void OnlyDisabledCollidersNeedAnExplicitFlag(bool disabled)
+		{
+			var value = disabled ? "true" : "false";
+			var json = "{\"nodes\":[{\"id\":\"a\",\"components\":[{\"type\":\"SurfaceCollider\",\"colliderDisabled\":" + value + "}]}]}";
+			var nodes = PackagedItems.Read(Bytes(json));
+			Assert.That(nodes.Single().Components.Single().ColliderDisabled, Is.EqualTo(disabled));
+			var written = PackagedItems.Write(nodes);
+			Assert.That(Text(written).Contains("\"colliderDisabled\""), Is.EqualTo(disabled));
+			Assert.That(PackagedItems.Write(PackagedItems.Read(written)), Is.EqualTo(written));
+		}
+
 		[Test]
 		public void ReadsWhatAnotherWriterMayProduce()
 		{
@@ -112,6 +126,8 @@ namespace VisualPinball.Unity.Test
 		[TestCase("{\"nodes\":[{\"id\":\"a\",\"components\":[],\"components\":[]}]}", TestName = "Refuses components given twice")]
 		[TestCase("{\"nodes\":[{\"id\":\"a\",\"components\":[{}]}]}", TestName = "Refuses a component without type")]
 		[TestCase("{\"nodes\":[{\"id\":\"a\",\"components\":[{\"type\":\"T\",\"data\":{},\"data\":{}}]}]}", TestName = "Refuses data given twice")]
+		[TestCase("{\"nodes\":[{\"id\":\"a\",\"components\":[{\"type\":\"T\",\"colliderDisabled\":true,\"colliderDisabled\":false}]}]}", TestName = "Refuses duplicate collider state")]
+		[TestCase("{\"nodes\":[{\"id\":\"a\",\"components\":[{\"type\":\"T\",\"colliderDisabled\":1}]}]}", TestName = "Refuses non-boolean collider state")]
 		[TestCase("{\"nodes\":[{\"id\":\"a\",\"components\":[{\"type\":\"T\",\"refs\":{},\"refs\":{}}]}]}", TestName = "Refuses refs given twice")]
 		[TestCase("{\"nodes\":[{\"id\":\"a\"}]} x", TestName = "Refuses what follows the file's value")]
 		[TestCase("{\"nodes\":[{\"id\":\"a\"},]}", TestName = "Refuses a trailing comma")]
@@ -174,6 +190,84 @@ namespace VisualPinball.Unity.Test
 				Assert.That(PackagedItems.FindComponent(go, typeof(InputActionSoundComponent), 1), Is.Null);
 			} finally {
 				Object.DestroyImmediate(go);
+			}
+		}
+
+		[UnityTest]
+		public IEnumerator RuntimePreservesColliderStateOnActiveWalls()
+		{
+			var package = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".vpe");
+			var source = new GameObject("Table");
+			GameObject runtime = null;
+			try {
+				source.AddComponent<TableComponent>();
+				foreach (var enabled in new[] { false, true }) {
+					var wall = new GameObject(enabled ? "Rail" : "Retired Rail");
+					wall.transform.SetParent(source.transform, false);
+					wall.AddComponent<SurfaceComponent>().DragPoints = new[] {
+						new DragPointData(0f, 0f), new DragPointData(0f, 100f),
+						new DragPointData(100f, 100f), new DragPointData(100f, 0f)
+					};
+					wall.AddComponent<SurfaceColliderComponent>().enabled = enabled;
+				}
+
+				new PackageWriter(source).WritePackageSync(package);
+				var load = new RuntimePackageReader(package).ImportIntoScene();
+				while (!load.IsCompleted) yield return null;
+				runtime = load.GetAwaiter().GetResult();
+				var retired = runtime.transform.Find("Retired Rail");
+				Assert.That(retired.gameObject.activeSelf, Is.True);
+				Assert.That(retired.GetComponent<SurfaceColliderComponent>().enabled, Is.False);
+				Assert.That(runtime.transform.Find("Rail").GetComponent<SurfaceColliderComponent>().enabled, Is.True);
+			} finally {
+				if (runtime) Object.DestroyImmediate(runtime);
+				Object.DestroyImmediate(source);
+				File.Delete(package);
+			}
+		}
+
+		[UnityTest]
+		public IEnumerator EditorRestoresColliderOverridesOnPrefabInstances()
+		{
+			var name = "ColliderOverrides-" + Guid.NewGuid().ToString("N");
+			var folder = "Assets/__" + name;
+			var package = Path.Combine(Path.GetTempPath(), name + ".vpe");
+			var source = new GameObject(name);
+			var template = new GameObject("Assembly");
+			GameObject imported = null;
+			try {
+				AssetDatabase.CreateFolder("Assets", "__" + name);
+				// A magnet is itself the collidable component, without a separate collider.
+				AddChild(template, "Normally On").AddComponent<MagnetComponent>();
+				AddChild(template, "Normally Off").AddComponent<MagnetComponent>().enabled = false;
+				var prefab = PrefabUtility.SaveAsPrefabAsset(template, folder + "/Assembly.prefab");
+				source.AddComponent<TableComponent>();
+				var instance = (GameObject)PrefabUtility.InstantiatePrefab(prefab, source.transform);
+				foreach (var magnet in instance.GetComponentsInChildren<MagnetComponent>(true)) {
+					magnet.enabled = !magnet.enabled;
+					PrefabUtility.RecordPrefabInstancePropertyModifications(magnet);
+				}
+
+				new PackageWriter(source).WritePackageSync(package);
+				var import = new PackageReader(package).ImportIntoScene(name);
+				while (!import.IsCompleted) yield return null;
+				import.GetAwaiter().GetResult();
+				imported = Object.FindObjectsByType<TableComponent>(FindObjectsInactive.Include)
+					.Single(table => table.gameObject != source).gameObject;
+				var magnets = imported.GetComponentsInChildren<MagnetComponent>(true);
+				Assert.That(magnets, Has.Length.EqualTo(2));
+				foreach (var magnet in magnets) {
+					var original = PrefabUtility.GetCorrespondingObjectFromSource(magnet);
+					Assert.That(original, Is.Not.Null);
+					Assert.That(magnet.enabled, Is.Not.EqualTo(original.enabled), magnet.name);
+				}
+			} finally {
+				if (imported) Object.DestroyImmediate(imported);
+				Object.DestroyImmediate(source);
+				Object.DestroyImmediate(template);
+				AssetDatabase.DeleteAsset(folder);
+				AssetDatabase.DeleteAsset("Assets/Resources/" + name);
+				File.Delete(package);
 			}
 		}
 
