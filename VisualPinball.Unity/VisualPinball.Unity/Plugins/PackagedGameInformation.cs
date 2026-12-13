@@ -84,6 +84,46 @@ namespace VisualPinball.Unity
 				Wires = Read<WireMapping>(PackageApi.WiresFile),
 			};
 		}, cancellation);
+		/// <summary>
+		/// Reads the numbers a table package's gamelogic engine drives the table's mappings by where their ids are not numbers, such
+		/// as the flipper coils older PinMAME tables name <c>c_flipper_lower_right</c>, on a worker thread and without loading the
+		/// table. Ids that are numbers are not looked up: the engine drives them by that number. Safe to call from any thread.
+		/// </summary>
+		/// <remarks>
+		/// The engine is the one the Player runs: the first component of the table's root object (the manifest's root node) that a
+		/// registered <see cref="IPackagedMappingNumberReader"/> understands (see <see cref="PackagedMappingNumberReaders"/>).
+		/// Nothing is cached.
+		/// </remarks>
+		/// <param name="path">Path of the table package; a relative path is resolved against the current directory.</param>
+		/// <param name="cancellation">Cancels the read.</param>
+		/// <returns>The lookup, which finds no number when no reader knows the root's engine. Errors opening or reading the file
+		/// fault the task.</returns>
+		/// <exception cref="OperationCanceledException"><paramref name="cancellation"/> was cancelled.</exception>
+		public static Task<MappingNumberLookup> ReadMappingNumbersAsync(string path, CancellationToken cancellation = default) => Task.Run(() => {
+			using (var storage = PackageApi.StorageManager.OpenStorage(Path.GetFullPath(path), cancellation)) {
+				var root = VpePackageManifestIo.TryRead(storage)?.RootNodeId;
+				if (!string.IsNullOrEmpty(root)) {
+					byte[] empty = null;
+					foreach (var node in PackagedItems.Read(storage.GetFolder(PackageApi.TableFolder))) {
+						cancellation.ThrowIfCancellationRequested();
+						if (node.Id != root) continue;
+						foreach (var component in node.Components) {
+							var reader = PackagedMappingNumberReaders.Find(component.Type);
+							if (reader == null) continue;
+							// a component written without data is an empty object to its reader
+							var lookup = reader.Read(component.Data ?? (empty ??= PackageApi.Packer.Empty));
+							if (lookup != null) return lookup;
+						}
+					}
+				}
+			}
+			MappingNumberLookup none = (PluginGameOutputKind kind, string id, out int number) => {
+				number = 0;
+				return false;
+			};
+			return none;
+		}, cancellation);
+
 		private static GameIdentity Read(string path, CancellationToken cancellation)
 		{
 			path = Path.GetFullPath(path);

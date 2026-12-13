@@ -67,6 +67,7 @@ namespace VisualPinball.Unity
 			HostManaged = false;
 			PlayerPluginRegistry.Reset();
 			PackagedGameIdentityReaders.Reset();
+			PackagedMappingNumberReaders.Reset();
 		}
 	}
 }
