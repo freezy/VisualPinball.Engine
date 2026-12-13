@@ -24,7 +24,9 @@ using System.Text;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using UnityEditor;
+using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 using UnityEngine.TestTools;
 using VisualPinball.Engine.Math;
 using VisualPinball.Unity.Editor;
@@ -235,6 +237,7 @@ namespace VisualPinball.Unity.Test
 			var source = new GameObject(name);
 			var template = new GameObject("Assembly");
 			GameObject imported = null;
+			var scene = default(Scene);
 			try {
 				AssetDatabase.CreateFolder("Assets", "__" + name);
 				// A magnet is itself the collidable component, without a separate collider.
@@ -254,7 +257,20 @@ namespace VisualPinball.Unity.Test
 				import.GetAwaiter().GetResult();
 				imported = Object.FindObjectsByType<TableComponent>(FindObjectsInactive.Include)
 					.Single(table => table.gameObject != source).gameObject;
-				var magnets = imported.GetComponentsInChildren<MagnetComponent>(true);
+				foreach (var magnet in imported.GetComponentsInChildren<MagnetComponent>(true)) {
+					var original = PrefabUtility.GetCorrespondingObjectFromSource(magnet);
+					Assert.That(PrefabUtility.GetPropertyModifications(magnet)
+						.Any(mod => mod.target == original && mod.propertyPath == "m_Enabled"), Is.True, magnet.name);
+				}
+
+				// Check the persisted values without replacing the test runner's scene.
+				var scenePath = folder + "/Imported.unity";
+				Object.DestroyImmediate(source);
+				Object.DestroyImmediate(template);
+				Assert.That(EditorSceneManager.SaveScene(imported.scene, scenePath, true), Is.True);
+				scene = EditorSceneManager.OpenPreviewScene(scenePath);
+				var magnets = scene.GetRootGameObjects().Single(go => go.GetComponent<TableComponent>())
+					.GetComponentsInChildren<MagnetComponent>(true);
 				Assert.That(magnets, Has.Length.EqualTo(2));
 				foreach (var magnet in magnets) {
 					var original = PrefabUtility.GetCorrespondingObjectFromSource(magnet);
@@ -263,8 +279,9 @@ namespace VisualPinball.Unity.Test
 				}
 			} finally {
 				if (imported) Object.DestroyImmediate(imported);
-				Object.DestroyImmediate(source);
-				Object.DestroyImmediate(template);
+				if (scene.IsValid()) EditorSceneManager.ClosePreviewScene(scene);
+				if (source) Object.DestroyImmediate(source);
+				if (template) Object.DestroyImmediate(template);
 				AssetDatabase.DeleteAsset(folder);
 				AssetDatabase.DeleteAsset("Assets/Resources/" + name);
 				File.Delete(package);
