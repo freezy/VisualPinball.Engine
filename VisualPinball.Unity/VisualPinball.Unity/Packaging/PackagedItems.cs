@@ -64,11 +64,18 @@ namespace VisualPinball.Unity
 			/// <summary>The component is disabled independently of its GameObject.</summary>
 			public bool ColliderDisabled;
 
-			public void RestoreColliderState(Component component)
+			/// <returns>True if the enabled state changed and may need a prefab override.</returns>
+			public bool RestoreColliderState(Component component)
 			{
-				if (component is ICollidableComponent && component is Behaviour collider) {
-					collider.enabled = !ColliderDisabled;
+				if (component is not ICollidableComponent || component is not Behaviour collider) {
+					return false;
 				}
+				var enabled = !ColliderDisabled;
+				if (collider.enabled == enabled) {
+					return false;
+				}
+				collider.enabled = enabled;
+				return true;
 			}
 
 			/// <summary>What <see cref="IPackable.Pack"/> returned. Null stands for an empty object.</summary>

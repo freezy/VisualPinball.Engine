@@ -445,7 +445,9 @@ namespace VisualPinball.Unity.Editor
 					if (!comp) {
 						throw new Exception($"Cannot create component {entry.Type} on '{go.name}'.");
 					}
-					entry.RestoreColliderState(comp);
+					if (entry.RestoreColliderState(comp) && PrefabUtility.IsPartOfPrefabInstance(comp)) {
+						PrefabUtility.RecordPrefabInstancePropertyModifications(comp);
+					}
 					var data = entry.Data ?? empty;
 					if (comp is IPackable packable) {
 						packable.Unpack(data);
