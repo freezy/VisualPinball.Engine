@@ -26,6 +26,17 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void NativePollAccountsForClockReadDurationAndRejectsPreemption()
+		{
+			const NativeInputApi.InputAction action = NativeInputApi.InputAction.LeftFlipper;
+			var press = InputLatencyTracker.PendingPress.FromNativePoll(action, 200, 1000, 1020);
+			Assert.That(press.Consume(1019, 2000), Is.Zero);
+			Assert.That(press.Consume(1020, 2000), Is.EqualTo(1190));
+			var interrupted = InputLatencyTracker.PendingPress.FromNativePoll(action, 90_000, 100_000, 120_000);
+			Assert.That(interrupted.Consume(120_000, 125_000), Is.Zero);
+		}
+
+		[Test]
 		public void StaleOrReleasedPressDoesNotCount()
 		{
 			var press = new InputLatencyTracker.PendingPress(NativeInputApi.InputAction.LeftFlipper, 1000, 1200);
@@ -41,7 +52,8 @@ namespace VisualPinball.Unity.Test
 		[TestCase(false)]
 		public void ReleasingAnotherButtonOnTheSameSideKeepsTheLatestPress(bool native)
 		{
-			InputLatencyTracker.Reset();
+			long now = 1000;
+			InputLatencyTracker.Reset(() => now);
 			try {
 				if (native) {
 					InputLatencyTracker.RecordInputPolled(NativeInputApi.InputAction.UpperLeftFlipper, true, 0);
@@ -52,10 +64,9 @@ namespace VisualPinball.Unity.Test
 					InputLatencyTracker.RecordSwitchInputDispatched("s_flipper_upper_right", true);
 					InputLatencyTracker.RecordSwitchInputDispatched("s_flipper_lower_right", false);
 				}
-				var before = VpeClock.NowUsec;
-				Assert.That(System.Threading.SpinWait.SpinUntil(() => VpeClock.NowUsec > before, 50), Is.True);
-				InputLatencyTracker.RecordFlipperVisualMovement(left: native, snapshotUsec: long.MaxValue);
-				Assert.That(InputLatencyTracker.SampleFlipperLatencyMs(), Is.GreaterThan(0));
+				now += 3000;
+				InputLatencyTracker.RecordFlipperVisualMovement(left: native, snapshotUsec: now);
+				Assert.That(InputLatencyTracker.SampleFlipperLatencyMs(), Is.EqualTo(3f));
 			} finally {
 				InputLatencyTracker.Reset();
 			}
@@ -69,14 +80,16 @@ namespace VisualPinball.Unity.Test
 			try {
 				var flipper = root.AddComponent<FlipperComponent>();
 				flipper.UpdateAnimationValue(0.5f);
-				InputLatencyTracker.Reset();
+				long now = 1000;
+				InputLatencyTracker.Reset(() => now);
 				InputLatencyTracker.RecordInputPolled(NativeInputApi.InputAction.LeftFlipper, true, 0);
-				flipper.UpdateAnimationValue(0.4f, 0, long.MaxValue);
-				flipper.UpdateAnimationValue(0.5f, -1, long.MaxValue);
-				flipper.UpdateAnimationValue(0.6f, 1, long.MaxValue);
+				now += 3000;
+				flipper.UpdateAnimationValue(0.4f, 0, now);
+				flipper.UpdateAnimationValue(0.5f, -1, now);
+				flipper.UpdateAnimationValue(0.6f, 1, now);
 				Assert.That(InputLatencyTracker.SampleFlipperLatencyMs(), Is.Zero);
-				flipper.UpdateAnimationValue(0.3f, -1, long.MaxValue);
-				Assert.That(InputLatencyTracker.SampleFlipperLatencyMs(), Is.GreaterThan(0));
+				flipper.UpdateAnimationValue(0.3f, -1, now);
+				Assert.That(InputLatencyTracker.SampleFlipperLatencyMs(), Is.EqualTo(3f));
 			} finally {
 				InputLatencyTracker.Reset();
 				Object.DestroyImmediate(root);

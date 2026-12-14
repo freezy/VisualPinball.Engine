@@ -65,6 +65,7 @@ namespace VisualPinball.Unity.Simulation
 			public float3 Velocity;
 			public float Radius;
 			public byte IsFrozen; // 0 = no, 1 = yes
+			public byte IsAttachedToMagnet;
 			public float3x3 Orientation; // BallOrientationForUnity
 		}
 
