@@ -19,7 +19,7 @@ namespace VisualPinball.Unity.Test
 		[Test]
 		public void PressOnlyMatchesOneSnapshotAfterDispatch()
 		{
-			var press = new InputLatencyTracker.PendingPress(1000, 1200);
+			var press = new InputLatencyTracker.PendingPress(NativeInputApi.InputAction.LeftFlipper, 1000, 1200);
 			Assert.That(press.Consume(1199, 2000), Is.Zero);
 			Assert.That(press.Consume(1200, 3000), Is.EqualTo(2000));
 			Assert.That(press.Consume(3000, 4000), Is.Zero);
@@ -28,13 +28,37 @@ namespace VisualPinball.Unity.Test
 		[Test]
 		public void StaleOrReleasedPressDoesNotCount()
 		{
-			var press = new InputLatencyTracker.PendingPress(1000, 1200);
+			var press = new InputLatencyTracker.PendingPress(NativeInputApi.InputAction.LeftFlipper, 1000, 1200);
 			Assert.That(press.Consume(2000, 101001), Is.Zero);
 			InputLatencyTracker.Reset();
 			InputLatencyTracker.RecordInputPolled(NativeInputApi.InputAction.LeftFlipper, true, 0);
 			InputLatencyTracker.RecordInputPolled(NativeInputApi.InputAction.LeftFlipper, false, 0);
 			InputLatencyTracker.RecordFlipperVisualMovement(true, long.MaxValue);
 			Assert.That(InputLatencyTracker.SampleFlipperLatencyMs(), Is.Zero);
+		}
+
+		[TestCase(true)]
+		[TestCase(false)]
+		public void ReleasingAnotherButtonOnTheSameSideKeepsTheLatestPress(bool native)
+		{
+			InputLatencyTracker.Reset();
+			try {
+				if (native) {
+					InputLatencyTracker.RecordInputPolled(NativeInputApi.InputAction.UpperLeftFlipper, true, 0);
+					InputLatencyTracker.RecordInputPolled(NativeInputApi.InputAction.LeftFlipper, true, 0);
+					InputLatencyTracker.RecordInputPolled(NativeInputApi.InputAction.UpperLeftFlipper, false, 0);
+				} else {
+					InputLatencyTracker.RecordSwitchInputDispatched("s_flipper_lower_right", true);
+					InputLatencyTracker.RecordSwitchInputDispatched("s_flipper_upper_right", true);
+					InputLatencyTracker.RecordSwitchInputDispatched("s_flipper_lower_right", false);
+				}
+				var before = VpeClock.NowUsec;
+				Assert.That(System.Threading.SpinWait.SpinUntil(() => VpeClock.NowUsec > before, 50), Is.True);
+				InputLatencyTracker.RecordFlipperVisualMovement(left: native, snapshotUsec: long.MaxValue);
+				Assert.That(InputLatencyTracker.SampleFlipperLatencyMs(), Is.GreaterThan(0));
+			} finally {
+				InputLatencyTracker.Reset();
+			}
 		}
 
 		[Test]
