@@ -118,6 +118,7 @@ namespace VisualPinball.Unity
 		private readonly int[] _snapshotSpinnerIds;
 		private readonly int[] _snapshotTriggerIds;
 		private readonly int[] _snapshotSpringHingeIds;
+		private readonly HashSet<int> _heldBallsAtUpdate = new();
 		private bool _ballSnapshotOverflowWarningIssued;
 		private bool _ownedSnapshotSuppressionWarningIssued;
 		private bool _floatSnapshotOverflowWarningIssued;
@@ -722,6 +723,7 @@ namespace VisualPinball.Unity
 						Velocity = ball.Velocity,
 						Radius = ball.Radius,
 						IsFrozen = ball.IsFrozen ? (byte)1 : (byte)0,
+						IsAttachedToMagnet = ball.AttachedMagnetId != 0 ? (byte)1 : (byte)0,
 						Orientation = ball.BallOrientationForUnity
 					};
 					ballCount++;
@@ -922,14 +924,22 @@ namespace VisualPinball.Unity
 			var previous = _ctx.SimulationState.PeekReadBuffer().PublishSequence;
 			ref readonly var snapshot = ref _ctx.SimulationState.AcquireReadBuffer();
 			if (snapshot.PublishSequence == previous) return;
-			ApplyBallMovements(in snapshot);
+			ApplyBallMovements(in snapshot, late: true);
 			ApplyFlipperMovements(in snapshot);
 		}
 
-		private void ApplyBallMovements(in SimulationState.Snapshot snapshot)
+		private void ApplyBallMovements(in SimulationState.Snapshot snapshot, bool late = false)
 		{
+			if (!late) _heldBallsAtUpdate.Clear();
 			for (var i = 0; i < snapshot.BallCount; i++) {
 				var bs = snapshot.BallSnapshots[i];
+				// Keep a captured ball with its hinge across capture and release.
+				// Applying hinge animations here would also fire angle switches during rendering.
+				if (late) {
+					if (bs.IsAttachedToMagnet != 0 || _heldBallsAtUpdate.Contains(bs.Id)) continue;
+				} else if (bs.IsAttachedToMagnet != 0) {
+					_heldBallsAtUpdate.Add(bs.Id);
+				}
 				if (bs.IsFrozen != 0) continue;
 				if (_ctx.BallComponents.TryGetValue(bs.Id, out var ballComponent)) {
 					var ballState = new BallState {

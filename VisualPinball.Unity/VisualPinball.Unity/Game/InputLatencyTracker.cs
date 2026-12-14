@@ -21,6 +21,8 @@ namespace VisualPinball.Unity
 		private static int _count;
 		private static float _lastMs;
 		private static bool _nativeClockAvailable = true;
+		private static Func<long> _clockOverride;
+		private static long NowUsec => _clockOverride?.Invoke() ?? VpeClock.NowUsec;
 
 		internal struct PendingPress
 		{
@@ -37,6 +39,15 @@ namespace VisualPinball.Unity
 				_dispatch = dispatch;
 			}
 
+			internal static PendingPress FromNativePoll(InputAction action, long age, long before, long after)
+			{
+				// The native observation happened somewhere in this interval. Reject
+				// preemption and keep midpoint uncertainty below half a 0.1 ms display unit.
+				var span = after - before;
+				if (span < 0 || span >= 100 || age < 0 || age > MaxLatencyUsec) return default;
+				return new PendingPress(action, before + span / 2 - age, after);
+			}
+
 			internal long Consume(long snapshot, long now)
 			{
 				if (_dispatch == 0 || snapshot < _dispatch) return 0;
@@ -46,9 +57,10 @@ namespace VisualPinball.Unity
 			}
 		}
 
-		internal static void Reset()
+		internal static void Reset(Func<long> clockOverride = null)
 		{
 			lock (LockObj) {
+				_clockOverride = clockOverride;
 				_left = _right = default;
 				_sumUsec = _lastMovementUsec = 0;
 				_count = 0;
@@ -81,24 +93,25 @@ namespace VisualPinball.Unity
 				pending = default;
 				// Subtract timestamps only within the same clock. The snapshot and
 				// visual timestamps both use VpeClock, regardless of the native epoch.
-				long pollAge = 0;
 				if (nativeTimestamp > 0 && _nativeClockAvailable) {
 					try {
-						pollAge = NativeInputApi.VpeGetTimestampUsec() - nativeTimestamp;
-						if (pollAge < 0 || pollAge > PendingPress.MaxLatencyUsec) return;
+						var before = NowUsec;
+						var age = NativeInputApi.VpeGetTimestampUsec() - nativeTimestamp;
+						pending = PendingPress.FromNativePoll(action, age, before, NowUsec);
+						return;
 					} catch (Exception e) when (e is DllNotFoundException || e is EntryPointNotFoundException || e is TypeLoadException) {
 						_nativeClockAvailable = false;
 					}
 				}
-				var now = VpeClock.NowUsec;
-				pending = new PendingPress(action, now - pollAge, now);
+				var now = NowUsec;
+				pending = new PendingPress(action, now, now);
 			}
 		}
 
 		internal static void RecordFlipperVisualMovement(bool left, long snapshotUsec)
 		{
 			lock (LockObj) {
-				var now = VpeClock.NowUsec;
+				var now = NowUsec;
 				var elapsed = left ? _left.Consume(snapshotUsec, now) : _right.Consume(snapshotUsec, now);
 				if (elapsed == 0) return;
 				// The stats overlay may have been closed since the previous shot.
@@ -120,7 +133,7 @@ namespace VisualPinball.Unity
 					_sumUsec = 0;
 					_count = 0;
 				}
-				return VpeClock.NowUsec - _lastMovementUsec <= DisplayDurationUsec ? _lastMs : 0;
+				return NowUsec - _lastMovementUsec <= DisplayDurationUsec ? _lastMs : 0;
 			}
 		}
 	}

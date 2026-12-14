@@ -120,6 +120,40 @@ namespace VisualPinball.Unity.Test
 			Assert.That(ball.transform.localPosition, Is.EqualTo(Vector3.zero), "Same publication should be skipped");
 		}
 
+		[TestCase(0, 2)] // capture
+		[TestCase(2, 2)] // held
+		[TestCase(2, 0)] // release
+		public void LateRefreshKeepsHeldBallWithItsOwner(int initialMagnet, int newerMagnet)
+		{
+			using var fixture = new EngineThreadingFixture("Late refresh with magnet");
+			using var state = new SimulationState();
+			var context = fixture.Context;
+			context.SimulationState = state;
+			context.UseExternalTiming = true;
+			var ball = new GameObject("Ball");
+			ball.transform.SetParent(fixture.Root.transform);
+			context.BallComponents.Add(1, ball.AddComponent<BallComponent>());
+
+			void Publish(int magnet, float x)
+			{
+				context.BallStates.Ref[1] = new BallState {
+					Id = 1, Position = new float3(x, 100, 30), BallOrientationForUnity = float3x3.identity,
+					AttachedMagnetId = magnet
+				};
+				fixture.Threading.SnapshotAnimations(ref state.GetWriteBuffer());
+				state.PublishWriteBuffer();
+			}
+
+			Publish(initialMagnet, 100);
+			fixture.Threading.ApplyMovements();
+			var original = ball.transform.localPosition;
+			Publish(newerMagnet, 200);
+			fixture.Threading.RefreshPlayfieldMovements();
+			Assert.That(ball.transform.localPosition, Is.EqualTo(original));
+			fixture.Threading.ApplyMovements();
+			Assert.That(ball.transform.localPosition, Is.Not.EqualTo(original));
+		}
+
 		[Test]
 		public void PhysicsStateSizeIsCompactWithoutInlineCabinetState()
 		{
