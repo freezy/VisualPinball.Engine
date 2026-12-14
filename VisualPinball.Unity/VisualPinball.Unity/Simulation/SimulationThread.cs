@@ -935,8 +935,8 @@ namespace VisualPinball.Unity.Simulation
 			// managed Input System would otherwise own, which native polling bypasses.
 			DispatchInputActionWires(actionIndex, isPressed);
 
-			if (timestampUsec.HasValue) {
-				InputLatencyTracker.RecordInputPolled((NativeInputApi.InputAction)actionIndex, isPressed, timestampUsec.Value);
+			if (timestampUsec.HasValue || !isPressed) {
+				InputLatencyTracker.RecordInputPolled((NativeInputApi.InputAction)actionIndex, isPressed, timestampUsec.GetValueOrDefault());
 			}
 
 			if (actionIndex == (int)NativeInputApi.InputAction.Tilt) {

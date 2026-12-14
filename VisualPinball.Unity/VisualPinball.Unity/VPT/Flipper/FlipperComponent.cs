@@ -475,12 +475,15 @@ namespace VisualPinball.Unity
 			_flipperApi = GetComponentInParent<Player>().TableApi.Flipper(this);
 		}
 
-		public void UpdateAnimationValue(float value)
+		public void UpdateAnimationValue(float value) => UpdateAnimationValue(value, 0, 0);
+
+		internal void UpdateAnimationValue(float value, sbyte poweredDirection, long snapshotUsec)
 		{
 			if (HasAngleChanged(_lastRotationAngle, value)) {
+				var poweredStroke = (value - _lastRotationAngle) * poweredDirection > 0;
 				_lastRotationAngle = value;
 				transform.SetLocalYRotation(value);
-				InputLatencyTracker.RecordFlipperVisualMovement(IsLeft);
+				if (poweredStroke) InputLatencyTracker.RecordFlipperVisualMovement(poweredDirection < 0, snapshotUsec);
 				OnAnimationValueChanged?.Invoke(value);
 			}
 		}

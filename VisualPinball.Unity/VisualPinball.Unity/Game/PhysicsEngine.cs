@@ -1387,10 +1387,10 @@ namespace VisualPinball.Unity
 			_kinematicTransformComponents = kinematicTransformComponents.Where(c => c.IsKinematic).ToArray();
 
 			// register frame pacing stats
+			InputLatencyTracker.Reset();
 			var stats = FindAnyObjectByType<FramePacingGraph>();
 			if (stats) {
 				long lastBusyTotalUsec = Interlocked.Read(ref _ctx.PhysicsBusyTotalUsec);
-				InputLatencyTracker.Reset();
 				stats.RegisterCustomMetric("Physics", Color.magenta, () => {
 					var totalBusyUsec = Interlocked.Read(ref _ctx.PhysicsBusyTotalUsec);
 					var deltaBusyUsec = totalBusyUsec - lastBusyTotalUsec;
@@ -1522,31 +1522,31 @@ namespace VisualPinball.Unity
 			_ctx.SimulationState = state;
 		}
 
-		/// <summary>Refresh the visual flipper angles before the playfield is culled.</summary>
+		/// <summary>Refresh ball poses and flipper angles before the playfield is culled.</summary>
 		public static bool LateFlipperSampling { get; set; }
 		internal int OctreeObjectsPerNode { get; set; } = PhysicsStaticBroadPhase.DefaultOctreeObjectsPerNode;
 		internal int OctreeMaxDepth { get; set; } = PhysicsStaticBroadPhase.DefaultOctreeMaxDepth;
 		internal int KinematicOctreeObjectsPerNode { get; set; } = PhysicsStaticBroadPhase.DefaultOctreeObjectsPerNode;
 		internal int KinematicOctreeMaxDepth { get; set; } = PhysicsStaticBroadPhase.DefaultOctreeMaxDepth;
-		private int _lastFlipperRenderFrame = -1;
+		private int _lastPlayfieldRenderFrame = -1;
 
 		[RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
 		private static void ResetLateFlipperSampling() => LateFlipperSampling = false;
 
 		private void OnEnable()
 		{
-			_lastFlipperRenderFrame = -1;
-			RenderPipelineManager.beginContextRendering += RefreshFlippersForRender;
+			_lastPlayfieldRenderFrame = -1;
+			RenderPipelineManager.beginContextRendering += RefreshPlayfieldForRender;
 		}
 
-		private void RefreshFlippersForRender(ScriptableRenderContext context, List<Camera> cameras)
+		private void RefreshPlayfieldForRender(ScriptableRenderContext context, List<Camera> cameras)
 		{
-			if (!LateFlipperSampling || _lastFlipperRenderFrame == Time.frameCount || !_ctx.UseExternalTiming) return;
+			if (!LateFlipperSampling || _lastPlayfieldRenderFrame == Time.frameCount || !_ctx.UseExternalTiming) return;
 
 			foreach (var camera in cameras) {
 				if (camera && camera.cameraType == CameraType.Game && camera.targetDisplay == 0 && camera.targetTexture == null) {
-					_lastFlipperRenderFrame = Time.frameCount;
-					_threading?.RefreshFlipperMovements();
+					_lastPlayfieldRenderFrame = Time.frameCount;
+					_threading?.RefreshPlayfieldMovements();
 					break;
 				}
 			}
@@ -1620,7 +1620,7 @@ namespace VisualPinball.Unity
 
 		private void OnDisable()
 		{
-			RenderPipelineManager.beginContextRendering -= RefreshFlippersForRender;
+			RenderPipelineManager.beginContextRendering -= RefreshPlayfieldForRender;
 			if (_ctx == null || !_ctx.UseExternalTiming) {
 				return;
 			}
