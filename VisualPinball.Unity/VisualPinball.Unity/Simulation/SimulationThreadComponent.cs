@@ -587,12 +587,12 @@ namespace VisualPinball.Unity.Simulation
 		}
 
 		/// <summary>
-		/// The measured input-to-on-screen latency in milliseconds (input poll to flipper visual movement),
-		/// averaged over the calls since the last sample. Returns 0 until the first flipper press is observed.
+		/// Mean milliseconds from input to the first powered flipper transform update.
+		/// Returns zero without a recent sample. Excludes rendering and presentation.
 		/// Works for any table with flippers (independent of the gamelogic engine's coil-latency stats).
 		/// Main-thread only.
 		/// </summary>
-		public float SampleInputLatencyMs() => InputLatencyTracker.SampleFlipperLatencyMs(false);
+		public float SampleInputLatencyMs() => InputLatencyTracker.SampleFlipperLatencyMs();
 
 		/// <summary>
 		/// Lists native input devices that can be mapped to nudge sensors.

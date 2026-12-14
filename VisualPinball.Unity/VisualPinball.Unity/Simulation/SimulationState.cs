@@ -76,6 +76,8 @@ namespace VisualPinball.Unity.Simulation
 		{
 			public int ItemId;
 			public float Value;
+			// Sign of the powered stroke. Zero for unpowered flippers and other animations.
+			public sbyte PoweredDirection;
 		}
 
 		/// <summary>

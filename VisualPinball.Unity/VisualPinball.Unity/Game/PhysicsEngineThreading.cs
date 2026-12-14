@@ -753,7 +753,8 @@ namespace VisualPinball.Unity
 				var itemId = _snapshotFlipperIds[i];
 				ref var s = ref _ctx.FlipperStates.Ref.GetValueByRef(itemId);
 				snapshot.FloatAnimations[floatCount++] = new SimulationState.FloatAnimation {
-					ItemId = itemId, Value = s.Movement.Angle
+					ItemId = itemId, Value = s.Movement.Angle,
+					PoweredDirection = (sbyte)(s.Solenoid.Value ? (s.Velocity.Direction ? 1 : -1) : 0)
 				};
 			}
 
@@ -913,32 +914,20 @@ namespace VisualPinball.Unity
 			}
 		}
 
-		internal void RefreshFlipperMovements()
+		internal void RefreshPlayfieldMovements()
 		{
-			if (!_ctx.IsInitialized || _ctx.SimulationState == null || _snapshotFlipperIds.Length == 0) return;
+			if (!_ctx.IsInitialized || _ctx.SimulationState == null) return;
 
-			// The snapshot writer puts flippers before other float animations. Keep the regular
-			// Update pass for gameplay consumers and refresh only the flipper visuals here.
+			// Take both sides of a contact from one tick, without replaying unrelated animations.
+			var previous = _ctx.SimulationState.PeekReadBuffer().PublishSequence;
 			ref readonly var snapshot = ref _ctx.SimulationState.AcquireReadBuffer();
-			var count = System.Math.Min(_snapshotFlipperIds.Length, snapshot.FloatAnimationCount);
-			for (var i = 0; i < count; i++) {
-				var animation = snapshot.FloatAnimations[i];
-				if (_ctx.FloatAnimatedComponents.TryGetValue(animation.ItemId, out var emitter) && emitter is FlipperComponent flipper) {
-					flipper.UpdateAnimationValue(animation.Value);
-				}
-			}
+			if (snapshot.PublishSequence == previous) return;
+			ApplyBallMovements(in snapshot);
+			ApplyFlipperMovements(in snapshot);
 		}
 
-		/// <summary>
-		/// Apply visual updates from a triple-buffer snapshot.
-		/// </summary>
-		/// <remarks>
-		/// <b>Thread:</b> Main thread only. Lock-free.<br/>
-		/// The single-threaded path uses <see cref="ApplyAllMovements"/> instead.
-		/// </remarks>
-		private void ApplyMovementsFromSnapshot(in SimulationState.Snapshot snapshot)
+		private void ApplyBallMovements(in SimulationState.Snapshot snapshot)
 		{
-			// Balls
 			for (var i = 0; i < snapshot.BallCount; i++) {
 				var bs = snapshot.BallSnapshots[i];
 				if (bs.IsFrozen != 0) continue;
@@ -954,9 +943,33 @@ namespace VisualPinball.Unity
 					ballComponent.Move(ballState);
 				}
 			}
+		}
 
-			// Float animations
-			for (var i = 0; i < snapshot.FloatAnimationCount; i++) {
+		private int ApplyFlipperMovements(in SimulationState.Snapshot snapshot)
+		{
+			// The snapshot writer puts flippers before other float animations.
+			var count = System.Math.Min(_snapshotFlipperIds.Length, snapshot.FloatAnimationCount);
+			for (var i = 0; i < count; i++) {
+				var animation = snapshot.FloatAnimations[i];
+				if (_ctx.FloatAnimatedComponents.TryGetValue(animation.ItemId, out var emitter) && emitter is FlipperComponent flipper) {
+					flipper.UpdateAnimationValue(animation.Value, animation.PoweredDirection, snapshot.RealTimeUsec);
+				}
+			}
+			return count;
+		}
+
+		/// <summary>
+		/// Apply visual updates from a triple-buffer snapshot.
+		/// </summary>
+		/// <remarks>
+		/// <b>Thread:</b> Main thread only. Lock-free.<br/>
+		/// The single-threaded path uses <see cref="ApplyAllMovements"/> instead.
+		/// </remarks>
+		private void ApplyMovementsFromSnapshot(in SimulationState.Snapshot snapshot)
+		{
+			ApplyBallMovements(in snapshot);
+			var flipperCount = ApplyFlipperMovements(in snapshot);
+			for (var i = flipperCount; i < snapshot.FloatAnimationCount; i++) {
 				var anim = snapshot.FloatAnimations[i];
 				if (_ctx.FloatAnimatedComponents.TryGetValue(anim.ItemId, out var emitter)) {
 					emitter.UpdateAnimationValue(anim.Value);

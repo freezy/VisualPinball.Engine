@@ -23,6 +23,7 @@ using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
 using Unity.Mathematics;
 using UnityEngine;
+using VisualPinball.Unity.Simulation;
 using Object = UnityEngine.Object;
 using Random = Unity.Mathematics.Random;
 
@@ -83,6 +84,40 @@ namespace VisualPinball.Unity.Test
 				Context.Dispose();
 				Object.DestroyImmediate(Root);
 			}
+		}
+
+		[Test]
+		public void LateRefreshTakesBallsAndPoweredFlippersFromOneNewSnapshot()
+		{
+			using var fixture = new EngineThreadingFixture("Late refresh");
+			using var state = new SimulationState();
+			var context = fixture.Context;
+			context.SimulationState = state;
+			var ball = new GameObject("Ball");
+			ball.transform.SetParent(fixture.Root.transform);
+			context.BallComponents.Add(1, ball.AddComponent<BallComponent>());
+			var flipper = fixture.Root.AddComponent<FlipperComponent>();
+			context.FlipperStates.Ref.TryAdd(2, default);
+			context.FloatAnimatedComponents.Add(2, flipper);
+			var threading = new PhysicsEngineThreading(fixture.Engine, context, null, Array.Empty<IKinematicTransformComponent>(), float4x4.identity);
+
+			ref var snapshot = ref state.GetWriteBuffer();
+			snapshot.BallCount = 1;
+			snapshot.BallSnapshots[0] = new SimulationState.BallSnapshot {
+				Id = 1, Position = new float3(100, 100, 30), Orientation = float3x3.identity
+			};
+			snapshot.FloatAnimationCount = 1;
+			snapshot.FloatAnimations[0] = new SimulationState.FloatAnimation { ItemId = 2, Value = -0.5f, PoweredDirection = -1 };
+			var angle = 0f;
+			flipper.OnAnimationValueChanged += value => angle = value;
+			state.PublishWriteBuffer();
+			threading.RefreshPlayfieldMovements();
+			Assert.That(ball.transform.localPosition, Is.Not.EqualTo(Vector3.zero));
+			Assert.That(angle, Is.EqualTo(-0.5f));
+
+			ball.transform.localPosition = Vector3.zero;
+			threading.RefreshPlayfieldMovements();
+			Assert.That(ball.transform.localPosition, Is.EqualTo(Vector3.zero), "Same publication should be skipped");
 		}
 
 		[Test]
