@@ -6,6 +6,7 @@
 
 using System;
 using VisualPinball.Unity.Simulation;
+using InputAction = VisualPinball.Unity.Simulation.NativeInputApi.InputAction;
 
 namespace VisualPinball.Unity
 {
@@ -27,9 +28,11 @@ namespace VisualPinball.Unity
 			// never energized a coil (e.g. a press during attract mode).
 			internal const long MaxLatencyUsec = 100_000;
 			private readonly long _start, _dispatch;
+			internal readonly InputAction Action;
 
-			internal PendingPress(long start, long dispatch)
+			internal PendingPress(InputAction action, long start, long dispatch)
 			{
+				Action = action;
 				_start = start;
 				_dispatch = dispatch;
 			}
@@ -54,40 +57,28 @@ namespace VisualPinball.Unity
 			}
 		}
 
-		internal static void RecordInputPolled(NativeInputApi.InputAction action, bool pressed, long timestampUsec)
-		{
-			switch (action) {
-				case NativeInputApi.InputAction.LeftFlipper:
-				case NativeInputApi.InputAction.UpperLeftFlipper:
-					Record(true, pressed, timestampUsec);
-					break;
-				case NativeInputApi.InputAction.RightFlipper:
-				case NativeInputApi.InputAction.UpperRightFlipper:
-					Record(false, pressed, timestampUsec);
-					break;
-			}
-		}
-
 		internal static void RecordSwitchInputDispatched(string switchId, bool isClosed)
 		{
 			switch (switchId) {
-				case "s_flipper_lower_left":
-				case "s_flipper_upper_left":
-					Record(true, isClosed, 0);
-					break;
-				case "s_flipper_lower_right":
-				case "s_flipper_upper_right":
-					Record(false, isClosed, 0);
-					break;
+				case "s_flipper_lower_left": RecordInputPolled(InputAction.LeftFlipper, isClosed, 0); break;
+				case "s_flipper_upper_left": RecordInputPolled(InputAction.UpperLeftFlipper, isClosed, 0); break;
+				case "s_flipper_lower_right": RecordInputPolled(InputAction.RightFlipper, isClosed, 0); break;
+				case "s_flipper_upper_right": RecordInputPolled(InputAction.UpperRightFlipper, isClosed, 0); break;
 			}
 		}
 
-		private static void Record(bool left, bool pressed, long nativeTimestamp)
+		internal static void RecordInputPolled(InputAction action, bool pressed, long nativeTimestamp)
 		{
+			var left = action is InputAction.LeftFlipper or InputAction.UpperLeftFlipper;
+			if (!left && action is not (InputAction.RightFlipper or InputAction.UpperRightFlipper)) return;
+
 			lock (LockObj) {
 				ref var pending = ref (left ? ref _left : ref _right);
+				if (!pressed) {
+					if (pending.Action == action) pending = default;
+					return;
+				}
 				pending = default;
-				if (!pressed) return;
 				// Subtract timestamps only within the same clock. The snapshot and
 				// visual timestamps both use VpeClock, regardless of the native epoch.
 				long pollAge = 0;
@@ -100,7 +91,7 @@ namespace VisualPinball.Unity
 					}
 				}
 				var now = VpeClock.NowUsec;
-				pending = new PendingPress(now - pollAge, now);
+				pending = new PendingPress(action, now - pollAge, now);
 			}
 		}
 
