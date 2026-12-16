@@ -265,17 +265,24 @@ namespace VisualPinball.Unity
 		/// Expands 5-6-5 dots into the RGB24 texture, bottom row first, each channel's top bits repeated into its low ones so
 		/// that full intensity stays 255.
 		/// </summary>
-		internal static void CopyRgb565Frame(byte[] frame, int width, int height, NativeArray<byte> textureData)
+		internal static unsafe void CopyRgb565Frame(byte[] frame, int width, int height, NativeArray<byte> textureData)
 		{
-			for (var y = 0; y < height; y++) {
-				var src = (height - y - 1) * width * 2;
-				var dst = y * width * 3;
-				for (var x = 0; x < width; x++, src += 2, dst += 3) {
-					var v = frame[src] | frame[src + 1] << 8;
-					int r = v >> 11, g = (v >> 5) & 0x3f, b = v & 0x1f;
-					textureData[dst] = (byte)(r << 3 | r >> 2);
-					textureData[dst + 1] = (byte)(g << 2 | g >> 4);
-					textureData[dst + 2] = (byte)(b << 3 | b >> 2);
+			if (frame.Length < width * height * 2 || textureData.Length < width * height * 3) {
+				throw new ArgumentException($"Frame or texture is too small for {width}x{height} dots.");
+			}
+			// raw pointers: a video display has a million dots, too many for checked access in every frame
+			fixed (byte* framePtr = frame) {
+				var texturePtr = (byte*)textureData.GetUnsafePtr();
+				for (var y = 0; y < height; y++) {
+					var src = framePtr + (height - y - 1) * width * 2;
+					var dst = texturePtr + y * width * 3;
+					for (var x = 0; x < width; x++, src += 2, dst += 3) {
+						var v = src[0] | src[1] << 8;
+						int r = v >> 11, g = (v >> 5) & 0x3f, b = v & 0x1f;
+						dst[0] = (byte)(r << 3 | r >> 2);
+						dst[1] = (byte)(g << 2 | g >> 4);
+						dst[2] = (byte)(b << 3 | b >> 2);
+					}
 				}
 			}
 		}
