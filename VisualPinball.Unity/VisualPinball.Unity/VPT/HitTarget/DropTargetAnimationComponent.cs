@@ -73,6 +73,7 @@ namespace VisualPinball.Unity
 		private bool _dropScheduled;
 		private float _rotationElapsed;
 		private float _dropElapsed;
+		private float _resetStartY;
 		private float _resetElapsed;
 		private float _dropDistanceWorld;
 
@@ -113,12 +114,17 @@ namespace VisualPinball.Unity
 
 		private void OnReset()
 		{
-			if (_isAnimating) {
+			if (_isResetting) {
 				return;
+			}
+
+			if (_isRotating) {
+				transform.SetLocalXRotation(0f);
 			}
 
 			_isAnimating = true;
 			_isResetting = true;
+			_resetStartY = transform.localPosition.y;
 			_resetElapsed = 0f;
 			_isRotating = false;
 			_isDropping = false;
@@ -209,7 +215,7 @@ namespace VisualPinball.Unity
 			_resetElapsed += Time.deltaTime;
 			if (_resetElapsed < PullUpDuration) {
 				var f = PullUpAnimationCurve.Evaluate(_resetElapsed / PullUpDuration);
-				SetLocalY(_startPos - _dropDistanceWorld + f * _dropDistanceWorld);
+				SetLocalY(math.lerp(_resetStartY, _startPos, f));
 				return;
 			}
 
