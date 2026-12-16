@@ -159,14 +159,14 @@ namespace VisualPinball.Unity
 			var colliderComponent = GetComponent<DropTargetColliderComponent>();
 			var animationComponent = GetComponentInChildren<DropTargetAnimationComponentLegacy>();
 
-			var staticData = colliderComponent && animationComponent
-				? new DropTargetStaticState {
-					Speed = animationComponent.Speed,
-					RaiseDelay = animationComponent.RaiseDelay,
-					UseHitEvent = colliderComponent.UseHitEvent,
-				} : default;
+			var hasLegacyAnimation = colliderComponent && animationComponent;
+			var staticData = new DropTargetStaticState {
+				Speed = hasLegacyAnimation ? animationComponent.Speed : 0f,
+				RaiseDelay = hasLegacyAnimation ? animationComponent.RaiseDelay : 0f,
+				UseHitEvent = colliderComponent && colliderComponent.UseHitEvent,
+			};
 
-			var animationData = colliderComponent && animationComponent
+			var animationData = hasLegacyAnimation
 				? new DropTargetAnimationState {
 					IsDropped = animationComponent.IsDropped,
 					MoveDown = !animationComponent.IsDropped,
