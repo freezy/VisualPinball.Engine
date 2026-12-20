@@ -49,6 +49,7 @@ namespace VisualPinball.Unity
 		internal NativeParallelHashMap<int, UnifiedWire> Wires;
 		internal NativeList<int> MovingWires;
 		internal NativeList<int> MovingCaps;
+		internal UnifiedZones Zones;
 		internal NativeList<UnifiedContact> Current, Previous;
 
 		internal UnifiedWorkspace(Allocator allocator)
@@ -66,6 +67,7 @@ namespace VisualPinball.Unity
 			Wires = new NativeParallelHashMap<int, UnifiedWire>(4, allocator);
 			MovingWires = new NativeList<int>(4, allocator);
 			MovingCaps = new NativeList<int>(4, allocator);
+			Zones = new UnifiedZones(allocator);
 			Current = new NativeList<UnifiedContact>(64, allocator);
 			Previous = new NativeList<UnifiedContact>(64, allocator);
 		}
@@ -85,6 +87,7 @@ namespace VisualPinball.Unity
 			if (Wires.IsCreated) Wires.Dispose();
 			if (MovingWires.IsCreated) MovingWires.Dispose();
 			if (MovingCaps.IsCreated) MovingCaps.Dispose();
+			Zones.Dispose();
 			if (Current.IsCreated) Current.Dispose();
 			if (Previous.IsCreated) Previous.Dispose();
 		}
@@ -95,6 +98,9 @@ namespace VisualPinball.Unity
 		private UnifiedWorkspace _unified;
 		internal NativeParallelHashMap<int, UnifiedBandGeometry> Bands => _unified.Bands;
 		internal NativeParallelHashMap<int, UnifiedWire> Wires => _unified.Wires;
+		internal void BuildZones(ref NativeColliders colliders) => _unified.Zones.Build(ref colliders);
+		internal void PopulateUnified(ref NativeColliders colliders, ref NativeOctree<int> octree)
+			=> PhysicsPopulate.PopulateUnified(ref colliders, ref octree, ref _unified.Zones);
 		internal NativeList<UnifiedBandSegment> BandSegments => _unified.BandSegments;
 		internal int UnifiedFailures => _unified.Newton.Failed;
 		internal int UnifiedRounds => _unified.Newton.Rounds;
@@ -102,8 +108,8 @@ namespace VisualPinball.Unity
 		internal bool UseUnifiedPhysics => _unified.Balls.IsCreated;
 
 		// Like PhysicsEngine::UnifiedCycle the contact path owns a full clock tick.
-		// VPE devices which generate switch, capture or drive events keep their own
-		// sweep. A shape is admitted to exactly one of the two candidate lists.
+		// Static sensors use the completed chord. Remaining VPE devices
+		// retain their own sweep alongside the mechanical contact search.
 		private void SimulateUnified(ref PhysicsState state, ref NativeParallelHashSet<int> overlaps,
 			ref NativeOctree<int> kinematicOctree, float duration, ulong timeUsec)
 		{
@@ -165,6 +171,7 @@ namespace VisualPinball.Unity
 					body.LastSpinAcceleration = guess.Angular;
 				}
 			}
+			_unified.Zones.Begin(ref state, ref bodies);
 			var lastStep = duration;
 			_unified.BroadPhase.Begin(bodies.Length);
 			while (remaining > 0) {
@@ -263,6 +270,7 @@ namespace VisualPinball.Unity
 				remaining -= dt;
 				if (remaining < 1e-8f) break;
 			}
+			_unified.Zones.Finish(ref state, ref bodies);
 			// Spin still changes at contact frequency. Only the visual basis
 			// needs updating once per tick, using the integrated angular motion.
 			// Last rates alone converge faster during full-tick rolling.

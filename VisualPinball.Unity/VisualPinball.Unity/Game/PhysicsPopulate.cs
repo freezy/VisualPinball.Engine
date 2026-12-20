@@ -34,6 +34,16 @@ namespace VisualPinball.Unity
 
 		public static FunctionPointer<PopulateFn> Ptr;
 
+		[BurstCompile]
+		internal static void PopulateUnified(ref NativeColliders colliders, ref NativeOctree<int> octree, ref UnifiedZones zones)
+		{
+			// Zone crossings are computed once on the tick chord. Keeping
+			// their polygons in the tree would re-query every edge on impacts.
+			for (var i = 0; i < colliders.Length; i++) {
+				if (!zones.Contains(colliders.GetItemId(i))) octree.Insert(i, colliders.GetAabb(i));
+			}
+		}
+
 		public static void Init()
 		{
 			Ptr = BurstCompiler.CompileFunctionPointer<PopulateFn>(PopulateUnsafe);

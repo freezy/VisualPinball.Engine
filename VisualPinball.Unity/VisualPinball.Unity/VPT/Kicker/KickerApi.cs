@@ -134,6 +134,11 @@ namespace VisualPinball.Unity
 					kickerState.Collision.BallId = 0;
 				}
 
+				if (state.UseUnifiedPhysics && !kickerState.Collision.HasBall) {
+					UnifiedZones.Park(ref state, ref ball, ref kickerState.Collision, kickerId,
+						new float3(kickerState.Static.Center, kickerState.Static.ZLow));
+					return;
+				}
 				var events = state.EventQueue;
 				ball.CollisionEvent.HitFlag = true; // HACK: avoid capture leaving kicker
 				var collEvent = ball.CollisionEvent;

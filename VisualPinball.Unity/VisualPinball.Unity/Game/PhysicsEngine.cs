@@ -1461,10 +1461,16 @@ namespace VisualPinball.Unity
 				OctreeObjectsPerNode, OctreeMaxDepth, initialCapacity: _ctx.Colliders.Length);
 
 			sw.Restart();
-			unsafe {
-				fixed (NativeColliders* c = &_ctx.Colliders)
-				fixed (NativeOctree<int>* o = &_ctx.Octree) {
-					PhysicsPopulate.PopulateUnsafe((IntPtr)c, (IntPtr)o);
+			_ctx.PhysicsCycle = new PhysicsCycle(Allocator.Persistent, UseUnifiedPhysics);
+			if (UseUnifiedPhysics) {
+				_ctx.PhysicsCycle.BuildZones(ref _ctx.Colliders);
+				_ctx.PhysicsCycle.PopulateUnified(ref _ctx.Colliders, ref _ctx.Octree);
+			} else {
+				unsafe {
+					fixed (NativeColliders* c = &_ctx.Colliders)
+					fixed (NativeOctree<int>* o = &_ctx.Octree) {
+						PhysicsPopulate.PopulateUnsafe((IntPtr)c, (IntPtr)o);
+					}
 				}
 			}
 			Logger.Info("Physics initialised: {Items} collidable items, {Colliders} colliders (built in {CollidersMs:0.0} ms, octree in {OctreeMs:0.0} ms).",
@@ -1474,7 +1480,6 @@ namespace VisualPinball.Unity
 			_ctx.KinematicOctree = PhysicsStaticBroadPhase.CreateOctree(_ctx.PlayfieldBounds, Allocator.Persistent,
 				KinematicOctreeObjectsPerNode, KinematicOctreeMaxDepth, initialCapacity: _ctx.KinematicColliders.Length);
 
-			_ctx.PhysicsCycle = new PhysicsCycle(Allocator.Persistent, UseUnifiedPhysics);
 			_ctx.SimulationNativeResourcesCreated = true;
 			if (colliders.Bands.IsCreated) {
 				var bands = _ctx.PhysicsCycle.Bands;
