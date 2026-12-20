@@ -30,6 +30,13 @@ namespace VisualPinball.Unity
 	// never creates these lists. The two buffers swap roles at the end of a step.
 	internal struct UnifiedWorkspace : IDisposable
 	{
+		internal struct Guess
+		{
+			internal int Id;
+			internal float3 Position;
+			internal double3 Acceleration, Angular;
+		}
+		internal NativeList<Guess> Guesses;
 		internal NativeList<UnifiedBall> Balls;
 		internal NativeList<int> RollingOwners;
 		internal NativeList<UnifiedBandSegment> BandSegments;
@@ -44,6 +51,7 @@ namespace VisualPinball.Unity
 		internal UnifiedWorkspace(Allocator allocator)
 		{
 			Newton = new UnifiedNewton(allocator);
+			Guesses = new NativeList<Guess>(16, allocator);
 			BroadPhase = new UnifiedBroadPhase(allocator);
 			Bands = new NativeParallelHashMap<int, UnifiedBandGeometry>(32, allocator);
 			BandSegments = new NativeList<UnifiedBandSegment>(64, allocator);
@@ -59,6 +67,7 @@ namespace VisualPinball.Unity
 		public void Dispose()
 		{
 			Newton.Dispose();
+			if (Guesses.IsCreated) Guesses.Dispose();
 			BroadPhase.Dispose();
 			if (BandSegments.IsCreated) BandSegments.Dispose();
 			if (PreviousBands.IsCreated) PreviousBands.Dispose();
@@ -128,6 +137,20 @@ namespace VisualPinball.Unity
 				bodies[j] = b;
 			}
 
+			// The sorted slot is stable while the same balls are on the table.
+			// A launch, teleport or changed ball set must not inherit a guess.
+			var guesses = _unified.Guesses;
+			if (guesses.Length == bodies.Length) {
+				for (var i = 0; i < bodies.Length; i++) {
+					ref var body = ref bodies.GetElementAsRef(i);
+					ref var guess = ref guesses.GetElementAsRef(i);
+					if (body.Id != guess.Id || body.InvMass == 0
+						|| math.any(guess.Position != state.Balls.GetValueByEntryIndex(body.Entry).Position)) continue;
+					body.LastAcceleration = guess.Acceleration;
+					body.LastSpinAcceleration = guess.Angular;
+				}
+			}
+			var lastStep = duration;
 			_unified.BroadPhase.Begin(bodies.Length);
 			while (remaining > 0) {
 				Counters.Iterations++;
@@ -193,6 +216,7 @@ namespace VisualPinball.Unity
 					}
 				}
 				if (dt > 0) {
+					lastStep = dt;
 					PublishContacts(ref state);
 					UpdateSlingSwitches(ref state);
 					time += dt * 0.01;
@@ -216,10 +240,18 @@ namespace VisualPinball.Unity
 			}
 			// Spin still changes at contact frequency. Only the visual basis
 			// needs updating once per tick, using the integrated angular motion.
+			// Last rates alone converge faster during full-tick rolling.
+			// Only transfer acceleration when a contact split the tick.
+			guesses.ResizeUninitialized(lastStep < duration ? bodies.Length : 0);
 			for (var i = 0; i < bodies.Length; i++) {
 				ref var body = ref bodies.GetElementAsRef(i);
+				ref var ball = ref state.Balls.GetValueByEntryIndex(body.Entry);
+				if (guesses.Length != 0) {
+					guesses[i] = new UnifiedWorkspace.Guess {
+						Id = body.Id, Position = ball.Position, Acceleration = body.LastAcceleration, Angular = body.LastSpinAcceleration
+					};
+				}
 				if (math.any(body.Rotation != 0)) {
-					ref var ball = ref state.Balls.GetValueByEntryIndex(body.Entry);
 					BallDisplacementPhysics.UpdateOrientation(ref ball, body.Rotation, 1);
 				}
 			}

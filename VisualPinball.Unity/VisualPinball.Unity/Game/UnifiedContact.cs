@@ -28,6 +28,7 @@ namespace VisualPinball.Unity
 		internal double Radius, InvMass, InvInertia;
 		internal double3 Velocity, Spin, StartVelocity, StartSpin;
 		internal float3 Acceleration;
+		internal double3 LastAcceleration, LastSpinAcceleration;
 
 		internal UnifiedBall(in BallState ball, float3 acceleration)
 		{
@@ -41,8 +42,85 @@ namespace VisualPinball.Unity
 			Velocity = StartVelocity = ball.IsFrozen ? double3.zero : (double3)ball.Velocity * Speed;
 			Spin = StartSpin = ball.IsFrozen ? double3.zero : (double3)ball.AngularMomentum * (100.0 / ball.Inertia);
 			Acceleration = acceleration;
+			LastAcceleration = LastSpinAcceleration = default;
 		}
 
+	}
+
+	// Group::EdgeStops / EdgeApply. One search state per contact and solve
+	// attempt. The accepted patch remembers only the resulting friction mode.
+	internal struct UnifiedFrictionEdge
+	{
+		internal double3 Normal;
+		internal double Depth, Hit;
+		private double3 _trial, _slip;
+		private double _drag, _limit, _limitSlope;
+		private bool _set, _switched, _held;
+		internal bool Sliding, Active, Fresh;
+
+		internal void Begin(in UnifiedPatch initial)
+		{
+			_set = initial.HasMode;
+			Sliding = initial.Sliding;
+			Active = _held = _switched = false;
+		}
+
+		internal bool Read(double3 trial, double3 slip, double drag, double limit, double slope, double3 normal)
+		{
+			if (!_set || !Sliding && !_switched && !Active) {
+				var over = (!_set && Fresh && math.lengthsq(slip) > 0) || math.lengthsq(trial) > limit * limit;
+				if (_set && over) _switched = true;
+				Sliding = over;
+				_set = true;
+			}
+			Active = true;
+			Normal = normal;
+			_trial = trial;
+			_slip = slip;
+			_drag = drag;
+			_limit = limit;
+			_limitSlope = slope;
+			return Sliding;
+		}
+
+		// First outward intersection of |a + s b| with the changing
+		// Coulomb limit l + s dl. A sliding contact stops on reversal.
+		internal double Find(double3 change, double depthChange)
+		{
+			Hit = 2;
+			if (!Active || _held) return Hit;
+			if (Sliding) {
+				var dot = math.dot(change, _slip);
+				if (dot < 0) Hit = -math.lengthsq(_slip) / dot;
+				else if (math.lengthsq(_slip) < 1e-26 && math.lengthsq(change) > 0) Hit = 0;
+			} else {
+				var b = change * _drag;
+				var dl = _limitSlope * depthChange;
+				var qa = math.lengthsq(b) - dl * dl;
+				var qb = 2 * (math.dot(_trial, b) - _limit * dl);
+				var qc = math.lengthsq(_trial) - _limit * _limit;
+				if (qc > 0) Hit = 0;
+				else if (math.abs(qa) <= 1e-12 * (math.abs(qb) + math.abs(qc))) {
+					if (qb > 0) Hit = -qc / qb;
+				} else {
+					var disc = qb * qb - 4 * qa * qc;
+					if (disc >= 0) {
+						var root = (math.sqrt(disc) - qb) / (2 * qa);
+						if (root >= 0) Hit = root;
+					}
+				}
+			}
+			return _switched && !Sliding ? 2 : Hit;
+		}
+
+		internal void Apply(double fraction)
+		{
+			if (!Active || _held || Hit > fraction) return;
+			// A second return to grip is held to prevent Newton cycling.
+			_held = _switched;
+			if (!_switched || Sliding) Sliding = !Sliding;
+			_switched = true;
+		}
 	}
 
 	// A material patch is carried only over consecutive steps of the same touch.
@@ -51,6 +129,7 @@ namespace VisualPinball.Unity
 	{
 		internal double3 Shear, Roll;
 		internal double Twist, Stiffness, TiltStiffness;
+		internal bool HasMode, Sliding;
 
 		private static double3 Transport(double3 value, double3 from, double3 to)
 		{
@@ -71,7 +150,7 @@ namespace VisualPinball.Unity
 		// velocity. Tilt and twist return to their caps along the trial torque.
 		// The stored stretch is changed only in the trial patch.
 		private static double3 Spring(ref double3 stretch, double oldK, double k, double dk, double damping, double dd,
-			double3 rate, double3x3 projection, double limit, double dLimit, double h, bool grip,
+			double3 rate, double3x3 projection, double limit, double dLimit, double h, bool grip, ref UnifiedFrictionEdge edge, double3 normal,
 			out double3x3 rateSlope, out double3 depthSlope)
 		{
 			if (k > oldK) stretch *= oldK / k;
@@ -80,10 +159,12 @@ namespace VisualPinball.Unity
 			var dTrial = (0.5 * dk * h + dd) * rate;
 			if (k <= oldK) dTrial += dk * stretch;
 			var sq = math.lengthsq(trial);
-			if (sq <= limit * limit) {
+			if (grip ? !edge.Read(trial, rate, drag, limit, dLimit, normal) : sq <= limit * limit) {
 				rateSlope = projection * drag;
 				depthSlope = dTrial;
 				stretch += h * rate;
+				if (grip && sq > limit * limit && k * k * math.lengthsq(stretch) > limit * limit)
+					stretch *= limit / (k * math.length(stretch));
 				return trial;
 			}
 			if (grip) {
@@ -96,6 +177,9 @@ namespace VisualPinball.Unity
 					depthSlope = dLimit * direction;
 					return limit * direction;
 				}
+				rateSlope = default;
+				depthSlope = default;
+				return default;
 			}
 			var norm = math.sqrt(sq);
 			var axis = trial / norm;
@@ -107,10 +191,10 @@ namespace VisualPinball.Unity
 		}
 
 		internal void Evaluate(in UnifiedContactLaw law, in UnifiedLoad load, double3 normal, double3 slip,
-			double3 spin, double mass, double tangentMass, double arm, double h, double end, ref UnifiedResponse result)
+			double3 spin, double mass, double tangentMass, double arm, double h, double end, ref UnifiedResponse result, ref UnifiedFrictionEdge edge)
 		{
 			var mean = load.Mean;
-			if (mean.y <= 0 || load.Normal <= 0) {
+			if (mean.y <= 0) {
 				this = default;
 				return;
 			}
@@ -125,13 +209,15 @@ namespace VisualPinball.Unity
 			var dg = law.Friction * load.Slope;
 			var drag = law.ShearLoss * math.sqrt(shearUnit * tangentMass);
 			var force = Spring(ref Shear, Stiffness, kt, shearUnit * dp.y, drag * mean.x, drag * dp.x,
-				slip, plane, grip, dg, h, true, out result.SlipSlope, out var df);
+				slip, plane, grip, dg, h, true, ref edge, normal, out result.SlipSlope, out var df);
+			HasMode = true;
+			Sliding = edge.Sliding;
 			var twistRate = math.dot(spin, normal);
 			var tiltDrag = law.ShearLoss * arm * math.sqrt(tiltUnit * 1.4 * mass);
 			var limit = load.Normal * arm * load.Rolling;
 			var dLimit = arm * (load.Slope * load.Rolling + load.Normal * load.RollingSlope);
 			var torque = Spring(ref Roll, TiltStiffness, kr, tiltUnit * dp.w, tiltDrag * mean.z, tiltDrag * dp.z,
-				spin - twistRate * normal, plane, limit, dLimit, h, false, out result.SpinSlope, out var dm);
+				spin - twistRate * normal, plane, limit, dLimit, h, false, ref edge, normal, out result.SpinSlope, out var dm);
 			// Twist is scalar along the normal. A capped torque has no
 			// derivative with respect to rate in this one-dimensional space.
 			var twDrag = law.ShearLoss * arm * math.sqrt(TwistStiffness * tiltUnit * 0.4 * mass);
@@ -218,7 +304,7 @@ namespace VisualPinball.Unity
 		// Each Newton evaluation starts from the accepted patch. Writing a
 		// trial here never changes the last accepted contact buffer.
 		internal UnifiedResponse Evaluate(double end, double3 normal, double3 slip, double3 spin,
-			double mass, double tangentMass, double radius, double h, double plateEnd, double plateStart)
+			double mass, double tangentMass, double radius, double h, double plateEnd, double plateStart, ref UnifiedFrictionEdge edge)
 		{
 			var load = Law.Load(in Start, Depth, end, mass, h);
 			var response = new UnifiedResponse();
@@ -231,14 +317,15 @@ namespace VisualPinball.Unity
 			}
 			LoadImpulse = h * load.Normal;
 			Patch = Initial;
-			if (LoadImpulse <= 0) {
+			if (LoadImpulse <= 0 && load.Mean.y <= 0) {
+				edge.Active = false;
 				Patch = default;
 				return response;
 			}
 			response.Force = load.Normal * normal;
 			response.ForceSlope = load.Slope * normal;
 			if (B >= 0) Patch.Turn(Normal, normal);
-			Patch.Evaluate(in Law, in load, normal, slip, spin, mass, tangentMass, radius, h, end, ref response);
+			Patch.Evaluate(in Law, in load, normal, slip, spin, mass, tangentMass, radius, h, end, ref response, ref edge);
 			if (B >= 0) Patch.Turn(normal, Normal);
 			return response;
 		}

@@ -226,7 +226,9 @@ namespace VisualPinball.Unity
 		internal UnifiedLoad Load(in Start initial, double start, double end, double mass, double h)
 		{
 			var n = NormalLoad(in initial, start, end, mass, h, out var dn, out var elastic, out var k, out var mean, out var slope);
-			if (n <= 0) return default;
+			// A separating patch can lose its compressive load before the
+			// end of the chord. Keep its integrated shear for a grip reversal.
+			if (n <= 0) return new UnifiedLoad { Mean = mean, MeanSlope = slope };
 			var mid = (start + end) * 0.5;
 			double patch, dp;
 			if (math.abs(end - start) <= 1e-5 * mid) {
