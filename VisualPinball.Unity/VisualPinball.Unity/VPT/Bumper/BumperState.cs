@@ -24,6 +24,7 @@ namespace VisualPinball.Unity
 		internal BumperRingAnimationState RingAnimation;
 		internal BumperSkirtAnimationState SkirtAnimation;
 		internal bool IsSwitchWiredToCoil;
+		internal UnifiedBumper Jet;
 
 		public BumperState(int skirtItemId, int ringItemId, BumperStaticState @static,
 			BumperRingAnimationState ringAnimation, BumperSkirtAnimationState skirtAnimation, bool isSwitchWiredToCoil)
@@ -34,6 +35,7 @@ namespace VisualPinball.Unity
 			RingAnimation = ringAnimation;
 			SkirtAnimation = skirtAnimation;
 			IsSwitchWiredToCoil = isSwitchWiredToCoil;
+			Jet = default;
 		}
 	}
 }

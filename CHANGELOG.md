@@ -8,7 +8,7 @@ Built with Unity 6.5
 
 ### Added
 
-- Unified physics couples swinging gate wires and spinner plates to ball impacts.
+- Unified physics couples swinging gate wires, spinner plates, bumper skirts and powered rings to ball impacts.
 - Table authors can enable experimental unified physics on the Physics Engine component. The table package saves this choice. A coupled Newton solver models simultaneous ball and surface contacts, rubber grip, flipper coils and mechanical plunger release. Static guided rubbers use their baked post wraps and free spans to compute tension, deflection and rebound.
 
 - A plunger can move a shooter knob along with its rod: link the knob's object, typically the one on the outside of the cabinet, in the plunger's *Knob* field. It follows the keyboard, coils and an analog plunger, and is exported with the table.
