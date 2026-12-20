@@ -225,7 +225,16 @@ namespace VisualPinball.Unity
 		{
 			var pos = GetPlayfieldPositionVpx(transform);
 			var commandedPower = IsEnabledOnStart ? 1f : 0f;
-			var usesPhysicalResponse = MagnetType != MagnetType.Playfield || ForceProfile == MagnetForceProfile.Physical;
+			var usesPhysicalResponse = MagnetType != MagnetType.Playfield || ForceProfile != MagnetForceProfile.VpxCompatible;
+			var airCore = MagnetType == MagnetType.Playfield &&
+				(ForceProfile == MagnetForceProfile.AirCore || ForceProfile == MagnetForceProfile.AirCoreWithStop);
+			float3 axis = default;
+			if (airCore) {
+				var field = GetComponentInParent<PlayfieldComponent>();
+				var end = field ? (float3)(transform.position + transform.up).TranslateToVpx(field.transform)
+					: (float3)(transform.localPosition + transform.localRotation * Vector3.up).TranslateToVpx();
+				axis = math.normalizesafe(end - pos, new float3(0, 0, 1));
+			}
 			var hinge = CoupleToParentHinge ? GetComponentInParent<SpringHingeComponent>() : null;
 			var validOwnedMode = hinge && MagnetType == VisualPinball.Unity.MagnetType.Spatial;
 			if (CoupleToParentHinge && !validOwnedMode) {
@@ -262,7 +271,8 @@ namespace VisualPinball.Unity
 				RiseTime = CoilRiseTime / MagnetPhysics.VpxMagnetUpdateMs,
 				FallTime = CoilFallTime / MagnetPhysics.VpxMagnetUpdateMs,
 				PoleRadius = PoleRadius,
-				GrabRadius = GrabBall
+				CoilAxis = axis,
+				GrabRadius = GrabBall && !airCore
 					? MagnetType == MagnetType.Cylindrical ? MagnetPhysics.CylindricalContactTolerance : GrabRadius
 					: 0f,
 				CylinderRadius = CylinderRadius,
@@ -318,6 +328,7 @@ namespace VisualPinball.Unity
 					synced.LocalHeldCentreArm = magnet.LocalHeldCentreArm;
 				}
 				synced.IsEnabled = magnet.IsEnabled;
+				synced.UnifiedIron = magnet.UnifiedIron && synced.Profile == magnet.Profile && !synced.IsKinematic && synced.GrabRadius <= 0;
 				synced.CommandedPower = magnet.CommandedPower;
 				synced.EffectiveCurrent = magnet.EffectiveCurrent;
 				synced.EffectiveStrength = magnet.EffectiveStrength;

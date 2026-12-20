@@ -237,10 +237,10 @@ namespace VisualPinball.Unity.Test
 
 			internal BallState Ball(int id = 1) => Context.BallStates.Ref[id];
 
-			internal void AddMagnet()
+			internal void AddMagnet(MagnetForceProfile profile = MagnetForceProfile.Physical)
 			{
 				Context.MagnetStates.Ref[11] = new MagnetState {
-					IsEnabled = true, MagnetType = MagnetType.Playfield, Profile = MagnetForceProfile.Physical,
+					IsEnabled = true, MagnetType = MagnetType.Playfield, Profile = profile,
 					Strength = 10, CommandedPower = 1, Radius = 95
 				};
 				Context.PhysicsCycle.BuildMagnets(ref Context.MagnetStates.Ref);
@@ -680,6 +680,38 @@ namespace VisualPinball.Unity.Test
 			Assert.That(after, Is.EqualTo(before).Within(2e-7));
 		}
 
+		[TestCase(0, 0, 0, 0, 79.0225950757, -136.967674673)]
+		[TestCase(0, 0.0154, 0, -1.65794096278, 75.0301078852, -33.2577340631)]
+		[TestCase(0.00045, -0.032, -0.00294280196197, 0.627215913501, -6.5395599155, 73.0590200012)]
+		[TestCase(0.033, 0.0154, -0.346631424831, 0.0876145953284, 70.3234038039, 9.79857751727)]
+		public void AirCoreMatchesRotatedForceAndJacobian(double r, double z, double fr, double fz, double dr, double dz)
+		{
+			using var rig = new Rig();
+			rig.AddMagnet(MagnetForceProfile.AirCore);
+			var iron = rig.Context.PhysicsCycle.Iron;
+			var coil = new UnifiedAir { Current = UnifiedAir.Amps, Axis = new double3(1, 0, 0) };
+			var force = coil.Pull(in iron.AirGrid, new double3(z, r, 0), 0.01349375, true, out var slope, out _);
+			Assert.That(force.x, Is.EqualTo(fz).Within(1e-9));
+			Assert.That(force.y, Is.EqualTo(fr).Within(1e-9));
+			Assert.That(slope.c0.x, Is.EqualTo(dz).Within(1e-7));
+			Assert.That(slope.c1.y, Is.EqualTo(dr).Within(1e-7));
+		}
+
+		[TestCase(MagnetForceProfile.AirCore, false)]
+		[TestCase(MagnetForceProfile.AirCoreWithStop, true)]
+		public void UnpoweredCoilKeepsItsBoreAndOptionalStop(MagnetForceProfile profile, bool stopped)
+		{
+			using var rig = new Rig(floor: false, gravity: 0);
+			rig.AddMagnet(profile);
+			var magnet = rig.Context.MagnetStates.Ref[11];
+			magnet.IsEnabled = false;
+			rig.Context.MagnetStates.Ref[11] = magnet;
+			rig.Put(new float3(0, 0, -80), new float3(0, 0, 20));
+			rig.Run(100);
+			Assert.That(rig.Ball().Velocity.z < 0, Is.EqualTo(stopped));
+			Assert.That(rig.Context.PhysicsCycle.UnifiedFailures, Is.Zero);
+		}
+
 		[Test]
 		public void IronPullsAcrossThePlayfieldWithoutFreezing()
 		{
@@ -721,6 +753,9 @@ namespace VisualPinball.Unity.Test
 		[TestCase("cup", 100, 2)]
 		[TestCase("seated", 100, 2)]
 		[TestCase("iron", 100, 4)]
+		[TestCase("ironPair", 20, 4)]
+		[TestCase("air", 50, 4)]
+		[TestCase("airPair", 20, 4)]
 		[TestCase("band", 25, 12)]
 		[TestCase("curve", 25, 12)]
 		[TestCase("pair", 1, 60)]
@@ -750,12 +785,13 @@ namespace VisualPinball.Unity.Test
 				rig.Run(1500);
 			}
 			if (scenario == "stop") rig.AddStop();
-			if (scenario == "iron") rig.AddMagnet();
+			if (scenario == "iron" || scenario == "ironPair") rig.AddMagnet();
+			if (scenario == "air" || scenario == "airPair") rig.AddMagnet(MagnetForceProfile.AirCore);
 			if (rest) {
 				rig.Put(new float3(0, 31, 25));
 				rig.Run(500);
 			}
-			for (var id = 1; id <= (four ? 4 : scenario == "stack" ? 3 : 1); id++) rig.Context.Rolling.RegisterBall(id, 1);
+			for (var id = 1; id <= (four ? 4 : scenario == "stack" ? 3 : scenario.EndsWith("Pair") ? 2 : 1); id++) rig.Context.Rolling.RegisterBall(id, 1);
 			if (scenario == "held") {
 				Power(rig, true);
 				rig.Run(300);
@@ -781,6 +817,12 @@ namespace VisualPinball.Unity.Test
 						t.Animation = new DropTargetAnimationState { DropDistance = 100 };
 						rig.Context.DropTargetStates.Ref[4] = t;
 						rig.Put(new float3(29, 0, 25), new float3(-60, 0, 0));
+					} else if (scenario == "air" || scenario == "airPair") {
+						rig.Put(new float3(0, 0, 36));
+						if (scenario == "airPair") rig.Put(new float3(0, 0, 89), id: 2);
+					} else if (scenario == "ironPair") {
+						rig.Put(new float3(-26, 0, 25));
+						rig.Put(new float3(26, 0, 25), id: 2);
 					} else if (scenario == "iron") {
 						rig.Put(new float3(28, 0, 25));
 					} else if (scenario == "zones") {

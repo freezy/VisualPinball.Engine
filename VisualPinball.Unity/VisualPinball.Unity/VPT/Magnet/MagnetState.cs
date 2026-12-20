@@ -41,6 +41,8 @@ namespace VisualPinball.Unity
 		internal bool IsEnabled;
 		[MarshalAs(UnmanagedType.U1)]
 		internal bool UnifiedIron;
+		internal float3 CoilAxis;
+		internal bool IsAirCore => Profile == MagnetForceProfile.AirCore || Profile == MagnetForceProfile.AirCoreWithStop;
 		[MarshalAs(UnmanagedType.U1)]
 		internal bool IsKinematic;
 		internal MagnetForceProfile Profile;

@@ -24,7 +24,7 @@ namespace VisualPinball.Unity
 {
 	// The default steel-core playfield magnet. The grid is a bake of the
 	// axisymmetric field, independent of table pose and coil drive.
-	internal struct UnifiedIron : IDisposable
+	internal partial struct UnifiedIron : IDisposable
 	{
 		private const int Radial = 166, Gaps = 62;
 		private const double MinGap = 0.0001;
@@ -33,21 +33,36 @@ namespace VisualPinball.Unity
 		private NativeArray<double4> _grid;
 		private NativeList<double4> _poles;
 		private NativeList<Source> _sources;
-		internal bool Active => _poles.IsCreated && _poles.Length > 0;
+		internal NativeList<UnifiedAir> Coils;
+		internal NativeArray<float> AirGrid;
+		private bool _airOn;
+		internal bool Active => _airOn || _poles.IsCreated && _poles.Length > 0;
 
 		internal void Build(ref NativeParallelHashMap<int, MagnetState> magnets)
 		{
 			using var it = magnets.GetEnumerator();
 			while (it.MoveNext()) {
 				ref var m = ref it.Current.Value;
-				if (m.MagnetType != MagnetType.Playfield || m.Profile != MagnetForceProfile.Physical ||
-					m.IsKinematic || m.CoupleToHinge || m.GrabRadius > 0 || m.Strength <= 0) continue;
+				if (m.MagnetType != MagnetType.Playfield || m.IsKinematic || m.CoupleToHinge || m.GrabRadius > 0) continue;
+				if (m.IsAirCore) {
+					if (!AirGrid.IsCreated) {
+						var data = UnityEngine.Resources.Load<UnityEngine.TextAsset>("UnifiedAir").GetData<float>();
+						if (data.Length != UnifiedAir.Size * UnifiedAir.Size * UnifiedAir.Channels)
+							throw new InvalidOperationException("Invalid air-core magnet grid.");
+						AirGrid = new NativeArray<float>(data, Allocator.Persistent);
+						Coils = new NativeList<UnifiedAir>(magnets.Count(), Allocator.Persistent);
+						if (!_sources.IsCreated) _sources = new NativeList<Source>(8, Allocator.Persistent);
+					}
+					m.UnifiedIron = true;
+					continue;
+				}
+				if (m.Profile != MagnetForceProfile.Physical || m.Strength <= 0) continue;
 				if (!_grid.IsCreated) {
 					var asset = UnityEngine.Resources.Load<UnityEngine.TextAsset>("UnifiedIron");
 					var data = asset.GetData<double4>();
 					if (data.Length != Radial * (1 + Gaps)) throw new InvalidOperationException("Invalid playfield magnet grid.");
 					_grid = new NativeArray<double4>(data, Allocator.Persistent);
-					_sources = new NativeList<Source>(8, Allocator.Persistent);
+					if (!_sources.IsCreated) _sources = new NativeList<Source>(8, Allocator.Persistent);
 					_poles = new NativeList<double4>(magnets.Count(), Allocator.Persistent);
 				}
 				m.UnifiedIron = true;
@@ -59,26 +74,39 @@ namespace VisualPinball.Unity
 			if (_poles.IsCreated) _poles.Dispose();
 			if (_sources.IsCreated) _sources.Dispose();
 			if (_grid.IsCreated) _grid.Dispose();
+			if (Coils.IsCreated) Coils.Dispose();
+			if (AirGrid.IsCreated) AirGrid.Dispose();
 		}
 
 		internal static void Advance(ref MagnetState m, double seconds)
 		{
 			var target = m.IsEnabled ? math.saturate(m.CommandedPower) : 0;
 			if (target != m.EffectiveCurrent) {
-				var current = target + (m.EffectiveCurrent - target) * math.exp(-seconds / Tau);
-				m.EffectiveCurrent = target == 0 && current * Amps < 1e-6 ? 0 : (float)current;
+				var current = target + (m.EffectiveCurrent - target) * math.exp(-seconds / (m.IsAirCore ? UnifiedAir.Tau : Tau));
+				m.EffectiveCurrent = target == 0 && current * (m.IsAirCore ? UnifiedAir.Amps : Amps) < 1e-6 ? 0 : (float)current;
 			}
 			m.EffectiveStrength = m.Strength * m.EffectiveCurrent;
 		}
 
 		internal void Begin(ref PhysicsState state)
 		{
-			if (!_poles.IsCreated) return;
-			_poles.Clear();
+			if (!_sources.IsCreated) return;
+			_airOn = false;
+			if (Coils.IsCreated) Coils.Clear();
+			if (_poles.IsCreated) _poles.Clear();
 			using var it = state.MagnetStates.GetEnumerator();
 			while (it.MoveNext()) {
 				ref var m = ref it.Current.Value;
-				if (m.UnifiedIron && m.EffectiveStrength != 0)
+				if (!m.UnifiedIron) continue;
+				if (m.IsAirCore) {
+					_airOn |= m.EffectiveStrength != 0;
+					Coils.Add(new UnifiedAir {
+						Centre = new double3(m.Position, m.Height) * Length,
+						Axis = math.normalizesafe((double3)m.CoilAxis, new double3(0, 0, 1)),
+						Current = UnifiedAir.Amps * m.EffectiveStrength / 10, Item = it.Current.Key,
+						Stop = m.Profile == MagnetForceProfile.AirCoreWithStop
+					});
+				} else if (m.EffectiveStrength != 0)
 					_poles.Add(new double4((double2)m.Position * Length, m.Height * Length, m.EffectiveStrength / 10.0));
 			}
 		}
@@ -152,7 +180,13 @@ namespace VisualPinball.Unity
 		{
 			var p = (double3)ball.Position * Length;
 			var reach = math.length(ball.Velocity) * Length * dt;
-			for (var i = 0; i < _poles.Length; i++) {
+			if (_airOn) {
+				for (var i = 0; i < Coils.Length; i++) {
+					var range = 0.05 + reach;
+					if (Coils[i].Current != 0 && math.lengthsq(p - Coils[i].Centre) < range * range) dt = math.min(dt, 0.02f);
+				}
+			}
+			for (var i = 0; _poles.IsCreated && i < _poles.Length; i++) {
 				var d = p - _poles[i].xyz;
 				d.z = math.max(0, d.z - ball.Radius * Length);
 				if (math.lengthsq(d) < (0.035 + reach) * (0.035 + reach)) dt = math.min(dt, 0.02f);
@@ -163,6 +197,7 @@ namespace VisualPinball.Unity
 		{
 			internal double3 Position;
 			internal double Initial, Scale;
+			internal bool Iron, Air;
 		}
 
 		internal void Prepare(ref PhysicsState state, ref NativeList<UnifiedBall> bodies, double seconds)
@@ -176,14 +211,23 @@ namespace VisualPinball.Unity
 				if (body.InvMass == 0 || ball.ManualControl) continue;
 				source.Position = (double3)ball.Position * Length;
 				var reach = seconds * math.length(body.StartVelocity) + 0.001;
-				for (var i = 0; i < _poles.Length; i++) {
+				if (_airOn) {
+					for (var i = 0; i < Coils.Length; i++) {
+						var range = UnifiedAir.Reach + reach;
+						if (Coils[i].Current != 0 && math.lengthsq(source.Position - Coils[i].Centre) < range * range) source.Air = true;
+					}
+				}
+				for (var i = 0; _poles.IsCreated && i < _poles.Length; i++) {
 					var d = source.Position - _poles[i].xyz;
 					var range = _grid[Radial - 1].x + reach;
 					if (d.z - body.Radius > _grid[Gaps - 1].y + reach || math.lengthsq(d.xy) > range * range) continue;
-					var steel = (7800 * (4 * math.PI / 3)) * body.Radius * body.Radius * body.Radius;
-					source.Scale = 1 / (body.InvMass * steel * math.max(0.001, ball.Mass));
+					source.Iron = true;
 					source.Initial = At(source.Position, body.Radius, false, out _, out _);
 					break;
+				}
+				if (source.Iron || source.Air) {
+					var steel = (7800 * (4 * math.PI / 3)) * body.Radius * body.Radius * body.Radius;
+					source.Scale = 1 / (body.InvMass * steel * math.max(0.001, ball.Mass));
 				}
 			}
 		}
@@ -195,7 +239,7 @@ namespace VisualPinball.Unity
 			double value = 0;
 			gradient = default;
 			hessian = default;
-			for (var i = 0; i < _poles.Length; i++) {
+			for (var i = 0; _poles.IsCreated && i < _poles.Length; i++) {
 				var pole = _poles[i];
 				var d = p - pole.xyz;
 				var r = math.length(d.xy);
@@ -220,14 +264,28 @@ namespace VisualPinball.Unity
 		internal double3 Gradient(int index, double radius, double3 delta, bool jacobian, out double3x3 hessian)
 		{
 			var source = _sources[index];
+			double3 g = 0;
+			hessian = default;
+			if (source.Iron) g = SteelGradient(in source, radius, delta, jacobian, out hessian);
+			if (source.Air) {
+				for (var i = 0; i < Coils.Length; i++) {
+					g -= Coils[i].Pull(in AirGrid, source.Position + 0.5 * delta, radius, jacobian, out var slope, out _);
+					hessian -= slope;
+				}
+			}
+			hessian *= source.Scale;
+			return g * source.Scale;
+		}
+
+		private double3 SteelGradient(in Source source, double radius, double3 delta, bool jacobian, out double3x3 hessian)
+		{
 			var end = At(source.Position + delta, radius, false, out _, out _);
 			At(source.Position + delta * 0.5, radius, jacobian, out var g, out hessian);
 			var residual = end - source.Initial - math.dot(g, delta);
 			var sq = math.lengthsq(delta);
 			if (sq > 1e-26 && math.abs(residual) > 3.56e-15 * math.abs(end) + 1e-15 * math.length(g))
 				g += delta * (residual / sq);
-			hessian *= source.Scale;
-			return g * source.Scale;
+			return g;
 		}
 	}
 }

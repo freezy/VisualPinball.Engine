@@ -132,7 +132,16 @@ namespace VisualPinball.Unity.Editor
 				PropertyField(_cylindricalDampingProperty, "Damping");
 			}
 			if (!isThreeDimensional) {
-				PropertyField(_forceProfileProperty);
+				using (new EditorGUI.DisabledScope(Application.isPlaying)) {
+					PropertyField(_forceProfileProperty);
+				}
+				if (_forceProfileProperty.enumValueIndex >= (int)MagnetForceProfile.AirCore) {
+					EditorGUILayout.HelpBox("Requires Unified Physics and a static magnet. Place the origin at the winding centre. Local Y points along the bore toward the optional stop. Strength 10 gives the rated 48 V drive. The 32 mm bore includes a liner on both sides.", MessageType.Info);
+					PropertyField(_isKinematicProperty);
+					base.OnInspectorGUI();
+					EndEditing();
+					return;
+				}
 			}
 			var usesPhysicalResponse = isThreeDimensional || _forceProfileProperty.enumValueIndex == (int)MagnetForceProfile.Physical;
 			if (usesPhysicalResponse) {

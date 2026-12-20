@@ -240,6 +240,7 @@ namespace VisualPinball.Unity
 					}
 					if (ball.IsFrozen) continue;
 					if (_unified.Newton.Iron.Active) _unified.Newton.Iron.Limit(in ball, ref dt);
+					CollectCoils(in ball, i, ref dt);
 					body.StartVelocity = body.Velocity = (double3)ball.Velocity * Speed;
 					body.StartSpin = body.Spin = (double3)ball.AngularMomentum * (100.0 / ball.Inertia);
 					ball.CollisionEvent.ClearCollider(dt);
@@ -1199,7 +1200,7 @@ namespace VisualPinball.Unity
 					}
 					continue;
 				}
-				if (c.ColliderId == -2) continue; // physical cup has a separate depth switch
+				if (c.ColliderId <= -2) continue; // analytical coil or cup, no surface event
 				if (c.Disc) {
 					MagnetPhysics.ReleaseOwnedAttachmentForUnsupportedInteraction(ref state, ref ball, c.ItemId);
 					if (c.ColliderId < 0) continue;
