@@ -243,6 +243,38 @@ namespace VisualPinball.Unity.Test
 			return path;
 		}
 
+		private static void SharedPair(Rig rig, double first, double second)
+		{
+			rig.Put(new float3(-35, 31, 25), new float3(0, (float)(-first / UnifiedContactLaw.Speed), 0));
+			rig.Put(new float3(35, 31, 25), new float3(0, (float)(-second / UnifiedContactLaw.Speed), 0), 2);
+		}
+
+		// Two balls on one CordFixed span at 25 ms. The faster equal
+		// pair collide on rebound. Use the same steel law for that impact.
+		[TestCase(1, 1, .10370399, .90594594, -9.71313579, -.10370399, .90594594, 9.71313579)]
+		[TestCase(2, 2, -.34804022, 1.62145094, -37.98505047, .34804022, 1.62145094, 37.98505047)]
+		[TestCase(2, 1, .26359922, 1.25278851, -17.12060185, -.17757820, 1.42792956, 17.62194308)]
+		[TestCase(2, 0, .17973272, 1.67556009, -15.35813960, 0, 0, 0)]
+		[TestCase(2, .5, .21061008, 1.39804433, -12.28427175, -.07566133, 1.08299295, 5.45631840)]
+		public void SharedSpanMatchesCordFixed(double first, double second, double ax, double ay, double aw,
+			double bx, double by, double bw)
+		{
+			using var rig = new Rig(gravity: 0, floor: false, guided: true);
+			SharedPair(rig, first, second);
+			rig.Run(25);
+			Check(rig.Ball(), ax, ay, aw);
+			Check(rig.Ball(2), bx, by, bw);
+
+			static void Check(BallState ball, double vx, double vy, double spin)
+			{
+				var velocity = (double2)ball.Velocity.xy * UnifiedContactLaw.Speed;
+				var omega = ball.AngularMomentum.z * 100 / ball.Inertia;
+				TestContext.WriteLine($"shared {velocity} spin={omega}");
+				Assert.That(math.distance(velocity, new double2(vx, vy)), Is.LessThan(0.0001));
+				Assert.That(omega, Is.EqualTo(spin).Within(0.001));
+			}
+		}
+
 		// CordFixed::Part with two 107.95 mm free spans, tan delta .05,
 		// alpha .09, 100 us steps and 10.795 mm post wraps (bandPath=true).
 		[TestCase(1, .006159761, .916733366)]
@@ -537,6 +569,8 @@ namespace VisualPinball.Unity.Test
 		[TestCase("held", 50, 16)]
 		[TestCase("rest", 50, 12)]
 		[TestCase("shot", 50, 8)]
+		[TestCase("shared", 25, 12)]
+		[TestCase("sling", 50, 6)]
 		[TestCase("band", 25, 12)]
 		[TestCase("curve", 25, 12)]
 		[TestCase("pair", 1, 60)]
@@ -549,11 +583,13 @@ namespace VisualPinball.Unity.Test
 			var pair = scenario == "pair" || scenario == "dense" || scenario == "mesh";
 			var bat = scenario == "held" || scenario == "shot";
 			var curved = scenario == "curve";
-			var band = scenario == "band" || curved;
+			var shared = scenario == "shared";
+			var sling = scenario == "sling";
+			var band = scenario == "band" || shared || curved;
 			var four = pair || scenario == "level" || scenario == "rolling";
 			var rest = scenario == "rest";
 			var bumper = scenario == "bumper";
-			using var rig = new Rig(bat: bat ? 1 : 0, guided: band || rest, bumper: bumper ? true : (bool?)null, floor: !band, curved: curved,
+			using var rig = new Rig(bat: bat ? 1 : 0, guided: band || rest, sling: sling ? true : (bool?)null, bumper: bumper ? true : (bool?)null, floor: !band, curved: curved,
 				gravity: band ? 0 : 1.8f, slope: rest ? -6.5f : four && scenario != "level" ? 6.5f : 0, points: scenario == "dense" ? 32 : 0, mesh: scenario == "mesh");
 			if (rest) {
 				rig.Put(new float3(0, 31, 25));
@@ -576,6 +612,10 @@ namespace VisualPinball.Unity.Test
 							rig.Put(new float3(-25, 0, 25), new float3(25, 0, 0));
 							rig.Put(new float3(25, 0, 25), new float3(-25, 0, 0), 2);
 						}
+					} else if (shared) {
+						SharedPair(rig, 2, 1);
+					} else if (sling) {
+						rig.Put(new float3(26, 0, 25), new float3(-10, 0, 0));
 					} else if (band) {
 						rig.Put(new float3(0, curved ? 46 : 31, 25), new float3(10, -55, 0));
 					} else if (bat) {
@@ -590,6 +630,10 @@ namespace VisualPinball.Unity.Test
 					clock.Start();
 					rig.Advance(ticks);
 					clock.Stop();
+					if (sling && (repeat + 1 < repeats || pass + 1 < samples.Length)) {
+						rig.Put(new float3(350, 0, 25));
+						rig.Run(300);
+					}
 					if (scenario == "shot" && (repeat + 1 < repeats || pass + 1 < samples.Length)) {
 						Power(rig, false);
 						rig.Run(350);
