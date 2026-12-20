@@ -335,6 +335,67 @@ namespace VisualPinball.Unity
 			return true;
 		}
 
+		// Bind after all static colliders have been built. A wall may have
+		// several sling edges. Only the nearest one supplies this switch.
+		internal bool BindSling(ref NativeColliders colliders, int rubberId, int wallId, int element, float coordinate,
+			float clearance, float travel, double pulse)
+		{
+			if (travel <= 0 || clearance < 0 || clearance >= travel) return false;
+			var guide = -1;
+			foreach (var pair in _unified.Bands) {
+				if (pair.Value.ElementIndex == element && colliders.GetItemId(pair.Key) == rubberId) {
+					guide = pair.Key;
+					break;
+				}
+			}
+			if (guide < 0) return false;
+			ref var geometry = ref _unified.Bands.GetValueByRef(guide);
+			if (!geometry.MakePlate(ref _unified.BandSegments, coordinate, out var plate, out var point)) return false;
+			var wall = -1;
+			var best = float.MaxValue;
+			for (var id = 0; id < colliders.Length; id++) {
+				ref var header = ref colliders.GetHeader(id);
+				if (header.ItemId != wallId || header.Type != ColliderType.LineSlingShot || !header.IsTransformed) continue;
+				ref var line = ref colliders.LineSlingShot(id);
+				var axis = line.V2 - line.V1;
+				var t = math.saturate(math.dot(point.xy - line.V1, axis) / math.max(1e-12f, math.lengthsq(axis)));
+				var d = math.distancesq(point.xy, line.V1 + axis * t);
+				if (d >= best) continue;
+				wall = id;
+				best = d;
+			}
+			if (wall < 0 || SlingIndex(wall, false, false) >= 0) return false;
+			plate.ColliderId = wall;
+			plate.WallProxy = FittedWall(ref colliders, wall, (float)(plate.Radius / Length));
+			plate.Guide = guide + 1;
+			plate.FitTravel(clearance * Length, travel * Length);
+			plate.Pulse = math.max(0, pulse);
+			_unified.Slings.Add(plate);
+			geometry.Sling = _unified.Slings.Length;
+			return true;
+		}
+
+		// The authoring tool fits a thin rectangle over the span. Its top
+		// wire and end caps would hit the ball before the cord compresses.
+		// Preserve other geometry on a larger, hand-authored surface.
+		private static bool FittedWall(ref NativeColliders colliders, int wall, float radius)
+		{
+			ref var face = ref colliders.LineSlingShot(wall);
+			var item = colliders.GetItemId(wall);
+			var count = 0;
+			for (var i = 0; i < colliders.Length; i++) {
+				if (i == wall || colliders.GetItemId(i) != item) continue;
+				var type = colliders.GetHeader(i).Type;
+				if (type == ColliderType.LineSlingShot) return false;
+				if (type != ColliderType.Line) continue;
+				ref var edge = ref colliders.Line(i);
+				if (math.abs(math.dot(edge.V1 - face.V1, face.Normal)) > 3 * radius ||
+					math.abs(math.dot(edge.V2 - face.V1, face.Normal)) > 3 * radius) return false;
+				count++;
+			}
+			return count == 3;
+		}
+
 		private int SlingIndex(int id, bool kinematic, bool create)
 		{
 			for (var i = 0; i < _unified.Slings.Length; i++) {
@@ -350,16 +411,19 @@ namespace VisualPinball.Unity
 		{
 			for (var i = 0; i < _unified.Slings.Length; i++) {
 				ref var plate = ref _unified.Slings.GetElementAsRef(i);
-				if (!plate.Active && plate.Compression == 0 && !plate.Closed) continue;
+				if (plate.Guide == 0 && !plate.Active && plate.Compression == 0 && !plate.Closed) continue;
 				ref var colliders = ref (plate.Kinematic ? ref state.KinematicColliders : ref state.Colliders);
 				ref var header = ref colliders.GetHeader(plate.ColliderId);
-				var disabled = state.GetSurfaceState(plate.ColliderId, ref colliders).Slingshot.IsDisabled;
+				ref var control = ref state.GetSurfaceState(plate.ColliderId, ref colliders).Slingshot;
+				var disabled = control.IsDisabled || state.DisabledCollisionItems.Contains(header.ItemId);
+				var active = plate.Active;
+				plate.Command = plate.Guide > 0 && !disabled && control.Actuator;
 				if (plate.Switch(plate.Compression, disabled)) {
-					_unified.BroadPhase.Version++;
-					if (header.FireEvents) {
+					if (header.FireEvents || plate.Guide > 0) {
 						state.EventQueue.Enqueue(new EventData(EventId.SurfaceEventsSlingshot, header.ItemId, plate.BallId, true));
 					}
 				}
+				if (!active && plate.Active) _unified.BroadPhase.Version++;
 				plate.Compression = 0;
 			}
 		}
@@ -424,7 +488,7 @@ namespace VisualPinball.Unity
 						continue;
 					}
 				}
-				if (!colliders.IsKinematic && !rod && !sample.Bat && header.Type != ColliderType.LineSlingShot) {
+				if (!colliders.IsKinematic && !rod && !sample.Bat && band.Sling == 0 && header.Type != ColliderType.LineSlingShot) {
 					// Don't use a radial bound on a deformable span or a
 					// non-rigid local transform.
 					if (band.Span == 0 && header.IsTransformed && sample.Gap > reach) {
@@ -478,6 +542,10 @@ namespace VisualPinball.Unity
 					}
 				}
 				contact.IncomingSpeed = -math.dot(velocity, sample.Normal);
+				if (band.Sling > 0) {
+					CollectPlate(ref contact, ref band, band.Sling - 1, ref dt);
+					continue;
+				}
 				var type = sample.BatTop ? ItemType.Primitive : sample.Bat ? ItemType.Flipper : header.ItemType;
 				if (type == ItemType.Playfield && header.Type == ColliderType.Line) type = ItemType.Table;
 				if (header.Type == ColliderType.LineSlingShot) {
@@ -487,6 +555,7 @@ namespace VisualPinball.Unity
 						slot = SlingIndex(id, colliders.IsKinematic, true);
 					}
 					ref var plate = ref _unified.Slings.GetElementAsRef(slot);
+					if (plate.Guide > 0) continue;
 					if (plate.Span == 0) {
 						ref var line = ref colliders.LineSlingShot(id);
 						var span = math.distance(line.V1, line.V2) * Length;

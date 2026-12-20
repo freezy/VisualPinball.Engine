@@ -16,6 +16,7 @@
 
 using System;
 using UnityEngine;
+using VisualPinball.Unity.Collections;
 
 namespace VisualPinball.Unity
 {
@@ -56,6 +57,7 @@ namespace VisualPinball.Unity
 
 		private readonly RubberSlingshotComponent _component;
 		private readonly Player _player;
+		private readonly PhysicsEngine _physics;
 		private readonly SwitchHandler _switchHandler;
 		private SurfaceApi _wallApi;
 
@@ -64,6 +66,7 @@ namespace VisualPinball.Unity
 		{
 			_component = component;
 			_player = player;
+			_physics = physicsEngine;
 			_switchHandler = new SwitchHandler(go.name, player, physicsEngine);
 			ActuatorCoil = new DeviceCoil(player, () => SetCoil(true), () => SetCoil(false));
 		}
@@ -124,6 +127,15 @@ namespace VisualPinball.Unity
 				return;
 			}
 			IsCoilEnergized = energized;
+			// Self-wired pulses run on the simulation clock. Replaying their
+			// presentation callback would extend the pulse by a render frame.
+			if (_physics && _physics.UseUnifiedPhysics && _component && !_component.SelfWired && _component.SlingshotWall) {
+				var id = UnityObjectId.Get(_component.SlingshotWall.gameObject);
+				_physics.MutateState((ref PhysicsState state) => {
+					if (state.SurfaceStates.TryGetEntryIndex(id, out var slot))
+						state.SurfaceStates.GetValueByEntryIndex(slot).Slingshot.Actuator = energized;
+				});
+			}
 			if (energized) {
 				CoilEnergizeCount++;
 			}
