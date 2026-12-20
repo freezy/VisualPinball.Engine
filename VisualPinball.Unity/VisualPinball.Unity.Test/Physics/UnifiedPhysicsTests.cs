@@ -653,6 +653,34 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void SteadyFieldPaysForFreeFlightWithPotentialEnergy()
+		{
+			using var rig = new Rig(floor: false, gravity: 0);
+			rig.AddMagnet();
+			var m = rig.Context.MagnetStates.Ref[11];
+			m.EffectiveCurrent = 1;
+			rig.Context.MagnetStates.Ref[11] = m;
+			rig.Put(new float3(20, 0, 35), new float3(-12, 0, -4));
+			var field = rig.Context.PhysicsCycle.Iron;
+			double Total(BallState ball)
+			{
+				const double unit = UnifiedContactLaw.Length;
+				var r = ball.Radius * unit;
+				var mass = 7800 * (4 * math.PI / 3) * r * r * r * ball.Mass;
+				var e = field.Energy(math.length(ball.Position.xy) * unit, ball.Position.z * unit - r);
+				return e.x + 0.5 * mass * math.lengthsq((double3)ball.Velocity * UnifiedContactLaw.Speed);
+			}
+			var before = Total(rig.Ball());
+			rig.Run(8);
+			var after = Total(rig.Ball());
+			TestContext.WriteLine($"magnetic energy change={after - before:E6}");
+			// GroupStep::Group + MagnetCore::Model, 0.2 ms steps.
+			Assert.That(math.distance(rig.Ball().Position, new float3(9.73400856f, 0, 29.3687309f)), Is.LessThan(0.001f));
+			Assert.That(math.distance(rig.Ball().Velocity, new float3(-13.7790944f, 0, -11.5622241f)), Is.LessThan(0.001f));
+			Assert.That(after, Is.EqualTo(before).Within(2e-7));
+		}
+
+		[Test]
 		public void IronPullsAcrossThePlayfieldWithoutFreezing()
 		{
 			using var rig = new Rig(floor: true, gravity: 1.8f);

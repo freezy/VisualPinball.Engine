@@ -32,6 +32,7 @@ namespace VisualPinball.Unity
 		private const double Tau = 0.191008833 / 25.3116049383;
 		private NativeArray<double4> _grid;
 		private NativeList<double4> _poles;
+		private NativeList<Source> _sources;
 		internal bool Active => _poles.IsCreated && _poles.Length > 0;
 
 		internal void Build(ref NativeParallelHashMap<int, MagnetState> magnets)
@@ -46,6 +47,7 @@ namespace VisualPinball.Unity
 					var data = asset.GetData<double4>();
 					if (data.Length != Radial * (1 + Gaps)) throw new InvalidOperationException("Invalid playfield magnet grid.");
 					_grid = new NativeArray<double4>(data, Allocator.Persistent);
+					_sources = new NativeList<Source>(8, Allocator.Persistent);
 					_poles = new NativeList<double4>(magnets.Count(), Allocator.Persistent);
 				}
 				m.UnifiedIron = true;
@@ -55,6 +57,7 @@ namespace VisualPinball.Unity
 		public void Dispose()
 		{
 			if (_poles.IsCreated) _poles.Dispose();
+			if (_sources.IsCreated) _sources.Dispose();
 			if (_grid.IsCreated) _grid.Dispose();
 		}
 
@@ -83,16 +86,35 @@ namespace VisualPinball.Unity
 		// MagnetCore::Model::Energy, one current level. The radial grid changes
 		// spacing at 30 mm. Height is interpolated in log gap, then linearly
 		// continued below 0.1 mm so a resting ball still feels the normal load.
-		internal double3 Energy(double x, double gap)
+		internal double3 Energy(double x, double gap) => Energy(x, gap, false, out _);
+
+		// Second derivatives are (radial, mixed, vertical) in SI units.
+		private double3 Energy(double x, double gap, bool curvature, out double3 second)
 		{
+			second = default;
 			if (x > _grid[Radial - 1].x || gap > _grid[Gaps - 1].y) return default;
 			var h = math.max(MinGap, gap);
 			var i = math.min(Radial - 2, x <= 0.030 ? (int)(x / 0.0005) : 60 + (int)((x - 0.030) / 0.001));
-			var k = math.min(Gaps - 2, (int)(math.log(h / MinGap) * (49 / math.log(300.0))));
 			var ix = _grid[i];
+			Shapes((x - ix.x) * ix.z, out var u, out var du, out var ddu);
+			// A rolling ball normally stays below the first gap row. Here
+			// v = 0 and the log-height derivatives reduce to one cubic.
+			if (gap <= MinGap) {
+				var a0 = _grid[Radial + i * Gaps];
+				var a1 = _grid[Radial + (i + 1) * Gaps];
+				var weight = new double4(1, 1, 1 / ix.z, 1 / ix.z);
+				var baseRow = new double4(a0.x, a1.x, a0.y, a1.y) * weight;
+				var slopeRow = new double4(a0.z, a1.z, a0.w, a1.w) * weight / MinGap;
+				if (curvature) {
+					second.x = math.dot(ddu, baseRow) * ix.z * ix.z;
+					second.y = math.dot(du, slopeRow) * ix.z;
+				}
+				var rowAtGap = baseRow + (gap - MinGap) * slopeRow;
+				return new double3(math.dot(u, rowAtGap), math.dot(du, rowAtGap) * ix.z, math.dot(u, slopeRow));
+			}
+			var k = math.min(Gaps - 2, (int)(math.log(h / MinGap) * (49 / math.log(300.0))));
 			var ih = _grid[k];
-			Shapes((x - ix.x) * ix.z, out var u, out var du);
-			Shapes(math.log(h / ih.y) * ih.w, out var v, out var dv);
+			Shapes(math.log(h / ih.y) * ih.w, out var v, out var dv, out var ddv);
 			var scale = new double4(1, 1 / ix.z, 1 / ih.w, 1 / (ix.z * ih.w));
 			var e = double4.zero;
 			for (var a = 0; a < 2; a++) {
@@ -102,16 +124,26 @@ namespace VisualPinball.Unity
 					var slope = f.xy * dv[b] + f.zw * dv[b + 2];
 					var w = new double2(u[a], u[a + 2]);
 					var dw = new double2(du[a], du[a + 2]);
+					if (curvature) {
+						second.x += ddu[a] * row.x + ddu[a + 2] * row.y;
+						second.z += math.dot(w, f.xy * ddv[b] + f.zw * ddv[b + 2]);
+					}
 					e += new double4(math.dot(w, row), math.dot(dw, row), math.dot(w, slope), math.dot(dw, slope));
 				}
 			}
 			var dh = ih.w / h;
-			return new double3(e.x + e.z * dh * (gap - h), (e.y + e.w * dh * (gap - h)) * ix.z, e.z * dh);
+			if (curvature) {
+				second.x *= ix.z * ix.z;
+				second.y = e.w * ix.z * dh;
+				second.z = (second.z * ih.w - e.z) * dh / h;
+			}
+			return new double3(e.x, e.y * ix.z, e.z * dh);
 		}
 
-		private static void Shapes(double t, out double4 shape, out double4 derivative)
+		private static void Shapes(double t, out double4 shape, out double4 derivative, out double4 second)
 		{
 			var s = 1 - t;
+			second = new double4(12 * t - 6, 6 - 12 * t, 6 * t - 4, 6 * t - 2);
 			shape = new double4((1 + 2 * t) * s * s, (3 - 2 * t) * t * t, t * s * s, -s * t * t);
 			derivative = new double4(-6 * s * t, 6 * s * t, s * (1 - 3 * t), t * (3 * t - 2));
 		}
@@ -127,26 +159,75 @@ namespace VisualPinball.Unity
 			}
 		}
 
-		internal void Apply(ref PhysicsState state, ref NativeList<UnifiedBall> bodies, double seconds)
+		private struct Source
 		{
+			internal double3 Position;
+			internal double Initial, Scale;
+		}
+
+		internal void Prepare(ref PhysicsState state, ref NativeList<UnifiedBall> bodies, double seconds)
+		{
+			_sources.ResizeUninitialized(bodies.Length);
 			for (var j = 0; j < bodies.Length; j++) {
 				ref var body = ref bodies.GetElementAsRef(j);
-				if (body.InvMass == 0) continue;
 				ref var ball = ref state.Balls.GetValueByEntryIndex(body.Entry);
-				var mid = (double3)ball.Position * Length + body.StartVelocity * (0.5 * seconds);
-				var force = double3.zero;
+				ref var source = ref _sources.GetElementAsRef(j);
+				source = default;
+				if (body.InvMass == 0 || ball.ManualControl) continue;
+				source.Position = (double3)ball.Position * Length;
+				var reach = seconds * math.length(body.StartVelocity) + 0.001;
 				for (var i = 0; i < _poles.Length; i++) {
-					var pole = _poles[i];
-					var d = mid - pole.xyz;
-					if (d.z <= 0) continue;
-					var r = math.length(d.xy);
-					var field = Energy(r, d.z - body.Radius);
-					force -= pole.w * new double3(r > 0 ? d.xy * (field.y / r) : double2.zero, field.z);
+					var d = source.Position - _poles[i].xyz;
+					var range = _grid[Radial - 1].x + reach;
+					if (d.z - body.Radius > _grid[Gaps - 1].y + reach || math.lengthsq(d.xy) > range * range) continue;
+					var steel = (7800 * (4 * math.PI / 3)) * body.Radius * body.Radius * body.Radius;
+					source.Scale = 1 / (body.InvMass * steel * math.max(0.001, ball.Mass));
+					source.Initial = At(source.Position, body.Radius, false, out _, out _);
+					break;
 				}
-				var mass = (7800 * (4 * math.PI / 3)) * body.Radius * body.Radius * body.Radius * math.max(0.001, ball.Mass);
-				body.Acceleration = (ball.ManualControl ? float3.zero : state.Env.Gravity)
-					+ (float3)(force / (mass * 100 * Speed));
 			}
+		}
+
+		internal bool Affects(int i) => Active && _sources[i].Scale != 0;
+
+		private double At(double3 p, double radius, bool curvature, out double3 gradient, out double3x3 hessian)
+		{
+			double value = 0;
+			gradient = default;
+			hessian = default;
+			for (var i = 0; i < _poles.Length; i++) {
+				var pole = _poles[i];
+				var d = p - pole.xyz;
+				var r = math.length(d.xy);
+				var e = Energy(r, math.max(0, d.z) - radius, curvature, out var second);
+				var n = r > 1e-12 ? d.xy / r : double2.zero;
+				value += pole.w * e.x;
+				gradient += pole.w * new double3(n * e.y, d.z > 0 ? e.z : 0);
+				if (!curvature) continue;
+				var across = r > 1e-9 ? e.y / r : second.x;
+				var radial = (second.x - across) * n;
+				var cross = d.z > 0 ? second.y * n : double2.zero;
+				hessian += new double3x3(
+					across + radial.x * n.x, radial.x * n.y, cross.x,
+					radial.x * n.y, across + radial.y * n.y, cross.y,
+					cross.x, cross.y, d.z > 0 ? second.z : 0) * pole.w;
+			}
+			return value;
+		}
+
+		// GroupStep::Gonzalez. Correct only the component parallel to the
+		// displacement so impulse work and the change in field energy agree.
+		internal double3 Gradient(int index, double radius, double3 delta, bool jacobian, out double3x3 hessian)
+		{
+			var source = _sources[index];
+			var end = At(source.Position + delta, radius, false, out _, out _);
+			At(source.Position + delta * 0.5, radius, jacobian, out var g, out hessian);
+			var residual = end - source.Initial - math.dot(g, delta);
+			var sq = math.lengthsq(delta);
+			if (sq > 1e-26 && math.abs(residual) > 3.56e-15 * math.abs(end) + 1e-15 * math.length(g))
+				g += delta * (residual / sq);
+			hessian *= source.Scale;
+			return g * source.Scale;
 		}
 	}
 }

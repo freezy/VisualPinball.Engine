@@ -52,7 +52,6 @@ namespace VisualPinball.Unity
 		internal NativeList<int> MovingDrops;
 		internal NativeList<int> LoadedBlades;
 		internal UnifiedZones Zones;
-		internal UnifiedIron Iron;
 		internal NativeList<UnifiedContact> Current, Previous;
 
 		internal UnifiedWorkspace(Allocator allocator)
@@ -73,7 +72,6 @@ namespace VisualPinball.Unity
 			MovingDrops = new NativeList<int>(4, allocator);
 			LoadedBlades = new NativeList<int>(4, allocator);
 			Zones = new UnifiedZones(allocator);
-			Iron = default;
 			Current = new NativeList<UnifiedContact>(64, allocator);
 			Previous = new NativeList<UnifiedContact>(64, allocator);
 		}
@@ -96,7 +94,6 @@ namespace VisualPinball.Unity
 			if (MovingDrops.IsCreated) MovingDrops.Dispose();
 			if (LoadedBlades.IsCreated) LoadedBlades.Dispose();
 			Zones.Dispose();
-			Iron.Dispose();
 			if (Current.IsCreated) Current.Dispose();
 			if (Previous.IsCreated) Previous.Dispose();
 		}
@@ -112,8 +109,8 @@ namespace VisualPinball.Unity
 
 		internal void BuildZones(ref NativeColliders colliders, ref NativeParallelHashMap<int, KickerState> kickers)
 			=> _unified.Zones.Build(ref colliders, ref kickers);
-		internal void BuildMagnets(ref NativeParallelHashMap<int, MagnetState> magnets) => _unified.Iron.Build(ref magnets);
-		internal UnifiedIron Iron => _unified.Iron;
+		internal void BuildMagnets(ref NativeParallelHashMap<int, MagnetState> magnets) => _unified.Newton.Iron.Build(ref magnets);
+		internal UnifiedIron Iron => _unified.Newton.Iron;
 		internal void PopulateUnified(ref NativeColliders colliders, ref NativeOctree<int> octree,
 			ref NativeParallelHashMap<int, DropTargetState> drops, ref NativeParallelHashMap<int, HitTargetState> targets)
 			=> PhysicsPopulate.PopulateUnified(ref colliders, ref octree, ref _unified.Zones, ref drops, ref targets);
@@ -188,7 +185,7 @@ namespace VisualPinball.Unity
 				}
 			}
 			_unified.Zones.Begin(ref state, ref bodies);
-			_unified.Iron.Begin(ref state);
+			_unified.Newton.Iron.Begin(ref state);
 			var lastStep = duration;
 			_unified.BroadPhase.Begin(bodies.Length);
 			while (remaining > 0) {
@@ -230,7 +227,7 @@ namespace VisualPinball.Unity
 						body = new UnifiedBall(in ball, ball.IsFrozen || ball.ManualControl ? float3.zero : state.Env.Gravity) { Entry = body.Entry, Rotation = body.Rotation };
 					}
 					if (ball.IsFrozen) continue;
-					if (_unified.Iron.Active) _unified.Iron.Limit(in ball, ref dt);
+					if (_unified.Newton.Iron.Active) _unified.Newton.Iron.Limit(in ball, ref dt);
 					body.StartVelocity = body.Velocity = (double3)ball.Velocity * Speed;
 					body.StartSpin = body.Spin = (double3)ball.AngularMomentum * (100.0 / ball.Inertia);
 					ball.CollisionEvent.ClearCollider(dt);
@@ -332,9 +329,9 @@ namespace VisualPinball.Unity
 			ref var solver = ref _unified.Newton;
 			if (solver.Bands.Length > 0) solver.RouteBands(ref _unified.Balls, ref _unified.Current, ref _unified.PreviousBands,
 				ref _unified.Slings, ref _unified.BandSegments);
+			if (solver.Iron.Active) solver.Iron.Prepare(ref state, ref _unified.Balls, dt * 0.01);
 			while (true) {
 				PrepareDrives(ref state, dt * 0.01);
-				if (_unified.Iron.Active) _unified.Iron.Apply(ref state, ref _unified.Balls, dt * 0.01);
 				if (solver.Solve(ref _unified.Balls, ref _unified.Current, dt * 0.01)) break;
 				if (dt <= 1e-7f) {
 					// No progress at the fork's 1 ns floor. Do not publish a

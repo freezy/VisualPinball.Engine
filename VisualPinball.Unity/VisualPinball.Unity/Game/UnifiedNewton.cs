@@ -51,6 +51,7 @@ namespace VisualPinball.Unity
 	internal unsafe partial struct UnifiedNewton : IDisposable
 	{
 		internal NativeList<UnifiedDrive> Drives;
+		internal UnifiedIron Iron;
 		internal NativeList<UnifiedBand> Bands;
 		private NativeList<double> _storage;
 		private NativeList<UnifiedFrictionEdge> _edges;
@@ -75,6 +76,7 @@ namespace VisualPinball.Unity
 			if (_routes.IsCreated) _routes.Dispose();
 			if (_nodes.IsCreated) _nodes.Dispose();
 			if (Drives.IsCreated) Drives.Dispose();
+			Iron.Dispose();
 		}
 
 		private static int Root(UnifiedBall* b, int i)
@@ -124,12 +126,22 @@ namespace VisualPinball.Unity
 			}
 			for (var root = 0; root < balls.Length; root++) {
 				var head = b[root].Head;
-				if (head < 0) continue;
+				if (head < 0) {
+					if (b[root].Parent != root || !Iron.Affects(root)) continue;
+					// Free flight in a field is still a position-dependent solve.
+					b[root].Offset = 0;
+					_storage.ResizeUninitialized(6 * 12);
+					var flight = new SystemRows(6, _storage.GetUnsafePtr());
+					flight.Init(in b[root], h);
+					if (!Iterate(ref flight, b, c, drives, head, h, 6, root)) return false;
+					flight.Read(ref b[root]);
+					continue;
+				}
 				ref var first = ref c[head];
 				ref var single = ref b[first.A];
 				if (first.Next < 0 && first.B < 0 && first.Drive < 0 && !first.Rotating && !first.Linear && !first.Skirt
 					&& first.SlingIndex == 0 && first.BandIndex == 0 && math.abs(first.Normal.z) == 1
-					&& math.lengthsq(first.Normal.xy) == 0 && math.lengthsq(first.SurfaceVelocity) == 0
+					&& math.lengthsq(first.Normal.xy) == 0 && math.lengthsq(first.SurfaceVelocity) == 0 && !Iron.Affects(first.A)
 					&& (math.abs(single.StartVelocity.z) < 0.01 || math.lengthsq(single.Velocity.xy) == 0 && math.lengthsq(single.StartSpin) == 0)) {
 					var free = single.Velocity;
 					if (SolveNormal(ref single, ref first, h)) {
@@ -516,8 +528,18 @@ namespace VisualPinball.Unity
 			return true;
 		}
 
+		private void FieldRow(ref SystemRows rows, UnifiedBall* balls, int index, double h, bool jacobian)
+		{
+			if (!Iron.Affects(index)) return;
+			ref var b = ref balls[index];
+			var move = h * rows.MidVelocity(in b);
+			var gradient = Iron.Gradient(index, b.Radius, move, jacobian, out var hessian);
+			*(double3*)(rows.Step + b.Offset) -= h * gradient;
+			if (jacobian) Block(ref rows, b.Offset, b.Offset, hessian, 0.25 * h * h);
+		}
+
 		private bool Iterate(ref SystemRows rows, UnifiedBall* balls, UnifiedContact* contacts,
-			UnifiedDrive* drives, int head, double h, int ballDofs)
+			UnifiedDrive* drives, int head, double h, int ballDofs, int flight = -1)
 		{
 			var best = double.MaxValue;
 			var stalled = 0;
@@ -529,6 +551,22 @@ namespace VisualPinball.Unity
 			for (var round = 0; round < 60; round++) {
 				Rounds++;
 				rows.Reset(!checkOnly);
+				if (Iron.Active) {
+					if (flight >= 0) FieldRow(ref rows, balls, flight, h, !checkOnly);
+					// Visit in assignment order. A ball touching multiple
+					// surfaces contributes only one field energy difference.
+					var slot = 0;
+					for (var i = head; i >= 0 && slot < ballDofs; i = contacts[i].Next) {
+						if (balls[contacts[i].A].Offset == slot) {
+							FieldRow(ref rows, balls, contacts[i].A, h, !checkOnly);
+							slot += 6;
+						}
+						if (contacts[i].B >= 0 && balls[contacts[i].B].Offset == slot) {
+							FieldRow(ref rows, balls, contacts[i].B, h, !checkOnly);
+							slot += 6;
+						}
+					}
+				}
 				// Drives are numbered in order of first contact. Evaluate each
 				// linkage once, before summing impulses from all balls on it.
 				var next = ballDofs;
