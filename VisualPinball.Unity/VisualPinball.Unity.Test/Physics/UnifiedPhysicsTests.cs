@@ -580,6 +580,41 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void AutomaticForkDrivesThroughBothTines()
+		{
+			using var rig = new Rig(rod: true);
+			rig.Put(new float3(0, -121, 25));
+			var rod = rig.Context.PlungerStates.Ref[5];
+			rod.Static.IsAutoPlunger = true;
+			PlungerCommands.Fire(1, ref rod.Velocity, ref rod.Movement, in rod.Static);
+			rig.Context.PlungerStates.Ref[5] = rod;
+			rig.Run(25);
+			var v = rig.Ball().Velocity;
+			TestContext.WriteLine($"fork launch {v}");
+			Assert.That(math.abs(v.x), Is.LessThan(0.01));
+			Assert.That(-v.y, Is.InRange(5f, 100f));
+			Assert.That(rig.Context.PlungerStates.Ref[5].Movement.AutoPowered, Is.False);
+		}
+
+		[TestCase(5, 0.0056160921, 2.2405930859)]
+		[TestCase(10, 0.0222893236, 4.4113503684)]
+		[TestCase(15, 0.0212827345, -1.5186582186)]
+		[TestCase(30, 0.0015112748, 0.5748785292)]
+		public void AutomaticCarriageMatchesAutoPlunger(int ticks, double distance, double speed)
+		{
+			using var rig = new Rig(rod: true);
+			var rod = rig.Context.PlungerStates.Ref[5];
+			rod.Static.IsAutoPlunger = true;
+			rod.Static.RestPosition = 0.5f;
+			PlungerCommands.Fire(1, ref rod.Velocity, ref rod.Movement, in rod.Static);
+			rig.Context.PlungerStates.Ref[5] = rod;
+			rig.Run(ticks);
+			var m = rig.Context.PlungerStates.Ref[5].Movement;
+			Assert.That((-60 - m.Position) * UnifiedContactLaw.Length, Is.EqualTo(distance).Within(0.00005));
+			Assert.That(-m.Speed * UnifiedContactLaw.Speed, Is.EqualTo(speed).Within(0.01));
+		}
+
+		[Test]
 		public void RodBoreRemembersSlidingAndReleasesAtRest()
 		{
 			var pin = default(UnifiedPlunger.Pin);

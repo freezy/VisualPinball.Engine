@@ -24,6 +24,7 @@ namespace VisualPinball.Unity
 		public float Speed;
 		internal float StartSpeed;
 		internal UnifiedPlunger.Pin Bore;
+		internal bool AutoPowered;
 		public bool RetractMotion;
 
 		/// <summary>

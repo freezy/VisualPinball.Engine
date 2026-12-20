@@ -192,6 +192,7 @@ Built with Unity 6.5
 ### Changed
 
 - Experimental unified physics reuses collision searches across substeps, precomputes curved rubber segments and reduces solver work for rolling balls and simultaneous impacts. Settled contacts and held flippers can advance without forcing the entire table to take short steps.
+- Unified flippers now model linkage slack, overshoot and rest pad rebound. Released plungers include sleeve friction and steel stops. Automatic plungers launch with a two-pronged steel fork.
 
 - Table versions accept an optional `v` prefix and prerelease/build suffixes, such as `v1.0.0-alpha1+build.1`. Removed the inspector's patch version bump button.
 - The items schema version of `.vpe` packages goes up with every breaking change. The player refuses a table with a version outside the range it loads and says what changed, instead of loading it half-working; during alpha and beta such tables are exported again rather than migrated. A package also records the oldest items schema a player needs to load it, so an older player keeps loading tables from newer builds unless they changed something it would load wrongly.

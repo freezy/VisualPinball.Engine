@@ -76,6 +76,10 @@ namespace VisualPinball.Unity
 			}
 		}
 
+		// AutoPlunger::Part::Build, steel tine against an 80 g ball.
+		internal static UnifiedContactLaw Fork(double radius)
+			=> new(radius, 200e9 / (2 * (1 - 0.3 * 0.3)), 0, 0.35, 0.05, 0, 0, 4155260.78206);
+
 		// CordFixed::PatchKt. A ball against a cylinder has two principal
 		// radii. Use their geometric mean and the full section as backing.
 		internal static UnifiedContactLaw Ring(double ball, double cord)
