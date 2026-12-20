@@ -18,58 +18,75 @@ using Unity.Mathematics;
 
 namespace VisualPinball.Unity
 {
-	// hitsling.cpp's single-winding plate, reduced to the displacement of
-	// its centre. The lever reflects the pivot inertia onto the plunger axis.
+	// SlingSettings and CordFixed::PlateDef. The crank and connecting rod
+	// drive a finite plate. Positive displacement pushes the cord outward.
 	internal struct UnifiedSling
 	{
-		private const double Arm = 0.0508, Bobbin = 0.0353;
-		internal const double Gap = 0.0047625;
-		private const double Travel = 2 * Arm * 0.17364817766693033; // sin(20 degrees / 2)
+		internal const double Arm = 0.0508, Gap = 0.0047625;
+		private const double Link = 0.01905, Bobbin = 0.0353, Stop = math.PI / 9;
+		private const double Pivot = 0.00635;
 		private const double Offset = 0.3, B = (15.77 - 5.26) * Offset * (1 + Offset);
 		private const double A = 15.77 - B / Offset;
-		internal const double InverseMass = 1 / (0.0413355 + 2 * 1.383e-5 / (Arm * Arm));
-		internal int ColliderId;
-		internal bool Kinematic;
-		internal double Position, Velocity;
-		internal double Compression;
-		internal int BallId;
-		private double _current, _remaining, _startSpeed;
-		private bool _closed;
-		internal bool Closed => _closed;
-		internal bool Active => Position > 0 || _remaining > 0 || _current > 1e-8;
+		private const double XRest = Link + Arm * 0.17364817766693033;
+		private const double XStop = 2 * Link - XRest;
+		internal int ColliderId, BallId;
+		internal bool Kinematic, Closed;
+		internal double Compression, Angle, Rate, Current;
+		internal double Span, Radius, Tension, EA, Rest, Height;
+		internal double2 Corners, Posts;
+		private double _remaining;
+		internal bool Active => Angle > 0 || _remaining > 0 || Current > 1e-8;
+		internal bool Seated => Rate == 0 && (Angle == 0 || Angle == Stop);
+		internal bool Blocked(double impulse) => Angle == 0 ? impulse < 0 : impulse > 0;
+		internal double Stiffness => (EA + Tension) / Span;
+		internal double Edge => Radius + 0.001;
+		internal double Position => Lift(Angle, out _);
+		internal double Inertia => Kinematics(Angle, out _, out _);
+
+		internal void Configure(double span, double centre, double radius, double2 posts, double tension,
+			double gap = Gap, double height = Arm)
+		{
+			Span = span;
+			Radius = radius;
+			Posts = posts;
+			Height = height;
+			Tension = tension;
+			EA = 2e6 * math.PI * radius * radius;
+			var half = math.min(0.0127, span * 0.25);
+			centre = math.clamp(centre, half, span - half);
+			Corners = new double2(centre - half, centre + half);
+			// Invert the face height at rest, including the section radius.
+			var a = Pivot + radius;
+			var b = a - gap;
+			Rest = math.atan2(b, height) - math.asin(math.clamp(a / math.sqrt(b * b + height * height), -1, 1));
+		}
 
 		internal bool Switch(double compression, bool disabled)
 		{
 			if (disabled) _remaining = 0;
 			var closed = compression >= 0.00079375;
-			var fire = !disabled && closed && !_closed && _remaining <= 0;
-			_closed = closed;
+			var fire = !disabled && closed && !Closed && _remaining <= 0;
+			Closed = closed;
 			if (fire) _remaining = 0.1;
 			return fire;
 		}
 
-		// Transverse stiffness T(1/a + 1/b) of a stretched span. VPE's
-		// sling line provides its endpoints, but no ring circumference. Use
-		// the midpoint of CordRing's automatic tension range (35 to 60 N).
-		internal static void BandLoad(double span, double weight, double start, double end, double h,
-			out double force, out double slope)
+		internal double Lift(double angle, out double lever)
 		{
-			var k = 4 * 47.5 / math.max(0.003, span * weight);
-			var mid = math.max(0, 0.5 * (start + end));
-			var loss = 1.5 * 0.09 / h;
-			var factor = 1 + loss * (end - start);
-			force = math.max(0, k * mid * factor);
-			slope = force > 0 ? k * (0.5 * factor + mid * loss) : 0;
+			math.sincos(angle + Rest, out var sn, out var cs);
+			var a = Pivot + Radius;
+			lever = (a * sn + Height) / (cs * cs);
+			return (a + Height * sn) / cs - a;
 		}
 
-		internal void Drive(double h)
+		private static double Kinematics(double angle, out double x, out double lever)
 		{
-			_startSpeed = Velocity;
-			if (!Active) return;
-			var dx = math.clamp(Velocity * h, -Position, Travel - Position);
-			var force = Coil(Travel - Position, dx, _remaining > 0, ref _current, h);
-			_remaining = math.max(0, _remaining - h);
-			Velocity += h * InverseMass * (force - 0.3 - 61.9 * Position - 0.001 * Velocity / (Arm * Arm));
+			math.sincos(angle - 0.5 * Stop, out var sn, out var cs);
+			var b = Arm * (0.984807753012208 - cs);
+			var root = math.sqrt(math.max(1e-12, Link * Link - b * b));
+			x = root - Arm * sn;
+			lever = Arm * (cs + b * sn / root);
+			return 2 * 1.383e-5 + 0.0413355 * lever * lever;
 		}
 
 		// AE-23-800 winding, shared with the bumper ring.
@@ -82,15 +99,80 @@ namespace VisualPinball.Unity
 			return UnifiedFlipper.OverLoop(3.769, chord, inductance, dx, powered ? 28 : 0, ref current, h);
 		}
 
-		internal void Advance(double h)
+		// As the plate lifts a free band, both edges pick up load. The
+		// straight runs leave their posts on the notch side of the wrap.
+		internal double Extension(double y, out double gradient)
 		{
-			Position += 0.5 * h * (_startSpeed + Velocity);
-			if (Position <= 0) {
-				Position = 0;
-				Velocity = math.max(0, Velocity);
-			} else if (Position >= Travel) {
-				Position = Travel;
-				Velocity = math.min(0, Velocity);
+			gradient = 0;
+			if (y <= 0) return 0;
+			var l = 0.0;
+			for (var i = 0; i < 2; i++) {
+				var x = i == 0 ? Corners.x : Span - Corners.y;
+				var z = y - Edge;
+				var s = math.sqrt(math.max(0, x * x + z * z - Edge * Edge));
+				var beta = math.atan2(z, x) + math.atan2(Edge, s);
+				l += s + Edge * beta - x;
+				gradient += math.sin(beta);
+			}
+			return l;
+		}
+
+		internal struct Trial
+		{
+			internal double Angle, Rate, Current;
+		}
+
+		// The Newton coordinate is twice the mean rate less the start
+		// rate. MeanInertia recovers the actual end momentum and rate.
+		internal double Evaluate(double end, double h, bool routed, out Trial trial, out double slope)
+		{
+			var dq = 0.5 * h * (Rate + end);
+			var q1 = Angle + dq;
+			var i0 = Kinematics(Angle, out var x0, out var lever);
+			var i1 = Kinematics(q1, out var x1, out _);
+			var mean = 2 * i0 * i1 / (i0 + i1);
+			var p0 = i0 * Rate;
+			var p1 = mean * (Rate + end) - p0;
+			var dx = x0 - x1;
+			trial = new Trial { Angle = q1, Rate = p1 / i1, Current = Current };
+			var coil = Coil(math.max(0, x0 - XStop), math.min(dx, x0 - XStop), _remaining > 0, ref trial.Current, h);
+			var moment = (coil - 0.3 - 61.9 * (XRest - 0.5 * (x0 + x1))) * (math.abs(dq) > 1e-10 ? dx / dq : lever);
+			if (math.abs(dq) > 1e-10) moment -= 0.25 * (p0 * p0 + p1 * p1) * (1 / i1 - 1 / i0) / dq;
+			if (!routed) {
+				var a = Position;
+				var b = Lift(q1, out _);
+				if (a > 0 || b > 0) {
+					var l0 = Extension(a, out _);
+					var l1 = Extension(b, out var grad);
+					var tension = Tension + Stiffness * (0.5 * (l0 + l1) + 0.05 * (l1 - l0) / (2 * math.PI * 20 * h));
+					Lift(q1, out var arm);
+					moment -= tension * (math.abs(dq) > 1e-10 ? (l1 - l0) / dq : grad * arm);
+				}
+			}
+			slope = mean + 0.5 * h * (0.001 + h * 0.5 * 61.9 * lever * lever);
+			return p0 - p1 + h * moment - 0.001 * dq;
+		}
+
+		internal void Accept(in Trial trial, double h)
+		{
+			Angle = math.clamp(trial.Angle, 0, Stop);
+			Rate = Angle > 0 && Angle < Stop ? trial.Rate : 0;
+			Current = trial.Current;
+			_remaining = math.max(0, _remaining - h);
+			if (_remaining < 1e-8) _remaining = 0;
+		}
+
+		internal void Free(double h)
+		{
+			if (!Active) return;
+			var end = Rate;
+			for (var i = 0; i < 12; i++) {
+				var r = Evaluate(end, h, false, out var trial, out var slope);
+				if (math.abs(r) < 1e-14 || i == 11 || Rate == 0 && (Angle == 0 && r < 0 || Angle == Stop && r > 0)) {
+					Accept(in trial, h);
+					return;
+				}
+				end += r / slope;
 			}
 		}
 	}
