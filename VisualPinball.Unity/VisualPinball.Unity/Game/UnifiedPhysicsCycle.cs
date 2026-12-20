@@ -281,7 +281,8 @@ namespace VisualPinball.Unity
 		private bool StepGroup(ref PhysicsState state, ref float dt, bool releasing)
 		{
 			ref var solver = ref _unified.Newton;
-			if (solver.Bands.Length > 0) solver.RouteBands(ref _unified.Balls, ref _unified.Current, ref _unified.PreviousBands, ref _unified.Slings);
+			if (solver.Bands.Length > 0) solver.RouteBands(ref _unified.Balls, ref _unified.Current, ref _unified.PreviousBands,
+				ref _unified.Slings, ref _unified.BandSegments);
 			while (true) {
 				PrepareDrives(ref state, dt * 0.01);
 				if (solver.Solve(ref _unified.Balls, ref _unified.Current, dt * 0.01)) break;
