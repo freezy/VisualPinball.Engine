@@ -399,8 +399,41 @@ namespace VisualPinball.Unity.Test
 			Power(rig, false);
 			rig.Run(80);
 			var rest = rig.Context.FlipperStates.Ref[3].Movement;
-			Assert.That(rest.Angle, Is.Zero);
+			// The compressible return pad rebounds before settling under preload.
+			Assert.That(side * rest.Angle, Is.EqualTo(0.065983427).Within(0.005));
 			Assert.That(rest.EnableRotateEvent, Is.Zero);
+			rig.Run(450);
+			rest = rig.Context.FlipperStates.Ref[3].Movement;
+			Assert.That(math.abs(rest.Angle), Is.LessThan(0.002));
+			Assert.That(math.abs(rest.AngleSpeed), Is.LessThan(0.0001));
+		}
+
+		[TestCase(1)]
+		[TestCase(-1)]
+		public void LinkageMatchesBatGroup(int side)
+		{
+			// BatGroup::Part in Group::Step with a 0.2 ms ceiling, 41.5°
+			// stroke and a 200 ms pulse. Values are radians and rad/s.
+			using var rig = new Rig(bat: side);
+			Power(rig, true);
+			void Sample(int ticks, double angle, double rate)
+			{
+				rig.Run(ticks);
+				var m = rig.Context.FlipperStates.Ref[3].Movement;
+				TestContext.WriteLine($"linkage {side * m.Angle} {side * m.AngleSpeed * 100}");
+				Assert.That(side * m.Angle, Is.EqualTo(angle).Within(0.005));
+				Assert.That(side * m.AngleSpeed * 100, Is.EqualTo(rate).Within(1.0));
+			}
+			Sample(10, 0.081734773, 18.936909284);
+			Sample(10, 0.425323621, 54.928117010);
+			Sample(5, 0.795245594, 80.076417958);
+			Sample(5, 0.864685507, -53.033379788);
+			Sample(10, 0.774778288, 22.116148216);
+			Sample(160, 0.722222263, 0.000578754);
+			Power(rig, false);
+			Sample(20, 0.647930333, -8.106405911);
+			Sample(40, 0.030284274, -22.029482022);
+			Sample(20, 0.065983427, 3.966673701);
 		}
 
 		[TestCase(1)]
@@ -471,7 +504,7 @@ namespace VisualPinball.Unity.Test
 					clock.Stop();
 					if (scenario == "shot" && (repeat + 1 < repeats || pass + 1 < samples.Length)) {
 						Power(rig, false);
-						rig.Run(100);
+						rig.Run(350);
 					}
 				}
 				if (pass >= 0) samples[pass] = clock.Elapsed.TotalMilliseconds * 1000 / (ticks * repeats);
