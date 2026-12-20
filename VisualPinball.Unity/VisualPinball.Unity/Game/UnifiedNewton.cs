@@ -124,7 +124,7 @@ namespace VisualPinball.Unity
 				if (first.Next < 0 && first.B < 0 && first.Drive < 0 && !first.Rotating && !first.Linear && !first.Skirt
 					&& first.SlingIndex == 0 && first.BandIndex == 0 && math.abs(first.Normal.z) == 1
 					&& math.lengthsq(first.Normal.xy) == 0 && math.lengthsq(first.SurfaceVelocity) == 0
-					&& (h < 0.00099 && math.abs(single.StartVelocity.z) < 0.01 || math.lengthsq(single.Velocity.xy) == 0 && math.lengthsq(single.StartSpin) == 0)) {
+					&& (math.abs(single.StartVelocity.z) < 0.01 || math.lengthsq(single.Velocity.xy) == 0 && math.lengthsq(single.StartSpin) == 0)) {
 					var free = single.Velocity;
 					if (SolveNormal(ref single, ref first, h)) {
 						if (first.LoadImpulse == 0 || math.lengthsq(free.xy) == 0 && math.lengthsq(single.StartVelocity.xy) == 0
@@ -236,7 +236,7 @@ namespace VisualPinball.Unity
 			var mt = 1 / (ball.InvMass + radius * radius * ball.InvInertia);
 			var arm = -(radius - 0.25 * math.max(0, end + c.Depth)) * c.Normal.z;
 			if (math.abs(arm) < 1e-9) return false;
-			var v = ball.Velocity.xy;
+			var v = ball.StartVelocity.xy;
 			var w = ball.StartSpin;
 			var hv = h * ball.InvMass;
 			var hw = h * ball.InvInertia;
@@ -266,6 +266,7 @@ namespace VisualPinball.Unity
 				var a = (0.5 * hv) * k;
 				var j = math.mul(t, double2x2.identity + a) + (0.5 * hw * arm * arm) * k;
 				var d = math.mul(math.inverse(j), math.mul(t, rv) + ru);
+				if (!math.all(math.isfinite(d))) return false;
 				var dv = rv - math.mul(a, d);
 				var du = d - dv;
 				var fraction = math.min(1, edge.Find(new double3(0.5 * d, 0), 0));

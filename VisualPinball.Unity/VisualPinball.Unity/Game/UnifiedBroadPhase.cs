@@ -22,7 +22,7 @@ using VisualPinball.Unity.Collections;
 
 namespace VisualPinball.Unity
 {
-	// Reuse the sorted sweep within a tick until a change in trajectory
+	// Reuse the sorted sweep across ticks until a change in trajectory
 	// or a newly firing sling makes that sweep insufficient.
 	internal struct UnifiedBroadPhase : IDisposable
 	{
@@ -45,25 +45,29 @@ namespace VisualPinball.Unity
 		{
 			internal int Start, Count, Capacity, Version;
 			internal float3 Min, Max;
+			internal float Radius;
 
 			internal bool Covers(in BallState ball, float dt)
 			{
 				var end = ball.Position + dt * ball.Velocity;
-				return math.all(math.min(ball.Position, end) >= Min & math.max(ball.Position, end) <= Max);
+				return Radius == ball.Radius && math.all(math.min(ball.Position, end) >= Min & math.max(ball.Position, end) <= Max);
 			}
 		}
 
 		internal NativeList<Candidate> Candidates;
 		private NativeList<Range> _ranges;
-		internal NativeParallelHashMap<int, float4x4> Inverses;
+		internal NativeParallelHashMap<int, float4x4> StaticInverses, KinematicInverses;
+		internal bool KinematicDirty;
 		internal int Version;
 
 		internal UnifiedBroadPhase(Allocator allocator)
 		{
-			Version = 0;
+			Version = 1;
+			KinematicDirty = false;
 			Candidates = new NativeList<Candidate>(128, allocator);
 			_ranges = new NativeList<Range>(32, allocator);
-			Inverses = new NativeParallelHashMap<int, float4x4>(16, allocator);
+			KinematicInverses = new NativeParallelHashMap<int, float4x4>(16, allocator);
+			StaticInverses = new NativeParallelHashMap<int, float4x4>(16, allocator);
 		}
 
 		public void Dispose()
@@ -71,16 +75,24 @@ namespace VisualPinball.Unity
 			if (!Candidates.IsCreated) return;
 			Candidates.Dispose();
 			_ranges.Dispose();
-			Inverses.Dispose();
+			StaticInverses.Dispose();
+			KinematicInverses.Dispose();
 		}
 
 		internal void Begin(int count)
 		{
-			Candidates.Clear();
-			_ranges.Clear();
-			_ranges.Resize(count * 2, NativeArrayOptions.ClearMemory);
-			if (!Inverses.IsEmpty) Inverses.Clear();
-			Version = 1;
+			if (_ranges.Length != count * 2) {
+				Candidates.Clear();
+				_ranges.Clear();
+				_ranges.Resize(count * 2, NativeArrayOptions.ClearMemory);
+			} else {
+				// The kinematic tree can change even without a change in ball count.
+				for (var i = 1; i < _ranges.Length; i += 2) _ranges.GetElementAsRef(i).Version = 0;
+			}
+			if (KinematicDirty) {
+				KinematicInverses.Clear();
+				KinematicDirty = false;
+			}
 		}
 
 		internal Range Query(int index, in BallState ball, float dt, float remaining, in NativeOctree<int> tree,
@@ -94,19 +106,32 @@ namespace VisualPinball.Unity
 			// Moving-item inflation depends on angular velocity at this ball's
 			// current position. Recompute it instead of keeping a stale reach.
 			var horizon = moving ? dt : remaining;
-			PhysicsStaticBroadPhase.FindOverlaps(in tree, in ball, ref overlaps, horizon, ref counters);
+			// Predict a short corridor, with a small reserve for acceleration.
+			// Covers checks the actual sweep before every reuse. Keep disabled
+			// static items too, since switches can enable them between ticks.
+			var pad = 0f;
+			if (colliders.IsKinematic) {
+				PhysicsStaticBroadPhase.FindOverlaps(in tree, in ball, ref overlaps, horizon, ref counters);
+			} else {
+				horizon *= 4;
+				pad = 0.25f;
+				var query = ball;
+				query.Radius += pad;
+				PhysicsStaticBroadPhase.FindOverlaps(in tree, in query, ref overlaps, horizon, ref counters);
+			}
 			if (moving) PhysicsStaticBroadPhase.FindMovingKinematicOverlaps(ref state, in ball, ref overlaps, horizon);
 			for (var i = 0; i < slings.Length; i++) {
 				ref var plate = ref slings.GetElementAsRef(i);
 				if (plate.Kinematic == colliders.IsKinematic && plate.Active) overlaps.Add(plate.ColliderId);
 			}
-			PhysicsStaticNarrowPhase.SortCandidates(ref colliders, ref overlaps, ref sorted, ref state);
+			PhysicsStaticNarrowPhase.SortCandidates(ref colliders, ref overlaps, ref sorted, ref state, includeDisabled: !colliders.IsKinematic);
 
 			var end = ball.Position + ball.Velocity * horizon;
 			// GetSweptAabb includes 0.05 units beyond the ball. Keep 0.01
 			// for contact tolerances and roundoff when reusing this range.
-			range.Min = math.min(ball.Position, end) - 0.04f;
-			range.Max = math.max(ball.Position, end) + 0.04f;
+			range.Radius = ball.Radius;
+			range.Min = math.min(ball.Position, end) - (0.04f + pad);
+			range.Max = math.max(ball.Position, end) + (0.04f + pad);
 			range.Version = Version;
 			range.Count = sorted.Length;
 			// Repeated queries for moving items reuse the same slice.
