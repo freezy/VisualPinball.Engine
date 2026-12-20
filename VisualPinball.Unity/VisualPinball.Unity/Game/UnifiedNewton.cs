@@ -47,7 +47,7 @@ namespace VisualPinball.Unity
 	// GroupStep::Group. Use end velocities as coordinates: dc = h (v0+v1)/2
 	// and dw = w1-w0. This is a diagonal change of variables in the same
 	// momentum equations, with a velocity-sized Newton correction.
-	internal unsafe struct UnifiedNewton : IDisposable
+	internal unsafe partial struct UnifiedNewton : IDisposable
 	{
 		internal NativeList<UnifiedDrive> Drives;
 		internal NativeList<UnifiedBand> Bands;
@@ -59,6 +59,8 @@ namespace VisualPinball.Unity
 		{
 			this = default;
 			Bands = new NativeList<UnifiedBand>(4, allocator);
+			_routes = new NativeList<RouteEntry>(4, allocator);
+			_nodes = new NativeList<PathNode>(8, allocator);
 			Drives = new NativeList<UnifiedDrive>(8, allocator);
 			_edges = new NativeList<UnifiedFrictionEdge>(64, allocator);
 			_storage = new NativeList<double>(24 * 30, allocator);
@@ -69,6 +71,8 @@ namespace VisualPinball.Unity
 			if (_edges.IsCreated) _edges.Dispose();
 			if (_storage.IsCreated) _storage.Dispose();
 			if (Bands.IsCreated) Bands.Dispose();
+			if (_routes.IsCreated) _routes.Dispose();
+			if (_nodes.IsCreated) _nodes.Dispose();
 			if (Drives.IsCreated) Drives.Dispose();
 		}
 
@@ -107,6 +111,7 @@ namespace VisualPinball.Unity
 			for (var i = 0; i < contacts.Length; i++) {
 				if (c[i].B >= 0 && b[c[i].B].InvMass > 0) Join(b, c[i].A, c[i].B);
 				if (c[i].Drive >= 0) Join(b, c[i].A, drives[c[i].Drive].Owner);
+				if (c[i].Route > 0) Join(b, c[i].A, c[c[i].Route - 1].A);
 			}
 			for (var i = contacts.Length - 1; i >= 0; i--) {
 				edges[i].Begin(in c[i].Initial);
@@ -373,7 +378,7 @@ namespace VisualPinball.Unity
 			*(double3*)(rows.Step + offset + 3) += h * (math.cross(arm, result.Force) + result.Moment);
 		}
 
-		private static bool Assemble(ref SystemRows rows, UnifiedBall* bodies, ref UnifiedContact c,
+		private static bool Assemble(ref SystemRows rows, UnifiedBall* bodies, ref UnifiedContact c, RouteEntry* routes,
 			UnifiedDrive* drives, double h, bool jacobian, UnifiedBand* bands, ref UnifiedFrictionEdge edge)
 		{
 			ref var a = ref bodies[c.A];
@@ -426,7 +431,9 @@ namespace VisualPinball.Unity
 			var plateStart = c.Depth - UnifiedSling.Gap + c.BandWeight * c.PlatePosition;
 			var plateEnd = plateStart + (end - c.Depth) + c.BandWeight * q * h;
 			edge.Depth = half;
-			var result = c.BandIndex > 0
+			var result = c.Route > 0
+				? routes[c.BandIndex - 1].Response(ref bands[c.BandIndex - 1], n, v, w, a.Radius, h, out c.LoadImpulse)
+				: c.BandIndex > 0
 				? bands[c.BandIndex - 1].Evaluate(c.Depth, end, h, n, v, w - wb, a.Radius, out c.LoadImpulse)
 				: c.Evaluate(end, n, slip, w - wb, 1 / inv, 1 / invT, a.Radius, h, plateEnd, plateStart, ref edge);
 			if (c.LoadImpulse == 0 && !edge.Active) return true;
@@ -517,6 +524,8 @@ namespace VisualPinball.Unity
 			var best = double.MaxValue;
 			var stalled = 0;
 			var bands = Bands.GetUnsafePtr();
+			var routes = _routes.GetUnsafePtr();
+			var nodes = _nodes.GetUnsafePtr();
 			var edges = _edges.GetUnsafePtr();
 			var checkOnly = false;
 			for (var round = 0; round < 60; round++) {
@@ -575,7 +584,8 @@ namespace VisualPinball.Unity
 					}
 				}
 				for (var i = head; i >= 0; i = contacts[i].Next) {
-					if (!Assemble(ref rows, balls, ref contacts[i], drives, h, !checkOnly, bands, ref edges[i])) return false;
+					if (contacts[i].Route == i + 1) EvaluateRoute(ref rows, balls, contacts, i, bands, routes, nodes, h);
+					if (!Assemble(ref rows, balls, ref contacts[i], routes, drives, h, !checkOnly, bands, ref edges[i])) return false;
 				}
 				if (hasBearing) {
 					next = ballDofs;
