@@ -1465,7 +1465,7 @@ namespace VisualPinball.Unity
 			if (UseUnifiedPhysics) {
 				_ctx.PhysicsCycle.BuildZones(ref _ctx.Colliders);
 				_ctx.PhysicsCycle.BuildMagnets(ref _ctx.MagnetStates.Ref);
-				_ctx.PhysicsCycle.PopulateUnified(ref _ctx.Colliders, ref _ctx.Octree);
+				_ctx.PhysicsCycle.PopulateUnified(ref _ctx.Colliders, ref _ctx.Octree, ref _ctx.DropTargetStates.Ref);
 			} else {
 				unsafe {
 					fixed (NativeColliders* c = &_ctx.Colliders)

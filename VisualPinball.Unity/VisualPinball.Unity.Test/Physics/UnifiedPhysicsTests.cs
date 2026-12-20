@@ -38,7 +38,7 @@ namespace VisualPinball.Unity.Test
 			internal Rig(bool unified = true, float gravity = 1.8f, bool floor = true, int bat = 0, bool target = false,
 				bool rod = false, bool? sling = null, bool guided = false, float slope = 0, int points = 0, bool curved = false,
 				bool backstop = false, bool? spinner = null, bool? bumper = null, bool mesh = false, bool selfWired = true, int wire = 0,
-				int sensors = 0, bool kicker = false)
+				int sensors = 0, bool kicker = false, bool drop = false)
 			{
 				_root.SetActive(false);
 				var playfield = _root.AddComponent<PlayfieldComponent>();
@@ -66,11 +66,15 @@ namespace VisualPinball.Unity.Test
 						};
 					}
 					var targetId = -1;
-					if (target) {
+					if (target || drop) {
 						var info = new ColliderInfo { ItemId = 4, ItemType = ItemType.HitTarget, FireEvents = true };
 						targetId = colliders.Add(new TriangleCollider(new float3(0, -100, 0), new float3(0, 0, 100),
 							new float3(0, 100, 0), info), float4x4.identity);
-						Context.HitTargetStates.Ref[4] = default;
+						if (drop) {
+							Context.DropTargetStates.Ref[4] = new DropTargetState(4,
+								new DropTargetStaticState { Speed = 5, RaiseDelay = 3, UseHitEvent = true },
+								new DropTargetAnimationState { DropDistance = 100 });
+						} else Context.HitTargetStates.Ref[4] = default;
 					}
 					var rodId = -1;
 					if (rod) {
@@ -207,12 +211,12 @@ namespace VisualPinball.Unity.Test
 					var bounds = new AABB(new float3(-1000), new float3(1000));
 					Context.Octree = new NativeOctree<int>(bounds, 16, 8, Allocator.Persistent);
 					Context.KinematicOctree = new NativeOctree<int>(bounds, 16, 8, Allocator.Persistent);
-					if (sensors > 0 || kicker) Context.PhysicsCycle.PopulateUnified(ref Context.Colliders, ref Context.Octree);
+					if (sensors > 0 || kicker || drop) Context.PhysicsCycle.PopulateUnified(ref Context.Colliders, ref Context.Octree, ref Context.DropTargetStates.Ref);
 					for (var id = firstBand; sensors == 0 && !kicker && id < colliders.Lookups.Length; id++) {
 						Context.Octree.Insert(id, Context.Colliders.GetAabb(id));
 					}
 					if (batId >= 0) Context.Octree.Insert(batId, bounds);
-					if (targetId >= 0) Context.Octree.Insert(targetId, bounds);
+					if (targetId >= 0 && !drop) Context.Octree.Insert(targetId, bounds);
 					if (rodId >= 0) Context.Octree.Insert(rodId, bounds);
 					if (slingId >= 0) {
 						for (var id = slingId; id < firstBand; id++) Context.Octree.Insert(id, bounds);
@@ -681,6 +685,7 @@ namespace VisualPinball.Unity.Test
 		[TestCase("wire", 80, 4)]
 		[TestCase("cap", 80, 4)]
 		[TestCase("zones", 100, 16)]
+		[TestCase("drop", 25, 12)]
 		[TestCase("iron", 100, 4)]
 		[TestCase("band", 25, 12)]
 		[TestCase("curve", 25, 12)]
@@ -705,7 +710,7 @@ namespace VisualPinball.Unity.Test
 			using var rig = new Rig(bat: bat ? 1 : 0, guided: band || rest || guidedSling, sling: sling ? true : (bool?)null, bumper: bumper ? true : (bool?)null, floor: !band, curved: curved,
 				gravity: band ? 0 : 1.8f, slope: rest ? -6.5f : four && scenario != "level" ? 6.5f : 0, points: scenario == "dense" ? 32 : 0, mesh: scenario == "mesh",
 				wire: scenario == "cap" ? TriggerShape.TriggerButton : wire ? TriggerShape.TriggerWireA : 0,
-				sensors: scenario == "zones" ? 32 : 0);
+				sensors: scenario == "zones" ? 32 : 0, drop: scenario == "drop");
 			if (scenario == "stop") rig.AddStop();
 			if (scenario == "iron") rig.AddMagnet();
 			if (rest) {
@@ -729,6 +734,11 @@ namespace VisualPinball.Unity.Test
 							rig.Put(new float3(-25, 0, 25), new float3(25, 0, 0));
 							rig.Put(new float3(25, 0, 25), new float3(-25, 0, 0), 2);
 						}
+					} else if (scenario == "drop") {
+						var t = rig.Context.DropTargetStates.Ref[4];
+						t.Animation = new DropTargetAnimationState { DropDistance = 100 };
+						rig.Context.DropTargetStates.Ref[4] = t;
+						rig.Put(new float3(29, 0, 25), new float3(-60, 0, 0));
 					} else if (scenario == "iron") {
 						rig.Put(new float3(28, 0, 25));
 					} else if (scenario == "zones") {
@@ -1276,6 +1286,39 @@ namespace VisualPinball.Unity.Test
 				Assert.That(speed, Is.GreaterThan(last + 5f).And.LessThan(120f));
 				last = speed;
 			}
+		}
+
+		[Test]
+		public void DropStaysSolidInTransitAndRaisesAfterDelay()
+		{
+			using var rig = new Rig(gravity: 0, floor: false, drop: true);
+			rig.Put(new float3(29, 0, 25), new float3(-100, 0, 0));
+			rig.Run(4);
+			Assert.That(rig.Context.DropTargetStates.Ref[4].Animation.ZOffset, Is.InRange(-20f, -14f));
+			rig.Put(new float3(29, 0, 25), new float3(-100, 0, 0));
+			rig.Run(2);
+			Assert.That(rig.Ball().Velocity.x, Is.GreaterThan(0));
+			rig.Run(15);
+			var t = rig.Context.DropTargetStates.Ref[4];
+			Assert.That(t.Animation.IsDropped, Is.True);
+			Assert.That(t.Animation.ZOffset, Is.EqualTo(-100));
+			t.Animation.MoveAnimation = true;
+			t.Animation.TimeStamp = rig.Context.PhysicsEnv.TimeMsec + 1;
+			rig.Context.DropTargetStates.Ref[4] = t;
+			rig.Put(new float3(29, 0, 25), new float3(-100, 0, 0));
+			rig.Run(3);
+			Assert.That(rig.Ball().Velocity.x, Is.EqualTo(-100).Within(0.001));
+			Assert.That(rig.Context.DropTargetStates.Ref[4].Animation.ZOffset, Is.EqualTo(-100));
+			rig.Run(20);
+			Assert.That(rig.Context.DropTargetStates.Ref[4].Animation.IsDropped, Is.False);
+			var dropped = 0;
+			var raised = 0;
+			while (rig.Context.EventQueue.Ref.TryDequeue(out var e)) {
+				if (e.EventId == EventId.TargetEventsDropped) dropped++;
+				if (e.EventId == EventId.TargetEventsRaised) raised++;
+			}
+			Assert.That(dropped, Is.EqualTo(1));
+			Assert.That(raised, Is.EqualTo(1));
 		}
 
 		[Test]

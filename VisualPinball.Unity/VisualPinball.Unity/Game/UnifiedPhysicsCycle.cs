@@ -49,6 +49,7 @@ namespace VisualPinball.Unity
 		internal NativeParallelHashMap<int, UnifiedWire> Wires;
 		internal NativeList<int> MovingWires;
 		internal NativeList<int> MovingCaps;
+		internal NativeList<int> MovingDrops;
 		internal UnifiedZones Zones;
 		internal UnifiedIron Iron;
 		internal NativeList<UnifiedContact> Current, Previous;
@@ -68,6 +69,7 @@ namespace VisualPinball.Unity
 			Wires = new NativeParallelHashMap<int, UnifiedWire>(4, allocator);
 			MovingWires = new NativeList<int>(4, allocator);
 			MovingCaps = new NativeList<int>(4, allocator);
+			MovingDrops = new NativeList<int>(4, allocator);
 			Zones = new UnifiedZones(allocator);
 			Iron = default;
 			Current = new NativeList<UnifiedContact>(64, allocator);
@@ -89,6 +91,7 @@ namespace VisualPinball.Unity
 			if (Wires.IsCreated) Wires.Dispose();
 			if (MovingWires.IsCreated) MovingWires.Dispose();
 			if (MovingCaps.IsCreated) MovingCaps.Dispose();
+			if (MovingDrops.IsCreated) MovingDrops.Dispose();
 			Zones.Dispose();
 			Iron.Dispose();
 			if (Current.IsCreated) Current.Dispose();
@@ -101,11 +104,14 @@ namespace VisualPinball.Unity
 		private UnifiedWorkspace _unified;
 		internal NativeParallelHashMap<int, UnifiedBandGeometry> Bands => _unified.Bands;
 		internal NativeParallelHashMap<int, UnifiedWire> Wires => _unified.Wires;
+		internal void BeginDrops(ref PhysicsState state, uint timeMsec)
+			=> UnifiedDrop.Begin(ref state, ref _unified.MovingDrops, timeMsec);
+
 		internal void BuildZones(ref NativeColliders colliders) => _unified.Zones.Build(ref colliders);
 		internal void BuildMagnets(ref NativeParallelHashMap<int, MagnetState> magnets) => _unified.Iron.Build(ref magnets);
 		internal UnifiedIron Iron => _unified.Iron;
-		internal void PopulateUnified(ref NativeColliders colliders, ref NativeOctree<int> octree)
-			=> PhysicsPopulate.PopulateUnified(ref colliders, ref octree, ref _unified.Zones);
+		internal void PopulateUnified(ref NativeColliders colliders, ref NativeOctree<int> octree, ref NativeParallelHashMap<int, DropTargetState> drops)
+			=> PhysicsPopulate.PopulateUnified(ref colliders, ref octree, ref _unified.Zones, ref drops);
 		internal NativeList<UnifiedBandSegment> BandSegments => _unified.BandSegments;
 		internal int UnifiedFailures => _unified.Newton.Failed;
 		internal int UnifiedRounds => _unified.Newton.Rounds;
@@ -183,6 +189,7 @@ namespace VisualPinball.Unity
 			while (remaining > 0) {
 				Counters.Iterations++;
 				var dt = releasing ? math.min(0.02f, remaining) : remaining;
+				if (_unified.MovingDrops.Length > 0) UnifiedDrop.Limit(ref state, ref _unified.MovingDrops, ref dt);
 				if (_unified.MovingWires.Length > 0 || _unified.MovingCaps.Length > 0) dt = math.min(dt, 0.02f);
 				if (releasing) {
 					using var rods = state.PlungerStates.GetEnumerator();
@@ -359,6 +366,7 @@ namespace VisualPinball.Unity
 			CommitDrives(ref state, dt * 0.01);
 			if (!state.BumperStates.IsEmpty) AdvanceBumpers(ref state, dt * 0.01);
 			AdvanceBalls(ref state, dt);
+			if (_unified.MovingDrops.Length > 0) UnifiedDrop.Advance(ref state, ref _unified.MovingDrops, dt);
 			for (var i = _unified.MovingCaps.Length - 1; i >= 0; i--) {
 				var item = _unified.MovingCaps[i];
 				ref var trigger = ref state.TriggerStates.GetValueByRef(item);
@@ -488,7 +496,10 @@ namespace VisualPinball.Unity
 				var id = candidate.Id;
 				ref var header = ref colliders.GetHeader(id);
 				if (!colliders.IsKinematic && state.DisabledCollisionItems.Contains(header.ItemId)) continue;
-				if (header.ItemType == ItemType.HitTarget && state.IsInactiveDropTarget(ref colliders, id)) continue;
+				var targetOffset = float3.zero;
+				var targetSpeed = float3.zero;
+				var drop = header.ItemType == ItemType.HitTarget && state.HasDropTargetState(id, ref colliders);
+				if (drop && !UnifiedDrop.Sample(in state.GetDropTargetState(id, ref colliders), out targetOffset.z, out targetSpeed.z)) continue;
 				if (header.ItemType == ItemType.Trigger && header.Type == ColliderType.TriggerCircle && header.IsTransformed && !colliders.IsKinematic) {
 					ref var trigger = ref state.GetTriggerState(id, ref colliders);
 					if (trigger.Static.Shape == TriggerShape.TriggerButton || trigger.Static.Shape == TriggerShape.TriggerStar) {
@@ -542,10 +553,10 @@ namespace VisualPinball.Unity
 				} else {
 					if (colliders.IsKinematic && !header.IsTransformed) cache.KinematicDirty = true;
 					ref var inverses = ref (colliders.IsKinematic ? ref cache.KinematicInverses : ref cache.StaticInverses);
-					if (!sample.Sample(ref colliders, id, in header, ref state, in ball, dt, ref inverses)) {
+					if (!sample.Sample(ref colliders, id, in header, ref state, in ball, dt, ref inverses, targetOffset, targetSpeed)) {
 						// A rejected arrival or edge test can still supply a lower
 						// bound from the supporting plane of a static face.
-						if (!colliders.IsKinematic && header.IsTransformed && sample.Gap > reach
+						if (!drop && !colliders.IsKinematic && header.IsTransformed && sample.Gap > reach
 							&& (header.Type == ColliderType.Line || header.Type == ColliderType.Triangle)) {
 							candidate.Position = ball.Position;
 							candidate.Gap = sample.Gap;
@@ -553,7 +564,7 @@ namespace VisualPinball.Unity
 						continue;
 					}
 				}
-				if (!colliders.IsKinematic && !rod && !sample.Bat && band.Sling == 0 && header.Type != ColliderType.LineSlingShot) {
+				if (!drop && !colliders.IsKinematic && !rod && !sample.Bat && band.Sling == 0 && header.Type != ColliderType.LineSlingShot) {
 					// Don't use a radial bound on a deformable span or a
 					// non-rigid local transform.
 					if (band.Span == 0 && header.IsTransformed && sample.Gap > reach) {
@@ -569,11 +580,12 @@ namespace VisualPinball.Unity
 					Depth = -sample.Gap * Length,
 				};
 				var point = ball.Position - ball.Radius * sample.Normal;
-				var velocity = ball.Velocity;
+				var velocity = ball.Velocity - targetSpeed;
+				contact.SurfaceVelocity = (double3)targetSpeed * Speed;
 				if (colliders.IsKinematic) {
 					var surface = state.GetKinematicVelocityAt(header.ItemId, point);
 					velocity -= surface;
-					contact.SurfaceVelocity = (double3)surface * Speed;
+					contact.SurfaceVelocity += (double3)surface * Speed;
 				}
 				if (rod) {
 					var speed = state.GetPlungerState(id, ref colliders).Movement.Speed;
@@ -1168,7 +1180,8 @@ namespace VisualPinball.Unity
 				} else if (header.FireEvents && speed >= header.Threshold) {
 					if (header.ItemType == ItemType.HitTarget) {
 						if (state.HasDropTargetState(c.ColliderId, ref colliders)) {
-							state.GetDropTargetState(c.ColliderId, ref colliders).Animation.HitEvent = true;
+							ref var a = ref state.GetDropTargetState(c.ColliderId, ref colliders).Animation;
+							UnifiedDrop.Hit(ref a, header.ItemId, ref _unified.MovingDrops);
 						} else if (state.HasHitTargetState(c.ColliderId, ref colliders)) {
 							state.GetHitTargetState(c.ColliderId, ref colliders).Animation.HitEvent = true;
 						}

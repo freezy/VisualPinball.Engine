@@ -122,12 +122,13 @@ namespace VisualPinball.Unity
 		}
 
 		internal bool Sample(ref NativeColliders colliders, int id, in ColliderHeader header, ref PhysicsState state,
-			in BallState ball, float horizon, ref NativeParallelHashMap<int, float4x4> inverses)
+			in BallState ball, float horizon, ref NativeParallelHashMap<int, float4x4> inverses,
+			float3 offset = default, float3 velocity = default)
 		{
 			EffectiveRadius = ball.Radius;
 			var matrix = float4x4.identity;
-			var point = ball.Position;
-			var travel = ball.Velocity * horizon;
+			var point = ball.Position - offset;
+			var travel = (ball.Velocity - velocity) * horizon;
 			var local = !header.IsTransformed;
 			if (local) {
 				matrix = state.GetNonTransformableColliderMatrix(id, ref colliders);
