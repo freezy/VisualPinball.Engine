@@ -327,6 +327,10 @@ namespace VisualPinball.Unity
 					continue;
 				}
 				Counters.CountHitTest(header.Type);
+				if (rod && state.GetPlungerState(id, ref colliders).Static.IsAutoPlunger) {
+					CollectFork(ref state, ref colliders, in ball, index, id, header.ItemId, ref dt);
+					continue;
+				}
 				var sample = new UnifiedGeometry();
 				var band = default(UnifiedBand);
 				if (header.ItemType == ItemType.Rubber && !colliders.IsKinematic && _unified.Bands.TryGetEntryIndex(id, out var entry)) {
@@ -431,6 +435,36 @@ namespace VisualPinball.Unity
 				PhysicsStaticNarrowPhase.TestCandidates(ref colliders, ref ball, ref _sortedColliders, ref _contacts, ref state, ref Counters);
 			}
 			return _sortedColliders.Length > 0;
+		}
+
+		// Both tines share a carriage. Use the nominal 25 U ball to locate
+		// the fork in the cradle, independent of the incoming ball's size.
+		private void CollectFork(ref PhysicsState state, ref NativeColliders colliders, in BallState ball,
+			int index, int id, int itemId, ref float dt)
+		{
+			var face = colliders.Plunger(id).LineSegEnd;
+			var transform = colliders.IsTransformed(id) ? float4x4.identity : state.GetNonTransformableColliderMatrix(id, ref colliders);
+			var axis = math.normalizesafe(math.rotate(transform, new float3(0, 1, 0)));
+			var speed = state.GetPlungerState(id, ref colliders).Movement.Speed;
+			var centre = new float3(0.5f * (face.V1.x + face.V2.x), face.V1.y - 25, face.ZLow + 25);
+			const float radius = (float)(0.001 / Length);
+			const float x = 10 * radius;
+			const float z = 18 * radius - 25;
+			var y = math.sqrt(25 * 25 - x * x - z * z);
+			for (var side = -1; side <= 1; side += 2) {
+				var p = centre + new float3(side * x, y, z) * (1 + radius / 25);
+				var offset = ball.Position - math.transform(transform, p);
+				var normal = math.normalizesafe(offset, -axis);
+				var contact = new UnifiedContact {
+					A = index, B = -1, BallId = ball.Id, ColliderId = id, ItemId = itemId, Kinematic = colliders.IsKinematic,
+					Normal = normal, Rod = true, Axis = axis, StartLinearSpeed = speed * Speed,
+					Depth = (ball.Radius + radius - math.length(offset)) * Length,
+					IncomingSpeed = -math.dot(ball.Velocity - speed * axis, normal)
+				};
+				if (!Near(ref contact, ItemType.Primitive, ref dt)) continue;
+				contact.Law = UnifiedContactLaw.Fork(Length * ball.Radius * radius / (ball.Radius + radius));
+				AddContact(ref contact);
+			}
 		}
 
 		private void AddPair(in BallState ball, in BallState other, int i, int j, ref float dt)
@@ -565,7 +599,7 @@ namespace VisualPinball.Unity
 				} else if (c.Rod) {
 					var rod = state.PlungerStates.GetValueByRef(c.ItemId);
 					d.Rod = new UnifiedPlunger.Step(in rod, state.Env.Gravity);
-					d.Mass = UnifiedPlunger.RodMass;
+					d.Mass = d.Rod.Mass;
 					d.Free = d.Start;
 				} else {
 					d.PlatePrediction = _unified.Slings[c.SlingIndex - 1];
@@ -659,6 +693,13 @@ namespace VisualPinball.Unity
 				if (c.SlingIndex > 0) {
 					MagnetPhysics.ReleaseOwnedAttachmentForUnsupportedInteraction(ref state, ref ball, header.ItemId);
 				} else if (c.Rod) {
+					// Both tines can make first contact at once. Count a single
+					// launch for the ball even though both impulses are solved.
+					if (i > 0) {
+						ref var last = ref _unified.Current.GetElementAsRef(i - 1);
+						if (last.Rod && last.A == c.A && last.ItemId == c.ItemId && last.LoadImpulse > 0
+							&& (last.Continuing || last.IncomingSpeed > 0)) continue;
+					}
 					MagnetPhysics.ReleaseOwnedAttachmentForUnsupportedInteraction(ref state, ref ball, header.ItemId);
 					state.GetPlungerState(c.ColliderId, ref colliders).Movement.BallContactCount++;
 				} else if (c.Bat) {

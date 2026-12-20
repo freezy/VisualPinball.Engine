@@ -170,11 +170,11 @@ namespace VisualPinball.Unity
 						ref var plungerState = ref enumerator.Current.Value;
 						if (cycle.UseUnifiedPhysics && UnifiedPlunger.Released(in plungerState)) {
 							if (plungerState.Movement.FireTimer == PlungerCommands.ReleaseTicks) {
-								plungerState.Movement.Bore = default;
-								plungerState.Movement.Speed = 0;
+								UnifiedPlunger.Release(ref plungerState);
 								PlungerDisplacementPhysics.UpdateCollider(plungerState.Movement.Position,
 									ref state.Colliders.Plunger(plungerState.Static.ColliderId));
 							}
+							if (plungerState.Velocity.AutoFireTimer > 0) plungerState.Velocity.AutoFireTimer--;
 							continue;
 						}
 						PlungerVelocityPhysics.UpdateVelocities(ref plungerState.Movement, ref plungerState.Velocity, in plungerState.Static, in env.Plunger);
