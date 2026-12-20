@@ -32,7 +32,7 @@ namespace VisualPinball.Unity
 		private double _stop, _offset, _rest, _minimum, _slop, _drag, _spring;
 		private double _x, _velocity, _power, _hold;
 		private bool _rigid, _shorted;
-		private float _direction, _startSpeed;
+		private float _direction;
 		internal double InverseInertia;
 
 		private double Position(double phi, out double lever, out double slope)
@@ -116,89 +116,240 @@ namespace VisualPinball.Unity
 			return chord * (square - 0.25 * (start * start + current * current));
 		}
 
-		private double Coil(bool on, double phi, double dx, double h)
+		private double Coil(bool on, double phi, double dx, double h, ref double power, ref double hold, ref bool shorted)
 		{
-			if (!on && _power == 0 && _hold == 0) return 0;
+			if (!on && power == 0 && hold == 0) return 0;
 			var from = math.max(0, (_x - _minimum) / Bobbin);
 			var to = math.max(0, from - dx / Bobbin);
 			dx = (from - to) * Bobbin;
 			var lp = Winding(0.673, 2.205, 0.2, from, to, out var cp, out var p);
 			var lh = Winding(4.47, 15.68, 0.0048, from, to, out var ch, out var q);
 			if (on && phi < _stop - Eos) {
-				_shorted = true;
-				return OverLoop(1.25, cp, lp, dx, 28, ref _power, h) + OverLoop(25.05, ch, lh, dx, 0, ref _hold, h);
+				shorted = true;
+				return OverLoop(1.25, cp, lp, dx, 28, ref power, h) + OverLoop(25.05, ch, lh, dx, 0, ref hold, h);
 			}
-			if (_shorted) _power = (p * _power + q * _hold) / (p + q);
-			_shorted = false;
-			var force = OverLoop(26.3, cp + ch, lp + lh, dx, on ? 28 : 0, ref _power, h);
-			_hold = _power;
+			if (shorted) power = (p * power + q * hold) / (p + q);
+			shorted = false;
+			var force = OverLoop(26.3, cp + ch, lp + lh, dx, on ? 28 : 0, ref power, h);
+			hold = power;
 			return force;
 		}
 
-		internal bool Idle(in FlipperState bat) => !bat.Solenoid.Value && bat.Movement.Angle == bat.Static.AngleStart
+		private bool Idle(in FlipperState bat) => !bat.Solenoid.Value && bat.Movement.Angle == bat.Static.AngleStart
 			&& bat.Movement.AngleSpeed == 0 && _rigid && _power < 1e-8 && _hold < 1e-8;
 
-		internal void Drive(ref FlipperState bat, double h)
+		internal bool CrossesStop(in Trial trial) => FreeSlider
+			&& (trial.X < math.min(_minimum, _x) - 1e-9 || trial.X > math.max(_rest, _x) + 1e-9);
+
+		// The fork measures phi towards the raised flipper on both sides.
+		// Newton uses signed world rates, so only the angular row changes sign.
+		private const double RestK = 15, RestZeta = 0.45;
+		internal const double SliderMass = Mass;
+		private double _phi, _omega, _lever, _at, _slope;
+		private bool _on, _pinned;
+		internal bool FreeSlider => !_rigid && !_pinned;
+		internal double SliderSpeed => _velocity;
+		internal double WorldRate => _omega * _direction;
+
+		internal struct Trial
 		{
-			ref var motion = ref bat.Movement;
-			_startSpeed = motion.AngleSpeed;
-			if (Idle(in bat)) return;
-			var on = bat.Solenoid.Value;
-			var phi = _direction * (motion.Angle - bat.Static.AngleStart);
-			var omega = _direction * _startSpeed * 100.0;
-			var x = Position(phi, out var lever, out var slope);
-			var spring = Preload + _spring * (_rest - x);
+			internal double Angle, Omega, X, V, Power, Hold;
+			internal bool Shorted;
+		}
+
+		private void Capture(double at, double l, ref double omega)
+		{
+			if (_rigid || _on || _x >= at || math.abs(_velocity + l * omega) >= 0.05) return;
+			omega = (Inertia * omega - Mass * l * _velocity) / (Inertia + Mass * l * l);
+			_rigid = true;
+			_x = at;
+			_velocity = -l * omega;
+		}
+
+		internal void Begin(in FlipperState bat)
+		{
+			_on = bat.Solenoid.Value;
+			_phi = _direction * (bat.Movement.Angle - bat.Static.AngleStart);
+			_omega = _direction * bat.Movement.AngleSpeed * 100.0;
+			_at = Position(_phi, out _lever, out _slope);
+			// SetCoil(false) catches a loaded, nearly stationary link before
+			// the first unpowered step, even if the slider was pinned.
+			Capture(_at, _lever, ref _omega);
 			if (_rigid) {
-				_x = x;
-				_velocity = -omega * lever;
-				if (on) _rigid = false;
+				_x = _at;
+				_velocity = -_omega * _lever;
+				if (_on) _rigid = false;
 			}
-			var force = Coil(on, phi, -_velocity * h, h);
-			var mismatch = _x - x;
-			var rate = _velocity + lever * omega;
-			if (!_rigid && !on && mismatch <= 0 && math.abs(rate) < 0.05) {
-				// Catch the return stroke, preserving combined angular momentum.
-				omega = (Inertia * omega - Mass * lever * _velocity) / (Inertia + Mass * lever * lever);
-				_rigid = true;
-			}
-			InverseInertia = 1 / (_rigid ? Inertia + Mass * lever * lever : Inertia);
+			InverseInertia = 1 / (_rigid ? Inertia + Mass * _lever * _lever : Inertia);
+			_pinned = false;
+			if (_rigid || _x > _minimum + 1e-10 && _x < _rest - 1e-10) return;
+			var m = _x - _at;
+			var rate = _velocity + _lever * _omega;
+			var link = m < 0 ? math.max(0, -Link * m - 0.12 * _drag * rate)
+				: m > _slop ? math.min(0, -Link * (m - _slop) - 0.12 * _drag * rate) : -0.1 * _drag * rate;
+			var fraction = math.max(0, (_x - _minimum) / Bobbin);
+			Winding(0.673, 2.205, 0.2, fraction, fraction, out var cp, out _);
+			Winding(4.47, 15.68, 0.0048, fraction, fraction, out var ch, out _);
+			var net = link - 0.5 * (cp * _power * _power + ch * _hold * _hold);
+			_pinned = _x <= _minimum + 1e-10 && net <= 0 && _velocity <= 0
+				|| _x >= _rest - 1e-10 && net >= 0 && _velocity >= 0;
+			if (_pinned) _velocity = 0;
+		}
+
+		// BatGroup::Part::Eval. End-rate coordinates use half a step times
+		// the sum of the rates as the displacement. For variable inertia the
+		// angular coordinate represents mean momentum, converted on acceptance.
+		internal double2 Evaluate(double world, double slider, double h, out Trial trial, out double3 jac)
+		{
+			var half = 0.5 * h;
+			var da = half * (_omega + _direction * world);
+			var dx = FreeSlider ? half * (_velocity + slider) : 0;
+			var angle = _phi + da;
+			var at = Position(angle, out var l1, out _);
+			var lm = math.abs(da) > 1e-5 ? (_at - at) / da : _lever + _slope * 0.5 * da;
+			var i0 = 1 / InverseInertia;
+			var i1 = _rigid ? Inertia + Mass * l1 * l1 : Inertia;
+			var mean = _rigid ? 2 * i0 * i1 / (i0 + i1) : Inertia;
+			var p0 = i0 * _omega;
+			var p1 = mean * (_omega + _direction * world) - p0;
+			var torque = -lm * (Preload + _spring * (_rest - 0.5 * (_at + at)));
+			var tangent = mean + half * h * 0.5 * _spring * lm * lm;
 			if (_rigid) {
-				omega += h * InverseInertia * lever * (force - spring - Mass * slope * omega * omega);
+				var slope = math.abs(da) > 1e-9 ? (1 / i1 - 1 / i0) / da : -2 * Mass * lm * _slope / (i0 * i0);
+				torque -= 0.25 * slope * (p0 * p0 + p1 * p1);
+			}
+			// A compressible rest pad can push but cannot pull on the bat.
+			if (_phi < 0 || angle < 0) {
+				var a = math.max(0, -_phi);
+				var b = math.max(0, -angle);
+				var k = math.abs(da) > 1e-9 ? (a - b) / da : angle < 0 ? 1 : 0;
+				var drag = 2 * RestZeta * math.sqrt(RestK * i0);
+				var pad = RestK * 0.5 * (a + b) * k + drag * (b - a) / h;
+				torque += math.max(0, pad);
+				if (pad > 0 && b > 0) tangent += half * (drag + half * RestK);
+			}
+			var power = _power;
+			var hold = _hold;
+			var shorted = _shorted;
+			var force = Coil(_on, _phi, _rigid ? lm * da : -dx, h, ref power, ref hold, ref shorted);
+			var jpx = 0.0;
+			var jxx = Mass;
+			var push = -force;
+			if (_rigid) {
+				torque += lm * force;
 			} else {
-				var extension = mismatch - math.clamp(mismatch, 0, _slop);
-				var linkForce = -Link * extension - _drag * (extension == 0 ? 0.1 : 0.12) * rate;
-				var next = _velocity + h * (linkForce - force) / Mass;
-				_x += 0.5 * h * (_velocity + next);
-				_velocity = next;
-				if (_x <= _minimum) {
-					_x = _minimum;
-					_velocity = math.max(0, _velocity);
-				} else if (_x >= _rest) {
-					_x = _rest;
-					_velocity = math.min(0, _velocity);
+				// Integrate the taut and slack portions of the link separately.
+				// A chord across a change of side preserves the spring's work.
+				var m0 = _x - _at;
+				var m1 = _x + dx - at;
+				var dm = m1 - m0;
+				var e0 = m0 - math.clamp(m0, 0, _slop);
+				var e1 = m1 - math.clamp(m1, 0, _slop);
+				var elastic = math.abs(dm) > 1e-13 ? 0.5 * Link * (e0 + e1) * ((e1 - e0) / dm) : Link * e0;
+				var load = -elastic - 0.12 * _drag * (e1 - e0) / h;
+				if (load * elastic >= 0) load = 0;
+				var link = load - 0.1 * _drag * (dm - (e1 - e0)) / h;
+				torque += link * lm;
+				push += link;
+				var kn = e1 == 0 ? 0.1 * _drag : 0;
+				if (load != 0) {
+					var k = math.abs(dm) > 1e-13 ? (Link * e1 - elastic) / dm : 0.5 * Link;
+					kn += h * math.max(0, k) + (e1 == 0 ? 0 : 0.12 * _drag);
 				}
-				omega += h * InverseInertia * lever * (linkForce - spring);
+				tangent += half * kn * lm * lm;
+				jpx = half * kn * lm * _direction;
+				jxx += half * kn;
 			}
+			jac = new double3(tangent, jpx, jxx);
+			trial = new Trial {
+				Angle = angle, Omega = p1 / i1, X = _rigid ? at : _x + dx,
+				V = _rigid ? -l1 * p1 / i1 : FreeSlider ? slider : 0,
+				Power = power, Hold = hold, Shorted = shorted
+			};
+			return new double2(_direction * (p0 - p1 + h * torque), Mass * (_velocity - slider) + h * push);
+		}
+
+		internal void Accept(in Trial trial, ref PhysicsState state)
+		{
+			ref var bat = ref state.FlipperStates.GetValueByRef(Id);
+			ref var motion = ref bat.Movement;
+			var angle = trial.Angle;
+			var omega = trial.Omega;
+			_power = trial.Power;
+			_hold = trial.Hold;
+			_shorted = trial.Shorted;
+			_x = trial.X;
+			_velocity = trial.V;
+			// In free play the plunger hits the stop. The bat is still free
+			// to travel until the other side of the link takes up its slack.
+			var up = _rigid ? angle >= _stop : _x <= _minimum + 1e-9;
+			if (_rigid && up) {
+				angle = _stop;
+				omega = math.min(0, omega);
+			} else if (!_rigid) {
+				if (up || _x >= _rest - 1e-9) {
+					_x = up ? _minimum : _rest;
+					_velocity = up ? math.max(0, _velocity) : math.min(0, _velocity);
+				}
+				if (!_on) {
+					var at = Position(angle, out var l, out _);
+					Capture(at, l, ref omega);
+				}
+			}
+			var down = angle <= 0;
+			bat.Velocity.IsInContact = up || down;
+			if (up && motion.EnableRotateEvent > 0 || down && motion.EnableRotateEvent < 0) {
+				state.EventQueue.Enqueue(new EventData(up ? EventId.LimitEventsEos : EventId.LimitEventsBos,
+					Id, (float)math.abs(math.degrees(omega * 0.01))));
+				motion.EnableRotateEvent = 0;
+			}
+			motion.Angle = bat.Static.AngleStart + (float)(_direction * angle);
 			motion.AngleSpeed = (float)(omega * _direction * 0.01);
 			motion.AngularMomentum = motion.AngleSpeed * bat.Static.Inertia;
 		}
 
-		internal void Advance(ref PhysicsState state, float dt)
+		// No ball touches this bat. Solve the same two rows locally without
+		// allocating a contact island. Retry shorter at a slider stop.
+		internal void Advance(ref PhysicsState state, double remaining)
 		{
 			ref var bat = ref state.FlipperStates.GetValueByRef(Id);
-			ref var motion = ref bat.Movement;
-			motion.Angle += 0.5f * (_startSpeed + motion.AngleSpeed) * dt;
-			var up = _direction * (motion.Angle - bat.Static.AngleEnd) >= 0 && _direction * motion.AngleSpeed >= 0;
-			var down = _direction * (motion.Angle - bat.Static.AngleStart) <= 0 && _direction * motion.AngleSpeed <= 0;
-			bat.Velocity.IsInContact = up || down;
-			if (!up && !down) return;
-			motion.Angle = up ? bat.Static.AngleEnd : bat.Static.AngleStart;
-			if (up && motion.EnableRotateEvent > 0 || down && motion.EnableRotateEvent < 0) {
-				state.EventQueue.Enqueue(new EventData(up ? EventId.LimitEventsEos : EventId.LimitEventsBos,
-					Id, math.abs(math.degrees(motion.AngleSpeed))));
-				motion.EnableRotateEvent = 0;
+			while (remaining > 1e-10) {
+				if (Idle(in bat)) return;
+				Begin(in bat);
+				var h = math.min(remaining, 0.0002);
+				Trial trial = default;
+				while (true) {
+					var w = WorldRate;
+					var v = _velocity;
+					var ok = false;
+					for (var i = 0; i < 12; i++) {
+						var r = Evaluate(w, v, h, out trial, out var j);
+						if (math.abs(r.x) < 1e-12 && (!FreeSlider || math.abs(r.y) < 1e-11)) {
+							ok = true;
+							break;
+						}
+						if (!FreeSlider) w += r.x / j.x;
+						else {
+							var inv = 1 / (j.x * j.z - j.y * j.y);
+							w += (j.z * r.x - j.y * r.y) * inv;
+							v += (j.x * r.y - j.y * r.x) * inv;
+						}
+					}
+					if (h <= 1e-9) break;
+					if (!ok) {
+						h *= 0.5;
+						continue;
+					}
+					if (CrossesStop(in trial)) {
+						var stop = trial.X < _minimum ? _minimum : _rest;
+						h *= math.clamp((stop - _x) / (trial.X - _x), 0.01, 0.99);
+						continue;
+					}
+					break;
+				}
+				Accept(in trial, ref state);
+				remaining -= h;
 			}
-			motion.AngleSpeed = motion.AngularMomentum = 0;
 		}
 	}
 }

@@ -248,21 +248,9 @@ namespace VisualPinball.Unity
 			var slings = _unified.Slings;
 			// Only a bat near a ball can shorten the table step. Advance
 			// distant coils locally without repeating all broad-phase queries.
-			var driveDt = math.min(dt, 0.02f);
 			for (var i = 0; i < flippers.Length; i++) {
 				ref var drive = ref flippers.GetElementAsRef(i);
-				if (Predicted(drive.Id, 0)) continue;
-				ref var bat = ref state.FlipperStates.GetValueByRef(drive.Id);
-				if (!drive.Idle(in bat)) {
-					var left = dt - driveDt;
-					while (left > 1e-8f) {
-						var slice = math.min(left, 0.02f);
-						drive.Drive(ref bat, slice * 0.01);
-						drive.Advance(ref state, slice);
-						left -= slice;
-					}
-				}
-				drive.Drive(ref bat, driveDt * 0.01);
+				if (!Predicted(drive.Id, 0)) drive.Advance(ref state, dt * 0.01);
 			}
 			if (releasing) {
 				using var rods = state.PlungerStates.GetEnumerator();
@@ -278,7 +266,6 @@ namespace VisualPinball.Unity
 			}
 			CommitDrives(ref state);
 			for (var i = 0; i < slings.Length; i++) slings.GetElementAsRef(i).Advance(dt * 0.01);
-			for (var i = 0; i < flippers.Length; i++) flippers.GetElementAsRef(i).Advance(ref state, driveDt);
 			AdvanceBalls(ref state, dt);
 			AdvanceMechanisms(ref state, dt);
 			return true;
@@ -381,9 +368,10 @@ namespace VisualPinball.Unity
 					// Even a powered held bat can settle slightly short of EOS.
 					// Keep local coil integration, but only shorten the table step
 					// when there is motion or a ball can reach the settling bat.
-					var nearEnd = bat.Solenoid.Value && math.abs(bat.Movement.Angle - bat.Static.AngleEnd) < 0.005f
+					var limit = bat.Solenoid.Value ? bat.Static.AngleEnd : bat.Static.AngleStart;
+					var nearEnd = math.abs(bat.Movement.Angle - limit) < 0.005f
 						&& math.abs(bat.Movement.AngleSpeed) < 0.005f && sample.Gap > reach + 0.02f * bat.Static.FlipperRadius;
-					if (!nearEnd && (bat.Movement.AngleSpeed != 0 || bat.Movement.Angle != (bat.Solenoid.Value ? bat.Static.AngleEnd : bat.Static.AngleStart))) {
+					if (!nearEnd && (bat.Movement.AngleSpeed != 0 || bat.Movement.Angle != limit)) {
 						dt = math.min(dt, 0.02f);
 					}
 					var lever = math.cross(sample.Axis, point - sample.Pivot);
@@ -391,10 +379,7 @@ namespace VisualPinball.Unity
 					contact.Axis = sample.Axis;
 					velocity -= lever * bat.Movement.AngleSpeed;
 					contact.StartOmega = bat.Movement.AngleSpeed * 100.0;
-					var torque = -math.dot(lever, sample.Normal) * (bat.Static.AngleEnd - bat.Static.AngleStart);
-					var blocked = torque < 0 && bat.Movement.Angle == bat.Static.AngleStart
-						|| torque > 0 && bat.Movement.Angle == bat.Static.AngleEnd;
-					if (!blocked && sample.Gap <= 0.001f) {
+					if (sample.Gap <= 0.001f) {
 						dt = math.min(dt, 0.02f);
 						for (var j = 0; j < _unified.Flippers.Length; j++) {
 							ref var drive = ref _unified.Flippers.GetElementAsRef(j);
@@ -564,9 +549,9 @@ namespace VisualPinball.Unity
 						if (model.Id != c.ItemId) continue;
 						d.BatIndex = k;
 						d.BatPrediction = model;
-						d.BatPrediction.Drive(ref bat, h);
+						d.BatPrediction.Begin(in bat);
 						d.Mass = 1 / d.BatPrediction.InverseInertia;
-						d.Free = bat.Movement.AngleSpeed * 100.0;
+						d.Start = d.Free = d.BatPrediction.WorldRate;
 						d.Reach = math.max(0.001, bat.Static.FlipperRadius * Length);
 						break;
 					}
@@ -601,10 +586,8 @@ namespace VisualPinball.Unity
 			for (var i = 0; i < drives.Length; i++) {
 				ref var d = ref drives.GetElementAsRef(i);
 				if (d.Bat) {
+					d.BatPrediction.Accept(in d.BatTrial, ref state);
 					_unified.Flippers[d.BatIndex] = d.BatPrediction;
-					ref var bat = ref state.FlipperStates.GetValueByRef(d.ItemId);
-					bat.Movement.AngleSpeed = (float)(d.End * 0.01);
-					bat.Movement.AngularMomentum = bat.Movement.AngleSpeed * bat.Static.Inertia;
 				} else if (d.SlingIndex > 0) {
 					d.PlatePrediction.Velocity = d.End;
 					_unified.Slings[d.SlingIndex - 1] = d.PlatePrediction;
