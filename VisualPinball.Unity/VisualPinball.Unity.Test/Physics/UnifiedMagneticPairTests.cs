@@ -15,13 +15,51 @@
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 using NUnit.Framework;
+using Unity.Burst;
 using Unity.Collections;
 using Unity.Mathematics;
 
 namespace VisualPinball.Unity.Test
 {
+	[BurstCompile]
 	public class UnifiedMagneticPairTests
 	{
+		[BurstCompile(CompileSynchronously = true)]
+		private static void Repeat(ref UnifiedMultipoles solver, ref NativeList<double4> poles, int count)
+		{
+			for (var i = 0; i < count; i++) solver.Solve(in poles);
+		}
+
+		[Test]
+		public void MeasureWarmPair()
+		{
+			var solver = new UnifiedMultipoles();
+			var poles = new NativeList<double4>(1, Allocator.TempJob);
+			try {
+				solver.Build(true);
+				poles.Add(new double4(0, 0, 0, 1));
+				solver.Balls.Add(new UnifiedMultipoles.Body { Id = 1, Position = new double3(-0.014, 0, 0.0135) });
+				solver.Balls.Add(new UnifiedMultipoles.Body { Id = 2, Position = new double3(0.014, 0, 0.0135) });
+				const int count = 500;
+				var timer = new System.Diagnostics.Stopwatch();
+				var times = new double[9];
+				for (var i = -2; i < times.Length; i++) {
+					timer.Restart();
+					Repeat(ref solver, ref poles, count);
+					timer.Stop();
+					if (i >= 0) times[i] = timer.Elapsed.TotalMilliseconds * 1000 / count;
+				}
+				System.Array.Sort(times);
+				var f = solver.Balls[0].Force;
+				TestContext.WriteLine($"Warm magnetic pair (Burst={BurstCompiler.IsEnabled}) {times[4]:F4} [{times[0]:F4}, {times[8]:F4}] us {f}");
+				Assert.That(math.distance(f, new double3(-0.654217057879, 0, 0.578888070194)), Is.LessThan(1e-6));
+				Assert.That(math.abs(f.x + solver.Balls[1].Force.x), Is.LessThan(1e-5));
+			} finally {
+				solver.Dispose();
+				poles.Dispose();
+			}
+		}
+
 		[TestCase(true)]
 		[TestCase(false)]
 		public void DipolesConserveMomentumAndChangeSignWithOrientation(bool axial)
