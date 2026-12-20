@@ -38,8 +38,9 @@ namespace VisualPinball.Unity.Test
 			internal Rig(bool unified = true, float gravity = 1.8f, bool floor = true, int bat = 0, bool target = false,
 				bool rod = false, bool? sling = null, bool guided = false, float slope = 0, int points = 0, bool curved = false,
 				bool backstop = false, bool? spinner = null, bool? bumper = null, bool mesh = false, bool selfWired = true, int wire = 0,
-				int sensors = 0, bool kicker = false, bool drop = false, bool blade = false)
+				int sensors = 0, bool kicker = false, bool drop = false, bool blade = false, bool cup = false)
 			{
+				kicker |= cup;
 				_root.SetActive(false);
 				var playfield = _root.AddComponent<PlayfieldComponent>();
 				Engine = _root.AddComponent<PhysicsEngine>();
@@ -119,7 +120,7 @@ namespace VisualPinball.Unity.Test
 					if (kicker) {
 						var info = new ColliderInfo { ItemId = 10, ItemType = ItemType.Kicker, FireEvents = true };
 						colliders.Add(new CircleCollider(default, 10, 0, 35, info, ColliderType.KickerCircle), float4x4.identity);
-						Context.KickerStates.Ref[10] = new KickerState(new KickerStaticState { FallThrough = true }, default,
+						Context.KickerStates.Ref[10] = new KickerState(new KickerStaticState { FallThrough = true, PhysicalCup = cup }, default,
 							new ColliderMeshData(new VisualPinball.Engine.Math.Vertex3DNoTex2[1], 10, default, Allocator.Persistent));
 					}
 					if (wire == TriggerShape.TriggerButton || wire == TriggerShape.TriggerStar) {
@@ -197,7 +198,7 @@ namespace VisualPinball.Unity.Test
 					Context.InsideOfs = new InsideOfs(Allocator.Persistent);
 					Context.Rolling = new RollingPhysicsState(8, 64, Allocator.Persistent);
 					Context.Colliders = new NativeColliders(ref colliders, Allocator.Persistent);
-					if (unified) Context.PhysicsCycle.BuildZones(ref Context.Colliders);
+					if (unified) Context.PhysicsCycle.BuildZones(ref Context.Colliders, ref Context.KickerStates.Ref);
 					if (guided && sling.HasValue) {
 						var id = Context.Colliders.GetItemId(firstBand);
 						Assert.That(Context.PhysicsCycle.BindSling(ref Context.Colliders, id, 6, 0, 0.5f, 2, 18,
@@ -688,6 +689,8 @@ namespace VisualPinball.Unity.Test
 		[TestCase("zones", 100, 16)]
 		[TestCase("drop", 25, 12)]
 		[TestCase("blade", 40, 6)]
+		[TestCase("cup", 100, 2)]
+		[TestCase("seated", 100, 2)]
 		[TestCase("iron", 100, 4)]
 		[TestCase("band", 25, 12)]
 		[TestCase("curve", 25, 12)]
@@ -712,7 +715,11 @@ namespace VisualPinball.Unity.Test
 			using var rig = new Rig(bat: bat ? 1 : 0, guided: band || rest || guidedSling, sling: sling ? true : (bool?)null, bumper: bumper ? true : (bool?)null, floor: !band, curved: curved,
 				gravity: band ? 0 : 1.8f, slope: rest ? -6.5f : four && scenario != "level" ? 6.5f : 0, points: scenario == "dense" ? 32 : 0, mesh: scenario == "mesh",
 				wire: scenario == "cap" ? TriggerShape.TriggerButton : wire ? TriggerShape.TriggerWireA : 0,
-				sensors: scenario == "zones" ? 32 : 0, drop: scenario == "drop", blade: scenario == "blade");
+				sensors: scenario == "zones" ? 32 : 0, drop: scenario == "drop", blade: scenario == "blade", cup: scenario == "cup" || scenario == "seated");
+			if (scenario == "seated") {
+				rig.Put(new float3(0, 0, 25));
+				rig.Run(1500);
+			}
 			if (scenario == "stop") rig.AddStop();
 			if (scenario == "iron") rig.AddMagnet();
 			if (rest) {
@@ -736,6 +743,8 @@ namespace VisualPinball.Unity.Test
 							rig.Put(new float3(-25, 0, 25), new float3(25, 0, 0));
 							rig.Put(new float3(25, 0, 25), new float3(-25, 0, 0), 2);
 						}
+					} else if (scenario == "cup") {
+						rig.Put(new float3(0, 0, 25));
 					} else if (scenario == "blade") {
 						rig.Put(new float3(25, 0, 25), new float3(-60, 0, 0));
 					} else if (scenario == "drop") {
@@ -763,7 +772,7 @@ namespace VisualPinball.Unity.Test
 					} else if (bumper) {
 						rig.Context.BumperStates.Ref[8] = new BumperState { IsSwitchWiredToCoil = true };
 						rig.Put(new float3(85, 0, 25), new float3(-18, 0, 0));
-					} else if (!rest) {
+					} else if (!rest && scenario != "seated") {
 						for (var id = 1; id <= 3; id++) rig.Put(new float3(0, 0, 50 * id - 25), id: id);
 					}
 					clock.Start();
@@ -828,6 +837,91 @@ namespace VisualPinball.Unity.Test
 			rig.Put(new float3(-1, 0, 31), new float3(80, 0, 0));
 			rig.Run(1);
 			Assert.That(rig.Context.EventQueue.Ref.TryDequeue(out _), Is.False);
+		}
+
+		[Test]
+		public void InclinedCupReleasesAtTheTangent()
+		{
+			using var rig = new Rig(cup: true, gravity: 0);
+			var start = new float3(0, 0, 25 - UnifiedCup.Seat);
+			rig.Put(start);
+			var b = rig.Ball();
+			var k = rig.Context.KickerStates.Ref[10];
+			var launch = new float3(0, -12, 12);
+			k.Cup.Kick(ref b, launch);
+			rig.Context.KickerStates.Ref[10] = k;
+			rig.Context.BallStates.Ref[1] = b;
+			rig.Run(14);
+			Assert.That(rig.Ball().IsFrozen, Is.True);
+			rig.Run(1);
+			var r = 17 * UnifiedCup.Mm;
+			var remaining = 1.5f - math.PI * 0.25f * r / math.length(launch);
+			var expected = start + r * new float3(0, math.sqrt(0.5f) - 1, math.sqrt(0.5f)) + remaining * launch;
+			Assert.That(math.distance(rig.Ball().Position, expected), Is.LessThan(0.001f));
+			Assert.That(math.distance(rig.Ball().Velocity, launch), Is.LessThan(0.001f));
+		}
+
+		[Test]
+		public void FastRollCrossesPhysicalCupWithoutParking()
+		{
+			using var rig = new Rig(cup: true);
+			rig.Put(new float3(-70, 0, 25), new float3(90, 0, 0));
+			rig.Run(20);
+			Assert.That(rig.Context.KickerStates.Ref[10].Collision.HasBall, Is.False);
+			Assert.That(rig.Ball().Position.x, Is.GreaterThan(60));
+			Assert.That(rig.Ball().Position.z, Is.GreaterThan(24));
+		}
+
+		[Test]
+		public void PhysicalCupIsAnExplicitColliderSetting()
+		{
+			var root = new GameObject();
+			root.SetActive(false);
+			try {
+				var collider = root.AddComponent<KickerColliderComponent>();
+				Assert.That(collider.PhysicalCup, Is.False);
+				collider.PhysicalCup = true;
+				var bytes = KickerColliderPackable.Pack(collider);
+				collider.PhysicalCup = false;
+				KickerColliderPackable.Unpack(bytes, collider);
+				Assert.That(collider.PhysicalCup, Is.True);
+			} finally {
+				Object.DestroyImmediate(root);
+			}
+		}
+
+		[Test]
+		public void PhysicalCupSettlesOnTheSeatAndKicksAlongAnArc()
+		{
+			using var rig = new Rig(cup: true);
+			rig.Put(new float3(0, 0, 25));
+			rig.Run(1500);
+			var b = rig.Ball();
+			var depth = (25 - b.Position.z) / UnifiedCup.Mm;
+			TestContext.WriteLine($"cup depth={depth} p={b.Position} v={b.Velocity}");
+			Assert.That(b.IsFrozen, Is.False);
+			Assert.That(depth, Is.EqualTo(10.659).Within(0.05));
+			Assert.That(math.length(b.Velocity), Is.LessThan(0.05f));
+			var k = rig.Context.KickerStates.Ref[10];
+			Assert.That(k.Collision.BallId, Is.EqualTo(1));
+			k.Cup.Kick(ref b, new float3(20, 0, 0));
+			k.Collision.BallId = 0;
+			rig.Context.KickerStates.Ref[10] = k;
+			rig.Context.BallStates.Ref[1] = b;
+			rig.Run(10);
+			Assert.That(rig.Ball().IsFrozen, Is.True);
+			Assert.That(rig.Ball().Position.z, Is.GreaterThan(b.Position.z + 15));
+			rig.Run(15);
+			Assert.That(rig.Ball().IsFrozen, Is.False);
+			Assert.That(rig.Ball().Velocity.x, Is.EqualTo(20).Within(0.01));
+			var hits = 0;
+			var exits = 0;
+			while (rig.Context.EventQueue.Ref.TryDequeue(out var e)) {
+				if (e.ItemId == 10 && e.EventId == EventId.HitEventsHit) hits++;
+				if (e.ItemId == 10 && e.EventId == EventId.HitEventsUnhit) exits++;
+			}
+			Assert.That(hits, Is.EqualTo(1));
+			Assert.That(exits, Is.EqualTo(1));
 		}
 
 		[Test]

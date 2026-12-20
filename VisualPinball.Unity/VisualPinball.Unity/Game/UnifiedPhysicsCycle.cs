@@ -110,7 +110,8 @@ namespace VisualPinball.Unity
 		internal void BeginDrops(ref PhysicsState state, uint timeMsec)
 			=> UnifiedDrop.Begin(ref state, ref _unified.MovingDrops, timeMsec);
 
-		internal void BuildZones(ref NativeColliders colliders) => _unified.Zones.Build(ref colliders);
+		internal void BuildZones(ref NativeColliders colliders, ref NativeParallelHashMap<int, KickerState> kickers)
+			=> _unified.Zones.Build(ref colliders, ref kickers);
 		internal void BuildMagnets(ref NativeParallelHashMap<int, MagnetState> magnets) => _unified.Iron.Build(ref magnets);
 		internal UnifiedIron Iron => _unified.Iron;
 		internal void PopulateUnified(ref NativeColliders colliders, ref NativeOctree<int> octree,
@@ -194,6 +195,16 @@ namespace VisualPinball.Unity
 				Counters.Iterations++;
 				var dt = releasing ? math.min(0.02f, remaining) : remaining;
 				if (_unified.MovingDrops.Length > 0) UnifiedDrop.Limit(ref state, ref _unified.MovingDrops, ref dt);
+				var cups = _unified.Zones.Cups;
+				for (var i = 0; i < cups.Length; i++) {
+					ref var cup = ref state.KickerStates.GetValueByRef(cups[i]).Cup;
+					if (cup.Carried == 0) continue;
+					cup.Limit(ref dt);
+					for (var j = 0; j < bodies.Length; j++) {
+						ref var held = ref bodies.GetElementAsRef(j);
+						if (held.Id == cup.Carried) held.StartVelocity = (double3)state.Balls.GetValueByEntryIndex(held.Entry).Velocity * Speed;
+					}
+				}
 				if (_unified.MovingWires.Length > 0 || _unified.MovingCaps.Length > 0) dt = math.min(dt, 0.02f);
 				if (releasing) {
 					using var rods = state.PlungerStates.GetEnumerator();
@@ -228,6 +239,7 @@ namespace VisualPinball.Unity
 						devices |= CollectSurfaces(ref state, ref state.KinematicColliders, in kinematicOctree, ref overlaps, ref ball, i, remaining, ref dt);
 					}
 					if (!state.TurntableStates.IsEmpty) CollectRaisedDiscs(ref state, in ball, i, ref dt);
+					if (cups.Length > 0) CollectCups(ref state, in ball, i, ref dt);
 					var sweepTime = dt;
 					ApplyStaticTime(ref sweepTime, ref staticCounts, in ball);
 					dt = math.min(sweepTime, dt);
@@ -370,6 +382,11 @@ namespace VisualPinball.Unity
 			CommitDrives(ref state, dt * 0.01);
 			if (!state.BumperStates.IsEmpty) AdvanceBumpers(ref state, dt * 0.01);
 			AdvanceBalls(ref state, dt);
+			var cups = _unified.Zones.Cups;
+			for (var i = 0; i < cups.Length; i++) {
+				ref var k = ref state.KickerStates.GetValueByRef(cups[i]);
+				k.Cup.Advance(ref state, ref k.Collision, cups[i], ref _unified.Balls, dt);
+			}
 			if (_unified.MovingDrops.Length > 0) UnifiedDrop.Advance(ref state, ref _unified.MovingDrops, dt);
 			for (var i = _unified.MovingCaps.Length - 1; i >= 0; i--) {
 				var item = _unified.MovingCaps[i];
@@ -589,6 +606,8 @@ namespace VisualPinball.Unity
 					Depth = -sample.Gap * Length,
 				};
 				var point = ball.Position - ball.Radius * sample.Normal;
+				if (header.ItemType == ItemType.Playfield && sample.Normal.z > 0.99999f && _unified.Zones.Cups.Length > 0
+					&& InCupHole(ref state, point - sample.Gap * sample.Normal)) continue;
 				var velocity = ball.Velocity - targetSpeed;
 				if (blade.Ready) {
 					contact.Blade = true;
@@ -879,7 +898,7 @@ namespace VisualPinball.Unity
 		{
 			Counters.BallTests++;
 			var delta = ball.Position - other.Position;
-			var velocity = ball.Velocity - (other.IsFrozen ? float3.zero : other.Velocity);
+			var velocity = ball.Velocity - (other.IsFrozen ? (float3)(_unified.Balls[j].StartVelocity / Speed) : other.Velocity);
 			if (math.any(math.abs(delta) > ball.Radius + other.Radius + 0.001f + math.abs(velocity) * dt)) return;
 			var distance = math.length(delta);
 			var normal = distance > 1e-6f ? delta / distance : new float3(1, 0, 0);
@@ -1163,6 +1182,7 @@ namespace VisualPinball.Unity
 					}
 					continue;
 				}
+				if (c.ColliderId == -2) continue; // physical cup has a separate depth switch
 				if (c.Disc) {
 					MagnetPhysics.ReleaseOwnedAttachmentForUnsupportedInteraction(ref state, ref ball, c.ItemId);
 					if (c.ColliderId < 0) continue;

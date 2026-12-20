@@ -371,6 +371,7 @@ namespace VisualPinball.Unity
 				in SurfaceStates.Ref, in TurntableStates.Ref, in TriggerStates.Ref, in DisabledCollisionItems.Ref, SwapBallCollisionHandling,
 				in ElasticityOverVelocityLUTs, in FrictionOverVelocityLUTs, in KinematicVelocities.Ref,
 				in KinematicItemsOutOfOctree.Ref, in KinematicMovingItemBounds.Ref);
+			state.UseUnifiedPhysics = PhysicsCycle.UseUnifiedPhysics;
 		}
 
 		/// <summary>

@@ -135,6 +135,14 @@ namespace VisualPinball.Unity
 				}
 
 				if (state.UseUnifiedPhysics && !kickerState.Collision.HasBall) {
+					if (kickerState.Cup.Active) {
+						ball.Position = kickerState.Cup.Center + new float3(0, 0, ball.Radius - UnifiedCup.Seat);
+						ball.IsFrozen = false;
+						ball.Velocity = ball.OldVelocity = ball.AngularMomentum = default;
+						kickerState.Collision.BallId = kickerState.Collision.LastCapturedBallId = ballId;
+						state.InsideOfs.SetInsideOf(kickerId, ballId);
+						return;
+					}
 					UnifiedZones.Park(ref state, ref ball, ref kickerState.Collision, kickerId,
 						new float3(kickerState.Static.Center, kickerState.Static.ZLow));
 					return;
@@ -274,6 +282,7 @@ namespace VisualPinball.Unity
 
 				ballData.IsFrozen = false;
 				ballData.AngularMomentum = float3.zero;
+				if (kickerState.Cup.Active) kickerState.Cup.Kick(ref ballData, ballData.Velocity);
 
 				// update collision event
 				ref var collEvent = ref ballData.CollisionEvent;

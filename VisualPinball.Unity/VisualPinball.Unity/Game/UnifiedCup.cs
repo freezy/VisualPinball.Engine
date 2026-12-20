@@ -1,0 +1,217 @@
+// Visual Pinball Engine
+// Copyright (C) 2026 freezy and VPE Team
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+using Unity.Collections;
+using Unity.Mathematics;
+using VisualPinball.Engine.Game;
+using VisualPinball.Engine.VPT;
+using VisualPinball.Unity.Collections;
+using static VisualPinball.Unity.UnifiedContactLaw;
+
+namespace VisualPinball.Unity
+{
+	internal struct UnifiedCup
+	{
+		internal const float Mm = (float)(0.001 / Length);
+		internal const float Hole = 18.932f * Mm;
+		private const float Stroke = 17 * Mm;
+		internal const float Seat = 10.65f * Mm;
+		internal bool Active;
+		internal float3 Center;
+		internal float2x2 Rotation;
+		internal int Carried;
+		private float3 _start, _launch;
+		private float2 _direction;
+		private float _angle, _end, _rate;
+
+		internal UnifiedCup(float3 center, float orientation)
+		{
+			this = default;
+			Active = true;
+			Center = center;
+			Rotation = float2x2.Rotate(math.radians(orientation));
+		}
+
+		internal struct Face
+		{
+			private float3 _a, _b, _c, _ab, _ac, _low, _high;
+
+			internal Face(float3 a, float3 b, float3 c)
+			{
+				_a = a * Mm;
+				_b = b * Mm;
+				_c = c * Mm;
+				_ab = _b - _a;
+				_ac = _c - _a;
+				_low = math.min(_a, math.min(_b, _c));
+				_high = math.max(_a, math.max(_b, _c));
+			}
+
+			internal bool Near(float3 p, float radiusSq) => math.distancesq(p, math.clamp(p, _low, _high)) <= radiusSq;
+
+			// Closest feature of one sampled triangle, including the open lip
+			// and slot edges. The caller merges coincident vertex contacts.
+			internal float3 Closest(float3 p)
+			{
+				var d1 = math.dot(_ab, p - _a);
+				var d2 = math.dot(_ac, p - _a);
+				if (d1 <= 0 && d2 <= 0) return _a;
+				var d3 = math.dot(_ab, p - _b);
+				var d4 = math.dot(_ac, p - _b);
+				if (d3 >= 0 && d4 <= d3) return _b;
+				var vc = d1 * d4 - d3 * d2;
+				if (vc <= 0 && d1 >= 0 && d3 <= 0) return _a + _ab * (d1 / (d1 - d3));
+				var d5 = math.dot(_ab, p - _c);
+				var d6 = math.dot(_ac, p - _c);
+				if (d6 >= 0 && d5 <= d6) return _c;
+				var vb = d5 * d2 - d1 * d6;
+				if (vb <= 0 && d2 >= 0 && d6 <= 0) return _a + _ac * (d2 / (d2 - d6));
+				var va = d3 * d6 - d5 * d4;
+				if (va <= 0 && d4 >= d3 && d5 >= d6) return _b + (_c - _b) * ((d4 - d3) / (d4 - d3 + d5 - d6));
+				return _a + (_ab * vb + _ac * vc) / (va + vb + vc);
+			}
+		}
+
+		internal void Kick(ref BallState ball, float3 launch)
+		{
+			var speed = math.length(launch);
+			var horizontal = math.length(launch.xy);
+			if (horizontal < 1e-5f || speed < 1e-5f) return;
+			Carried = ball.Id;
+			_start = ball.Position;
+			_launch = launch;
+			_direction = launch.xy / horizontal;
+			_end = math.atan2(horizontal, math.max(0, launch.z));
+			_angle = 0;
+			_rate = speed / Stroke;
+			ball.IsFrozen = true;
+			ball.AngularMomentum = default;
+			ball.Velocity = new float3(0, 0, speed);
+		}
+
+		internal void Limit(ref float dt)
+		{
+			if (Carried != 0) dt = math.min(dt, math.min(_end - _angle, 0.025f) / _rate);
+		}
+
+		internal void Advance(ref PhysicsState state, ref KickerCollisionState collision, int item,
+			ref NativeList<UnifiedBall> bodies, float dt)
+		{
+			if (Carried != 0) {
+				if (!state.Balls.TryGetEntryIndex(Carried, out var entry)) {
+					Carried = 0;
+				} else {
+					ref var held = ref state.Balls.GetValueByEntryIndex(entry);
+					_angle = math.min(_angle + _rate * dt, _end);
+					math.sincos(_angle, out var s, out var c);
+					held.Position = _start + Stroke * new float3(_direction * (1 - c), s);
+					held.Velocity = Stroke * _rate * new float3(_direction * s, c);
+					if (_end - _angle < 1e-6f) {
+						held.IsFrozen = false;
+						held.Velocity = _launch;
+						Carried = 0;
+					}
+				}
+			}
+			for (var i = 0; i < bodies.Length; i++) {
+				ref var ball = ref state.Balls.GetValueByEntryIndex(bodies[i].Entry);
+				var delta = ball.Position - Center;
+				var was = state.InsideOfs.IsInsideOf(item, ball.Id);
+				var now = math.lengthsq(delta.xy) < Hole * Hole && delta.z >= 0 &&
+					delta.z <= ball.Radius - (was ? 7.15f : 10.15f) * Mm;
+				if (was == now) continue;
+				if (now) {
+					if (collision.HasBall || ball.IsFrozen) continue;
+					state.InsideOfs.SetInsideOf(item, ball.Id);
+					collision.BallId = collision.LastCapturedBallId = ball.Id;
+				} else {
+					state.InsideOfs.SetOutsideOf(item, ball.Id);
+					if (collision.BallId == ball.Id) collision.BallId = 0;
+				}
+				state.EventQueue.Enqueue(new EventData(now ? EventId.HitEventsHit : EventId.HitEventsUnhit, item, ball.Id, true));
+			}
+		}
+	}
+
+	public partial struct PhysicsCycle
+	{
+		private bool InCupHole(ref PhysicsState state, float3 p)
+		{
+			var cups = _unified.Zones.Cups;
+			for (var i = 0; i < cups.Length; i++) {
+				var delta = p - state.KickerStates.GetValueByRef(cups[i]).Cup.Center;
+				if (math.abs(delta.z) < 0.01f && math.lengthsq(delta.xy) < UnifiedCup.Hole * UnifiedCup.Hole) return true;
+			}
+			return false;
+		}
+
+		private void CollectCups(ref PhysicsState state, in BallState ball, int index, ref float dt)
+		{
+			var cups = _unified.Zones.Cups;
+			var faces = _unified.Zones.Faces;
+			for (var j = 0; j < cups.Length; j++) {
+				var item = cups[j];
+				ref var cup = ref state.KickerStates.GetValueByRef(item).Cup;
+				var delta = ball.Position - cup.Center;
+				var reach = ball.Radius + math.length(ball.Velocity) * dt + 0.001f;
+				var extent = UnifiedCup.Hole + reach;
+				if (delta.z > reach || delta.z < -extent || math.lengthsq(delta.xy) > extent * extent) continue;
+				var r = math.length(delta.xy);
+				if (r < UnifiedCup.Hole || delta.z < 0) {
+					var rim = new float3(math.normalizesafe(delta.xy, new float2(1, 0)) * UnifiedCup.Hole,
+						math.clamp(delta.z, -12.7f * UnifiedCup.Mm, 0));
+					CupContact(in ball, index, item, delta - rim, ref dt);
+				}
+				var local = new float3(math.mul(math.transpose(cup.Rotation), delta.xy), delta.z);
+				// All cups share the same local mesh. Reuse its shortlist only
+				// while the new swept sphere is entirely within the old one.
+				ref var sweep = ref _unified.Zones.CupSweep;
+				var candidates = _unified.Zones.CupCandidates;
+				var reserve = sweep.w - reach;
+				if (reserve < 0 || math.distancesq(local, sweep.xyz) > reserve * reserve) {
+					var radius = reach + 0.1f + math.min(1, reach - ball.Radius);
+					sweep = new float4(local, radius);
+					candidates.Clear();
+					for (var i = 0; i < faces.Length; i++) {
+						var f = faces[i];
+						if (f.Near(local, radius * radius) && math.distancesq(local, f.Closest(local)) <= radius * radius)
+							candidates.Add((byte)i);
+					}
+				}
+				for (var i = 0; i < candidates.Length; i++) {
+					var face = faces[candidates[i]];
+					var v = local - face.Closest(local);
+					if (math.lengthsq(v) > reach * reach) continue;
+					CupContact(in ball, index, item, new float3(math.mul(cup.Rotation, v.xy), v.z), ref dt);
+				}
+			}
+		}
+
+		private void CupContact(in BallState ball, int index, int item, float3 v, ref float dt)
+		{
+			var distance = math.length(v);
+			if (distance < 1e-6f) return;
+			var n = v / distance;
+			var contact = new UnifiedContact {
+				A = index, B = -1, BallId = ball.Id, ColliderId = -2, ItemId = item, Normal = n,
+				Depth = (ball.Radius - distance) * Length, IncomingSpeed = -math.dot(n, ball.Velocity)
+			};
+			if (!Near(ref contact, ItemType.Primitive, ref dt)) return;
+			contact.Law = UnifiedContactLaw.Create(ItemType.Primitive, ball.Radius * Length);
+			AddContact(ref contact);
+		}
+	}
+}

@@ -21,6 +21,8 @@ namespace VisualPinball.Unity
 	internal struct KickerStaticState
 	{
 		public bool LegacyMode;
+		public bool PhysicalCup;
+		public float Orientation;
 		public bool FallThrough;
 		public bool FallIn;
 		public float2 Center;

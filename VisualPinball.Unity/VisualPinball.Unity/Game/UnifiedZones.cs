@@ -49,10 +49,18 @@ namespace VisualPinball.Unity
 		private NativeList<float3> _start;
 		private NativeList<double> _cuts;
 		private NativeList<Crossing> _crossings;
+		internal NativeList<int> Cups;
+		internal NativeArray<UnifiedCup.Face> Faces;
+		internal NativeList<byte> CupCandidates;
+		internal float4 CupSweep;
 
 		internal UnifiedZones(Allocator allocator)
 		{
 			_items = new NativeParallelHashSet<int>(16, allocator);
+			Cups = new NativeList<int>(2, allocator);
+			Faces = default;
+			CupCandidates = default;
+			CupSweep = default;
 			_zones = new NativeList<Zone>(16, allocator);
 			_edges = new NativeList<float4>(64, allocator);
 			_start = new NativeList<float3>(8, allocator);
@@ -64,6 +72,9 @@ namespace VisualPinball.Unity
 		{
 			if (!_zones.IsCreated) return;
 			_items.Dispose();
+			Cups.Dispose();
+			if (Faces.IsCreated) Faces.Dispose();
+			if (CupCandidates.IsCreated) CupCandidates.Dispose();
 			_zones.Dispose();
 			_edges.Dispose();
 			_start.Dispose();
@@ -75,7 +86,7 @@ namespace VisualPinball.Unity
 
 		// Called once on the completed static collider set. Line endpoints
 		// already contain the authored spline subdivisions and transform.
-		internal void Build(ref NativeColliders colliders)
+		internal void Build(ref NativeColliders colliders, ref NativeParallelHashMap<int, KickerState> kickers)
 		{
 			for (var i = 0; i < colliders.Length; i++) {
 				ref var header = ref colliders.GetHeader(i);
@@ -84,6 +95,18 @@ namespace VisualPinball.Unity
 				if (header.Type == ColliderType.KickerCircle) {
 					ref var c = ref colliders.Circle(i);
 					if (c.Radius <= 0 || !_items.Add(item)) continue;
+					if (kickers.TryGetEntryIndex(item, out var entry)) {
+						ref var k = ref kickers.GetValueByEntryIndex(entry);
+						if (k.Static.PhysicalCup) {
+							if (!Faces.IsCreated) {
+								Faces = UnifiedCupMesh.Build();
+								CupCandidates = new NativeList<byte>(Faces.Length, Allocator.Persistent);
+							}
+							k.Cup = new UnifiedCup(new float3(c.Center, c.ZLow), k.Static.Orientation);
+							Cups.Add(item);
+							continue;
+						}
+					}
 					_zones.Add(new Zone {
 						Item = item, Centre = c.Center, Radius = c.Radius,
 						Low = new float3(c.Center - c.Radius, c.ZLow), High = new float3(c.Center + c.Radius, c.ZHigh)

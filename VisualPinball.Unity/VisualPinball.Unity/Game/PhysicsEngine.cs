@@ -1463,7 +1463,7 @@ namespace VisualPinball.Unity
 			sw.Restart();
 			_ctx.PhysicsCycle = new PhysicsCycle(Allocator.Persistent, UseUnifiedPhysics);
 			if (UseUnifiedPhysics) {
-				_ctx.PhysicsCycle.BuildZones(ref _ctx.Colliders);
+				_ctx.PhysicsCycle.BuildZones(ref _ctx.Colliders, ref _ctx.KickerStates.Ref);
 				_ctx.PhysicsCycle.BuildMagnets(ref _ctx.MagnetStates.Ref);
 				_ctx.PhysicsCycle.PopulateUnified(ref _ctx.Colliders, ref _ctx.Octree, ref _ctx.DropTargetStates.Ref, ref _ctx.HitTargetStates.Ref);
 			} else {
