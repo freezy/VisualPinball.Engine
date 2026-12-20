@@ -712,6 +712,7 @@ namespace VisualPinball.Unity.Test
 		[TestCase("stop", 25, 12)]
 		[TestCase("sling", 50, 6)]
 		[TestCase("guidedSling", 50, 6)]
+		[TestCase("corner", 60, 6)]
 		[TestCase("wire", 80, 4)]
 		[TestCase("cap", 80, 4)]
 		[TestCase("zones", 100, 16)]
@@ -733,7 +734,7 @@ namespace VisualPinball.Unity.Test
 			var bat = scenario == "held" || scenario == "shot";
 			var curved = scenario == "curve";
 			var shared = scenario == "shared" || scenario == "stop";
-			var guidedSling = scenario == "guidedSling";
+			var guidedSling = scenario == "guidedSling" || scenario == "corner";
 			var sling = scenario == "sling" || guidedSling;
 			var band = scenario == "band" || shared || curved;
 			var four = pair || scenario == "level" || scenario == "rolling";
@@ -788,6 +789,8 @@ namespace VisualPinball.Unity.Test
 						rig.Put(new float3(-60, 0, 25), new float3(20, 0, 0));
 					} else if (shared) {
 						SharedPair(rig, 2, 1);
+					} else if (scenario == "corner") {
+						rig.Put(new float3(21, 32, 25), new float3(0, -15, 0));
 					} else if (guidedSling) {
 						rig.Put(new float3(0, 32, 25), new float3(0, -10, 0));
 					} else if (sling) {
@@ -1095,6 +1098,76 @@ namespace VisualPinball.Unity.Test
 			TestContext.WriteLine($"off centre {offset} {v} halvings {rig.Context.PhysicsCycle.UnifiedHalvings}");
 			Assert.That(v.y, Is.GreaterThan(0));
 			Assert.That(math.length(v), Is.LessThan(40));
+		}
+
+		[TestCase(12, -4.7625, 2, 0.109091291155, -0.0215703347288, -0.463206961366, 0.0124108799142)]
+		[TestCase(12, 2, 2, 0.108651730064, -0.0552820177026, -0.38036689053, 0.0242785282743)]
+		[TestCase(12, 5, 2, 0.10915234274, -0.0662516962394, -0.358613814077, 0.0312645266875)]
+		[TestCase(20, -4.7625, 2, 0.109034274816, 0.00145465545881, -0.425333884984, 0.00917073114921)]
+		[TestCase(20, 2, 2, 0.10841149512, -0.040001722772, -0.272475507096, 0.017443468248)]
+		[TestCase(20, 5, 2, 0.108841180468, -0.0573345955144, -0.216142653374, 0.0226873183308)]
+		[TestCase(24, -4.7625, 2, 0.109050350651, 0.0115697744998, -0.430694003201, 0.00892336736122)]
+		[TestCase(24, 2, 2, 0.108350438571, -0.0171592056731, -0.257098351253, 0.016067044256)]
+		[TestCase(24, 5, 2, 0.108747025314, -0.0298872303408, -0.190522934097, 0.0207980241482)]
+		[TestCase(26, 2, 0.2, 0.108049327758, 0.000114659690008, -0.0353867014442, 0.00660543233639)]
+		[TestCase(28, -4.7625, 2, 0.109077831632, 0.0138340432361, -0.440842563496, 0.009042938486)]
+		[TestCase(28, 2, 2, 0.108331459075, -0.00238371147137, -0.252569496869, 0.0154869804455)]
+		[TestCase(28, 5, 2, 0.10870831219, -0.00752762073169, -0.178600368174, 0.0198438766034)]
+		[TestCase(30, 0.01, 1, 0.108079346484, 0.000349817685901, -0.201955792202, 0.00892842010678)]
+		[TestCase(35, -4.7625, 1, 0.108722867162, -0.00975207962277, -0.415674396558, 0.00858352307054)]
+		public void RoundedPlateMatchesBandPath(double offset, double liftMm, double pinchMm,
+			double length, double dx, double dy, double torque)
+		{
+			const double unit = UnifiedContactLaw.Length;
+			const double span = 200 * unit;
+			var plate = new UnifiedSling();
+			plate.Configure(span, 0.5 * span, 6 * unit, new double2(20 * unit), 47.5);
+			var lift = liftMm * 0.001;
+			var r = 31 * unit;
+			const double a = 0.00635 + 6 * unit;
+			var b = a + lift;
+			var angle = math.atan2(b, plate.Height) - math.asin(a / math.sqrt(b * b + plate.Height * plate.Height));
+			plate.Lift(angle - plate.Rest, out var lever);
+			foreach (var side in new[] { -1, 1 }) {
+				var extra = UnifiedNewton.CornerPath(in plate, 0.5 * span + side * offset * unit,
+					r + lift - 0.001 * pinchMm, r, lift, out var g);
+				Assert.That(extra + span, Is.EqualTo(length).Within(1e-9));
+				Assert.That(g.x, Is.EqualTo(side * dx).Within(1e-7));
+				Assert.That(g.y, Is.EqualTo(dy).Within(1e-7));
+				Assert.That(g.w * lever, Is.EqualTo(torque).Within(1e-7));
+			}
+		}
+
+		[TestCase(26, -4.7625, 2, 0.109798258901, 0.0158922147478, -0.429690568037, 0.0253850456961)]
+		[TestCase(26, 2, 2, 0.108626845038, -0.00829856322186, -0.25400186639, 0.0264222957976)]
+		[TestCase(26, 5, 2, 0.108887213952, -0.0175402935359, -0.183459751674, 0.0278200850827)]
+		[TestCase(30, -4.7625, 2, 0.109871283305, 0.0179992732637, -0.440995558611, 0.0253850456961)]
+		[TestCase(30, 2, 2, 0.108613995186, -0.0000202173396751, -0.252122010299, 0.0258457258673)]
+		[TestCase(30, 5, 2, 0.108852550083, -0.00051080334581, -0.175015528043, 0.0265709026762)]
+		[TestCase(32, -4.7625, 2, 0.109911440345, 0.0192213690288, -0.44724217011, 0.0253850456961)]
+		[TestCase(32, 2, 2, 0.108613993746, 0, -0.252118422119, 0.0258444366277)]
+		[TestCase(32, 5, 2, 0.108855904302, 0.00298620673401, -0.172153574185, 0.0263477273665)]
+		public void TwoPinchesMatchBandPath(double offset, double liftMm, double pinchMm,
+			double length, double dx, double dy, double torque)
+		{
+			const double unit = UnifiedContactLaw.Length;
+			const double span = 200 * unit;
+			var plate = new UnifiedSling();
+			plate.Configure(span, 0.5 * span, 6 * unit, new double2(20 * unit), 47.5);
+			var lift = liftMm * 0.001;
+			const double r = 31 * unit;
+			const double a = 0.00635 + 6 * unit;
+			var b = a + lift;
+			var angle = math.atan2(b, plate.Height) - math.asin(a / math.sqrt(b * b + plate.Height * plate.Height));
+			plate.Lift(angle - plate.Rest, out var lever);
+			var left = new double3(0.5 * span - offset * unit, r + lift - pinchMm * 0.001, r);
+			var right = new double3(span - left.x, left.yz);
+			Assert.That(UnifiedNewton.PairedPath(in plate, right, left, lift, out var extra, out var g, out var h), Is.True);
+			Assert.That(extra + span, Is.EqualTo(length).Within(1e-9));
+			Assert.That(g.x, Is.EqualTo(dx).Within(1e-7));
+			Assert.That(h.x, Is.EqualTo(-dx).Within(1e-7));
+			Assert.That(g.y, Is.EqualTo(dy).Within(1e-7));
+			Assert.That((g.w + h.w) * lever, Is.EqualTo(torque).Within(1e-7));
 		}
 
 		[Test]

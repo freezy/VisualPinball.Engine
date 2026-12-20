@@ -174,6 +174,128 @@ namespace VisualPinball.Unity
 			return math.max(0, length);
 		}
 
+		// BandPath intersections on a rounded plate. Work from each post
+		// towards the ball, reflecting the right run about the span midpoint.
+		// The two signed arc lengths are measured from the bottom of the
+		// ball and the top of the corner. Their sum also covers a pinch
+		// wholly outboard of the plate face.
+		internal static double CornerPath(in UnifiedSling plate, double x, double y, double r, double lift,
+			out double4 gradient)
+		{
+			var w = math.sqrt(math.max(0, r * r - (y - lift) * (y - lift)));
+			var left = CornerRun(x, y, r, lift, w, plate.Edge, plate.Posts.x, plate.Corners, out var a);
+			var right = CornerRun(plate.Span - x, y, r, lift, w, plate.Edge, plate.Posts.y,
+				plate.Span - plate.Corners.yx, out var b);
+			b.x = -b.x;
+			gradient = a + b;
+			return math.max(0, left + right - plate.Span);
+		}
+
+		private static double CornerRun(double x, double y, double r, double lift, double w,
+			double edge, double post, double2 corners, out double4 gradient)
+		{
+			var cross = new double2(x - w, lift);
+			var n = new double2(0, 1);
+			if (cross.x < corners.x || cross.x > corners.y) {
+				// Intersection of the ball slice and the corner circle. The
+				// opposite intersection belongs to the reflected run.
+				var centre = new double2(cross.x < corners.x ? corners.x : corners.y, lift - edge);
+				var d = new double2(x, y) - centre;
+				var distance = math.length(d);
+				var a = (edge * edge + distance * distance - r * r) / (2 * distance);
+				var b = math.sqrt(math.max(0, edge * edge - a * a));
+				n = (a * d + b * new double2(-d.y, d.x)) / (distance * edge);
+				cross = centre + edge * n;
+			}
+			var cornerAngle = math.atan2(-n.x, n.y);
+			var ballAngle = math.atan2(x - cross.x, y - cross.y);
+			var p = cross.y > 0 ? 0 : post;
+			var run = math.sqrt(math.max(0, math.lengthsq(cross) + 2 * cross.y * p));
+			var heading = math.atan2(cross.y + p, cross.x) - math.atan2(p, run);
+			var result = run - p * heading;
+			var liftSlope = 0.0;
+			if (cornerAngle < heading) {
+				// The direct line passes through the plate. For a raised
+				// plate, wrap its near corner and follow the straight face.
+				// A recessed plate can intercept the run at its far tip.
+				var start = lift < 0 ? corners.y : corners.x;
+				var radius = lift < 0 ? edge - post : edge;
+				var z = lift - radius;
+				run = math.sqrt(math.max(0, start * start + z * z - radius * radius));
+				var beta = math.atan2(z, start) + math.atan2(radius, run);
+				result = run + radius * beta - edge * cornerAngle;
+				if (lift >= 0) result += math.clamp(cross.x, corners.x, corners.y) - corners.x;
+				liftSlope = math.sin(beta) + n.x;
+				heading = cornerAngle;
+			}
+			if (heading + ballAngle <= 0) {
+				// The cord leaves the ball before the pinch.
+				result = UnifiedBand.Side(x, y, r, y < r ? post : 0, out var slope, out _, out var dx, out var dr);
+				gradient = new double4(dx, -slope, dr, 0);
+				return result;
+			}
+			// Differentiate the two circle constraints at the intersection.
+			// The normal multiplier accounts for the change in both arcs.
+			var angle = heading + ballAngle;
+			var multiplier = (1 - math.cos(angle)) / math.max(1e-12, math.sin(ballAngle + cornerAngle));
+			math.sincos(heading, out var sn, out var cs);
+			var g = new double2(cs, sn) - multiplier * n;
+			gradient = new double4(g, ballAngle + math.dot(g, cross - new double2(x, y)) / r, liftSlope + multiplier * n.y);
+			return result + r * ballAngle;
+		}
+
+		// When both pinches end on the flat face, their inner crossings
+		// are joined by a straight run. Only the outer two runs can touch
+		// the round ends. Pass (station, height, slice radius) in metres.
+		internal static bool PairedPath(in UnifiedSling plate, double3 a, double3 b, double lift,
+			out double length, out double4 ga, out double4 gb)
+		{
+			length = 0;
+			ga = gb = default;
+			var left = a.x < b.x ? a : b;
+			var right = a.x < b.x ? b : a;
+			var q = new double2(left.y, right.y) - lift;
+			var r = new double2(left.z, right.z);
+			if (math.any(q <= 0) || math.any(q >= r)) return false;
+			var w = math.sqrt((r - q) * (r + q));
+			var inner = new double2(left.x + w.x, right.x - w.y);
+			if (inner.x < plate.Corners.x || inner.y > plate.Corners.y || inner.y < inner.x) return false;
+			var l = CornerRun(left.x, left.y, left.z, lift, w.x, plate.Edge, plate.Posts.x, plate.Corners, out var gl);
+			var t = CornerRun(plate.Span - right.x, right.y, right.z, lift, w.y, plate.Edge, plate.Posts.y,
+				plate.Span - plate.Corners.yx, out var gr);
+			var alpha = math.atan2(w, q);
+			var dy = -w / (r + q);
+			gl += new double4(-1, dy.x, alpha.x + dy.x, -dy.x);
+			gr += new double4(-1, dy.y, alpha.y + dy.y, -dy.y);
+			gr.x = -gr.x;
+			length = math.max(0, l + t + inner.y - inner.x + math.dot(alpha, r) - plate.Span);
+			ga = a.x < b.x ? gl : gr;
+			gb = a.x < b.x ? gr : gl;
+			return true;
+		}
+
+		private static double3 SliceAt(int i, UnifiedContact* contacts, UnifiedBand* bands, RouteEntry* entries,
+			double fraction, out double z)
+		{
+			ref var band = ref bands[i];
+			ref var e = ref entries[i];
+			var move = e.Move * fraction;
+			z = band.Height + move.z;
+			return new double3(math.clamp(band.Station + move.y, 0, band.Span),
+				band.StartSlice - contacts[e.Contact].Depth + move.x, band.Slice(z));
+		}
+
+		private static void SetPinch(ref RouteEntry e, double4 g, double3 slice, double z, double lift, double fraction)
+		{
+			if (fraction == 1) {
+				e.Loaded = true;
+				return;
+			}
+			e.Gradient = new double3(g.y, g.x, -z * g.z / slice.z);
+			var h = slice.z + slice.y - lift;
+			e.Curvature = 2 * slice.z / (h * math.sqrt((slice.z - (slice.y - lift)) * h));
+		}
+
 		// Funnel through mixed obstacles. Every new circle narrows the
 		// range of possible headings. When that range closes, the opposite
 		// limiting tangent is mandatory. Restart there with a new range.
@@ -225,6 +347,17 @@ namespace VisualPinball.Unity
 			var moving = plate.Span > 0;
 			var lever = 0.0;
 			var lift = moving ? plate.Lift(angle, out lever) : 0;
+			var next = entries[root].Next;
+			if (moving && next >= 0 && entries[next].Next < 0 && entries[next].Side > 0 && bands[root].StopCount == 0) {
+				var a = SliceAt(root, contacts, bands, entries, fraction, out var za);
+				var b = SliceAt(next, contacts, bands, entries, fraction, out var zb);
+				if (PairedPath(in plate, a, b, lift, out var extension, out var ga, out var gb)) {
+					SetPinch(ref entries[root], ga, a, za, lift, fraction);
+					SetPinch(ref entries[next], gb, b, zb, lift, fraction);
+					plateGradient = (ga.w + gb.w) * lever;
+					return extension;
+				}
+			}
 			var count = 1;
 			var constrained = bands[root].StopCount > 0 || lift > 0;
 			if (lift > 0) {
@@ -263,6 +396,16 @@ namespace VisualPinball.Unity
 					if (ds * ds < r * r) {
 						var stop = lift - plate.Edge + math.sqrt(r * r - ds * ds);
 						if (y < stop) {
+							if (entries[root].Next < 0 && band.StopCount == 0 && y > lift && y - lift < slice && stop - y > 1e-10) {
+								var extension = CornerPath(in plate, x, y, slice, lift, out var g);
+								plateGradient = g.w * lever;
+								if (fraction == 1) e.Loaded = true;
+								else {
+									e.Gradient = new double3(g.y, g.x, -z * g.z / slice);
+									e.Curvature = 1 / math.sqrt((stop - y) * slice);
+								}
+								return extension;
+							}
 							// The separate tube contact carries local compression.
 							// Keep the span on the plate while the ball is backed.
 							if (lift > 0 && ds == 0) continue;
