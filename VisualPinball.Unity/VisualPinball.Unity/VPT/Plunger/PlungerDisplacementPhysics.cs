@@ -30,6 +30,7 @@ namespace VisualPinball.Unity
 
 			// figure the position change
 			movement.Position += dx;
+			if (physicalRod) UnifiedPlunger.ApplyStops(ref movement, in staticState, dTime);
 
 			// apply the travel limit
 			if (movement.Position < movement.TravelLimit) {
