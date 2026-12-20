@@ -63,6 +63,7 @@ namespace VisualPinball.Unity
 			Bands = new NativeList<UnifiedBand>(4, allocator);
 			_routes = new NativeList<RouteEntry>(4, allocator);
 			_nodes = new NativeList<PathNode>(8, allocator);
+			_graph = new UnifiedCordGraph(allocator);
 			Drives = new NativeList<UnifiedDrive>(8, allocator);
 			_edges = new NativeList<UnifiedFrictionEdge>(64, allocator);
 			_storage = new NativeList<double>(24 * 30, allocator);
@@ -75,6 +76,7 @@ namespace VisualPinball.Unity
 			if (Bands.IsCreated) Bands.Dispose();
 			if (_routes.IsCreated) _routes.Dispose();
 			if (_nodes.IsCreated) _nodes.Dispose();
+			_graph.Dispose();
 			if (Drives.IsCreated) Drives.Dispose();
 			Iron.Dispose();
 		}

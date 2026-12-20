@@ -28,6 +28,7 @@ namespace VisualPinball.Unity
 	{
 		private NativeList<RouteEntry> _routes;
 		private NativeList<PathNode> _nodes;
+		private UnifiedCordGraph _graph;
 
 		private struct RouteEntry
 		{
@@ -65,20 +66,22 @@ namespace VisualPinball.Unity
 				if (first.BandIndex == 0 || first.Route != 0) continue;
 				var root = first.BandIndex - 1;
 				var tail = root;
+				var stops = root;
 				entries[root] = new RouteEntry { Contact = i, Side = 1, Next = -1 };
 				for (var j = i + 1; j < contacts.Length; j++) {
 					ref var c = ref contacts.GetElementAsRef(j);
 					if (c.BandIndex == 0 || c.ColliderId != first.ColliderId || c.Kinematic != first.Kinematic || c.SlingIndex != first.SlingIndex) continue;
 					c.Route = first.Route = i + 1;
 					var slot = c.BandIndex - 1;
+					if (bands[slot].StopCount > 0) stops = slot;
 					entries[tail].Next = slot;
 					entries[slot] = new RouteEntry { Contact = j, Next = -1, Side = math.dot(first.Normal, c.Normal) >= 0 ? 1 : -1 };
 					tail = slot;
 				}
-				if (bands[root].StopCount > 0) {
-					var size = Bands.Length + 4 + bands[root].StopCount;
+				if (bands[stops].StopCount > 0) {
+					var size = Bands.Length + 4 + bands[stops].StopCount;
 					if (_nodes.Length < size) _nodes.ResizeUninitialized(size);
-					entries[root].Stops = segments.GetUnsafeReadOnlyPtr() + bands[root].FirstStop;
+					entries[root].Stops = segments.GetUnsafeReadOnlyPtr() + bands[stops].FirstStop;
 					first.Route = i + 1;
 				}
 				if (first.SlingIndex > 0) {
@@ -339,7 +342,75 @@ namespace VisualPinball.Unity
 			return last;
 		}
 
-		private static double Trace(int root, UnifiedContact* contacts, UnifiedBand* bands, RouteEntry* entries,
+		// One fixed stop and two non-intersecting slices only need the
+		// ordered tangent chain. A pinch, an opposite-side owner or a
+		// second obstruction needs the general visibility graph.
+		private static bool NeedsGraph(int root, UnifiedContact* contacts, UnifiedBand* bands,
+			RouteEntry* entries, double fraction, bool moving)
+		{
+			var next = entries[root].Next;
+			if (next >= 0 && (moving || entries[next].Next >= 0)) return true;
+			if (entries[root].Stops == null) return false;
+			if (bands[root].StopCount != 1 || moving) return true;
+			var stop = entries[root].Stops[0];
+			var p = (double2)stop.Start * UnifiedContactLaw.Length;
+			for (var i = root; i >= 0; i = entries[i].Next) {
+				var slice = SliceAt(i, contacts, bands, entries, fraction, out _);
+				var d = new double2(slice.x, slice.y * entries[i].Side) - p;
+				var radius = slice.z + stop.Length * UnifiedContactLaw.Length;
+				if (math.lengthsq(d) < radius * radius) return true;
+			}
+			return false;
+		}
+
+		private bool GraphPath(int root, UnifiedContact* contacts, UnifiedBand* bands, RouteEntry* entries, double fraction,
+			double lift, double lever, out double extension, out double plateGradient)
+		{
+			ref var plate = ref entries[root].Plate;
+			ref var band = ref bands[root];
+			var moving = plate.Span > 0;
+			var side = 1.0;
+			var owner = root;
+			for (var i = root; i >= 0; i = entries[i].Next) {
+				if (bands[i].StopCount == 0 && !math.any(bands[i].Posts > 0)) continue;
+				owner = i;
+				side = entries[i].Side;
+				break;
+			}
+			_graph.Begin(band.Span, bands[owner].Posts, plate.Corners, moving ? plate.Edge : 0, lift);
+			for (var j = 0; j < bands[owner].StopCount; j++) {
+				var stop = entries[root].Stops[j];
+				_graph.Stop((double2)stop.Start * UnifiedContactLaw.Length, stop.Length * UnifiedContactLaw.Length);
+			}
+			for (var i = root; i >= 0; i = entries[i].Next) {
+				var slice = SliceAt(i, contacts, bands, entries, fraction, out var z);
+				var sign = entries[i].Side * side;
+				_graph.Ball(i, new double2(slice.x, sign * slice.y), slice.z, z, sign);
+			}
+			plateGradient = 0;
+			if (!_graph.Solve(out extension)) return false;
+			for (var i = root; i >= 0; i = entries[i].Next) {
+				if (fraction == 1) entries[i].Loaded = false;
+				else {
+					entries[i].Gradient = default;
+					entries[i].Curvature = 0;
+				}
+			}
+			for (var j = _graph.First; j < _graph.End; j++) {
+				var i = _graph.Index(j);
+				ref var entry = ref entries[i];
+				var g = _graph.Gradient(j);
+				if (fraction == 1) entry.Loaded = math.lengthsq(g) > 1e-20;
+				else {
+					entry.Gradient = new double3(side * entry.Side * g.y, g.x, g.z);
+					entry.Curvature = math.length(g) / bands[i].Radius;
+				}
+			}
+			plateGradient = _graph.LiftSlope * lever;
+			return true;
+		}
+
+		private double Trace(int root, UnifiedContact* contacts, UnifiedBand* bands, RouteEntry* entries,
 			PathNode* nodes, double fraction, double angle, out double plateGradient)
 		{
 			plateGradient = 0;
@@ -358,6 +429,11 @@ namespace VisualPinball.Unity
 					return extension;
 				}
 			}
+			// Multiple obstacles can require an intersection rather than a
+			// common tangent. Retain the tangent chain if the trial geometry
+			// has no feasible path (for example interpenetrating balls).
+			if (NeedsGraph(root, contacts, bands, entries, fraction, moving)
+				&& GraphPath(root, contacts, bands, entries, fraction, lift, lever, out var extra, out plateGradient)) return extra;
 			var count = 1;
 			var constrained = bands[root].StopCount > 0 || lift > 0;
 			if (lift > 0) {
@@ -479,7 +555,7 @@ namespace VisualPinball.Unity
 			return math.max(0, length - span);
 		}
 
-		private static void EvaluateRoute(ref SystemRows rows, UnifiedBall* balls, UnifiedContact* contacts, int first,
+		private void EvaluateRoute(ref SystemRows rows, UnifiedBall* balls, UnifiedContact* contacts, int first,
 			UnifiedBand* bands, RouteEntry* entries, PathNode* nodes, UnifiedDrive* drives, double h)
 		{
 			var root = contacts[first].BandIndex - 1;
