@@ -87,7 +87,11 @@ namespace VisualPinball.Unity
 		public NativeColliders KinematicCollidersAtIdentity;
 		public NativeParallelHashMap<int, NativeColliderIds> KinematicColliderLookups;
 		public NativeParallelHashMap<int, NativeColliderIds> ColliderLookups; // only used for editor debug
-		public NativeParallelHashSet<int> OverlappingColliders = new(0, Allocator.Persistent);
+		// Edit-mode components can be constructed without ever waking (and
+		// therefore without OnDestroy). Defer the native query buffer like
+		// the device maps until a simulation actually needs it.
+		private readonly LazyInit<NativeParallelHashSet<int>> _overlaps = new(() => new NativeParallelHashSet<int>(0, Allocator.Persistent));
+		public ref NativeParallelHashSet<int> OverlappingColliders => ref _overlaps.Ref;
 		public PhysicsEnv PhysicsEnv;
 		internal PhysicsState PhysicsState;
 		public bool SwapBallCollisionHandling;
