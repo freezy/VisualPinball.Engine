@@ -203,6 +203,15 @@ namespace VisualPinball.Unity.Test
 
 			internal BallState Ball(int id = 1) => Context.BallStates.Ref[id];
 
+			internal void AddStop()
+			{
+				var bands = Context.PhysicsCycle.Bands;
+				var segments = Context.PhysicsCycle.BandSegments;
+				var guide = bands[0];
+				guide.AddStop(ref segments, new float2(0, -12), 8);
+				bands[0] = guide;
+			}
+
 			internal void Put(float3 position, float3 velocity = default, int id = 1, float spin = 0)
 			{
 				Context.BallStates.Ref[id] = new BallState {
@@ -272,10 +281,16 @@ namespace VisualPinball.Unity.Test
 		[TestCase(2, 1, .26359922, 1.25278851, -17.12060185, -.17757820, 1.42792956, 17.62194308)]
 		[TestCase(2, 0, .17973272, 1.67556009, -15.35813960, 0, 0, 0)]
 		[TestCase(2, .5, .21061008, 1.39804433, -12.28427175, -.07566133, 1.08299295, 5.45631840)]
+		[TestCase(1, 1, .00041163, .91564010, -.02589251, -.00041163, .91564010, .02589251, true)]
+		[TestCase(2, 2, -.13487115, 1.67545437, 7.40847307, .13487115, 1.67545437, -7.40847307, true)]
+		[TestCase(2, 1, -.13688942, 1.66084078, 7.01607537, .00110649, .95217256, -.06707368, true)]
+		[TestCase(2, 0, -.13344745, 1.68139788, 7.72676168, 0, 0, 0, true)]
+		[TestCase(2, .5, -.13742237, 1.65834874, 6.99438123, -.01511911, .56526540, .91178391, true)]
 		public void SharedSpanMatchesCordFixed(double first, double second, double ax, double ay, double aw,
-			double bx, double by, double bw)
+			double bx, double by, double bw, bool stop = false)
 		{
 			using var rig = new Rig(gravity: 0, floor: false, guided: true);
+			if (stop) rig.AddStop();
 			SharedPair(rig, first, second);
 			rig.Run(25);
 			Check(rig.Ball(), ax, ay, aw);
@@ -586,6 +601,7 @@ namespace VisualPinball.Unity.Test
 		[TestCase("rest", 50, 12)]
 		[TestCase("shot", 50, 8)]
 		[TestCase("shared", 25, 12)]
+		[TestCase("stop", 25, 12)]
 		[TestCase("sling", 50, 6)]
 		[TestCase("guidedSling", 50, 6)]
 		[TestCase("band", 25, 12)]
@@ -600,7 +616,7 @@ namespace VisualPinball.Unity.Test
 			var pair = scenario == "pair" || scenario == "dense" || scenario == "mesh";
 			var bat = scenario == "held" || scenario == "shot";
 			var curved = scenario == "curve";
-			var shared = scenario == "shared";
+			var shared = scenario == "shared" || scenario == "stop";
 			var guidedSling = scenario == "guidedSling";
 			var sling = scenario == "sling" || guidedSling;
 			var band = scenario == "band" || shared || curved;
@@ -609,6 +625,7 @@ namespace VisualPinball.Unity.Test
 			var bumper = scenario == "bumper";
 			using var rig = new Rig(bat: bat ? 1 : 0, guided: band || rest || guidedSling, sling: sling ? true : (bool?)null, bumper: bumper ? true : (bool?)null, floor: !band, curved: curved,
 				gravity: band ? 0 : 1.8f, slope: rest ? -6.5f : four && scenario != "level" ? 6.5f : 0, points: scenario == "dense" ? 32 : 0, mesh: scenario == "mesh");
+			if (scenario == "stop") rig.AddStop();
 			if (rest) {
 				rig.Put(new float3(0, 31, 25));
 				rig.Run(500);
