@@ -274,6 +274,7 @@ namespace VisualPinball.Unity
 		internal double StartLinearSpeed;
 		internal int SlingIndex;
 		internal int BandIndex; // one-based in the current contact buffer
+		internal int Route; // one-based contact leading a shared cord
 		internal double BandWeight, BandSpan, PlatePosition;
 		internal double3 Normal, SurfaceVelocity, Lever, Axis;
 		internal double Depth, IncomingSpeed, InverseDriveMass, StartOmega;

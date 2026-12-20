@@ -193,13 +193,14 @@ namespace VisualPinball.Unity
 	internal struct UnifiedBand
 	{
 		internal double Span, Station, Radius, Tension, EA;
+		internal int PreviousIndex;
 		internal double3 Tangent, Up;
 		internal double Height, StartSlice;
 		internal double Slice(double z) => math.sqrt(math.max(0, Radius * Radius - z * z));
 		internal double2 Posts;
 		private double _length0;
 		private double2 _grip, _stretch, _damping;
-		private double Stiffness => (EA + Tension) / Span;
+		internal double Stiffness => (EA + Tension) / Span;
 
 		// BandPath: the tangent walks around each post under load. For a
 		// single outside ball this is the internal common tangent of two
@@ -237,7 +238,13 @@ namespace VisualPinball.Unity
 		{
 			_length0 = Extension(depth, Station, Height, StartSlice, out var g, out _, out var lateral, out var lift);
 			var pull = Tension + Stiffness * _length0;
-			var patch = law.PatchStiffness(pull * math.sqrt(g * g + lateral * lateral + lift * lift));
+			BeginGrip(pull * math.sqrt(g * g + lateral * lateral + lift * lift), in law, ballRadius, mass, in previous);
+		}
+
+		internal void BeginGrip(double load, in UnifiedContactLaw law, double ballRadius, double mass, in UnifiedBand previous)
+		{
+			_grip = _damping = _stretch = default;
+			var patch = law.PatchStiffness(load);
 			if (patch <= 0) return;
 			var w = (Radius - ballRadius) * 0.5 * math.sqrt(EA / Tension);
 			var stiffness = (EA + Tension) * (1 / math.max(Station, w) + 1 / math.max(Span - Station, w));
@@ -277,8 +284,18 @@ namespace VisualPinball.Unity
 			var slice0 = StartSlice;
 			var slice1 = Slice(Height + dz);
 			var pull = Load(start, end, travel, dz, h, slice1, out var slope, out var limit);
-			impulse = pull.x * h;
+			return Response(normal, velocity, spin, radius, h, pull, slope, limit, end + slice1 - slice0 > 0, out impulse);
+		}
+
+		internal UnifiedResponse Response(double3 normal, double3 velocity, double3 spin, double radius, double h,
+			double3 pull, double slope, double limit, bool loaded, out double impulse)
+		{
+			impulse = math.max(0, pull.x * h);
+			_trial = default;
 			if (impulse <= 0) return default;
+			var dz = math.dot(velocity, Up) * h;
+			var slice0 = StartSlice;
+			var slice1 = Slice(Height + dz);
 
 			// The grip acts along the span and vertically. Its torque uses
 			// the average radius vector to the cord, including its height.
@@ -290,7 +307,7 @@ namespace VisualPinball.Unity
 			var sb = math.dot(velocity, b) + math.dot(surface, cross);
 			var ft = Chord(_grip.x, _stretch.x, st, h, limit, _damping.x, out var xt, out var dt);
 			var fb = Chord(_grip.y, _stretch.y, sb, h, limit, _damping.y, out var xb, out var db);
-			_trial = end + slice1 - slice0 > 0 ? new double2(xt, xb) : double2.zero;
+			_trial = loaded ? new double2(xt, xb) : double2.zero;
 			var force = normal * pull.x + Tangent * (pull.y - ft) + Up * pull.z - b * fb;
 			return new UnifiedResponse {
 				Force = force, ForceSlope = normal * slope,

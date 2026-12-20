@@ -8,6 +8,7 @@ Built with Unity 6.5
 
 ### Added
 
+- Balls stretching the same guided rubber span now share the cord tension in unified physics.
 - Unified physics couples swinging gate wires, spinner plates, bumper skirts, powered rings and motorized turntables to ball impacts.
 - Table authors can enable experimental unified physics on the Physics Engine component. The table package saves this choice. A coupled Newton solver models simultaneous ball and surface contacts, rubber grip, flipper coils and mechanical plunger release. Static guided rubbers use their baked post wraps and free spans to compute tension, deflection and rebound.
 

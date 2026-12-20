@@ -283,6 +283,7 @@ namespace VisualPinball.Unity
 		private bool StepGroup(ref PhysicsState state, ref float dt, bool releasing)
 		{
 			ref var solver = ref _unified.Newton;
+			if (solver.Bands.Length > 0) solver.RouteBands(ref _unified.Balls, ref _unified.Current, ref _unified.PreviousBands);
 			while (true) {
 				PrepareDrives(ref state, dt * 0.01);
 				if (solver.Solve(ref _unified.Balls, ref _unified.Current, dt * 0.01)) break;
@@ -759,9 +760,7 @@ namespace VisualPinball.Unity
 				var r = body.Radius;
 				c.Law = UnifiedContactLaw.Ring(r, band.Radius - r);
 				var old = match >= 0 && c.Continuing ? _unified.Previous.GetElementAsRef(match).BandIndex : 0;
-				var mass = 1 / (body.InvMass + r * r * body.InvInertia);
-				if (old > 0) band.Begin(c.Depth, in c.Law, r, mass, in _unified.PreviousBands.GetElementAsRef(old - 1));
-				else band.Begin(c.Depth, in c.Law, r, mass, default);
+				band.PreviousIndex = old;
 			}
 			_unified.Current.Add(c);
 		}
