@@ -30,6 +30,8 @@ namespace VisualPinball.Unity
 		internal int BatIndex;
 		internal UnifiedFlipper BatPrediction;
 		internal UnifiedFlipper.Trial BatTrial;
+		internal UnifiedPlunger.Step Rod;
+		internal double3 Reaction;
 		internal UnifiedSling PlatePrediction;
 		internal double Start, Free, End, Mass, Reach;
 	}
@@ -405,6 +407,7 @@ namespace VisualPinball.Unity
 			var driveV = c.Bat ? -c.Lever : c.Rod ? -c.Axis : double3.zero;
 			var driveW = c.Bat ? -c.Axis : double3.zero;
 			if (drive != null) {
+				if (c.Rod) drive->Reaction -= result.Force;
 				rows.Step[drive->Offset] += h * (math.dot(driveV, result.Force)
 					+ math.dot(driveW, result.Moment) - c.BandWeight * result.PlateForce);
 			}
@@ -464,12 +467,19 @@ namespace VisualPinball.Unity
 				// Drives are numbered in order of first contact. Evaluate each
 				// linkage once, before summing impulses from all balls on it.
 				var next = ballDofs;
+				var hasRod = false;
 				for (var i = head; i >= 0 && next < rows.N; i = contacts[i].Next) {
 					if (contacts[i].Drive < 0) continue;
 					ref var d = ref drives[contacts[i].Drive];
 					if (d.Offset != next) continue;
 					var j = next++;
-					if (!d.Bat) continue;
+					if (!d.Bat) {
+						if (d.Rod.Active) {
+							d.Reaction = default;
+							hasRod = true;
+						}
+						continue;
+					}
 					var free = d.BatPrediction.FreeSlider;
 					var r = d.BatPrediction.Evaluate(rows.X[j], free ? rows.X[j + 1] : 0, h, out d.BatTrial, out var k);
 					rows.Step[j] = r.x;
@@ -485,6 +495,19 @@ namespace VisualPinball.Unity
 				}
 				for (var i = head; i >= 0; i = contacts[i].Next) {
 					if (!Assemble(ref rows, balls, ref contacts[i], drives, h, !checkOnly, bands)) return false;
+				}
+				if (hasRod) {
+					next = ballDofs;
+					for (var i = head; i >= 0 && next < rows.N; i = contacts[i].Next) {
+						if (contacts[i].Drive < 0) continue;
+						ref var d = ref drives[contacts[i].Drive];
+						if (d.Offset < next) continue;
+						var j = d.Offset;
+						next = j + 1;
+						if (!d.Rod.Active) continue;
+						rows.Step[j] += d.Rod.Evaluate(rows.X[j], h, d.Reaction, out var tangent);
+						if (!checkOnly) rows.J[j * rows.N + j] += tangent;
+					}
 				}
 				var residual = 0.0;
 				for (var i = 0; i < rows.N; i++) {

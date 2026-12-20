@@ -580,6 +580,42 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void RodBoreRemembersSlidingAndReleasesAtRest()
+		{
+			var pin = default(UnifiedPlunger.Pin);
+			var first = pin.Evaluate(0.0002, 0.0002, 1, out var moving, out var slope);
+			Assert.That(first, Is.EqualTo(-1.7).Within(1e-10));
+			Assert.That(slope, Is.Zero);
+			Assert.That(moving.Sliding);
+			Assert.That(moving.Evaluate(0.0002, 0.0002, 1, out _, out _), Is.EqualTo(-1.445).Within(1e-10));
+			Assert.That(moving.Evaluate(0, 0.0002, 0, out var clear, out _), Is.Zero);
+			Assert.That(clear.Stretch, Is.Zero);
+		}
+
+		[TestCase(0.02, 10, 0.0115408654, -1.6368547447)]
+		[TestCase(0.02, 20, -0.0075227681, -0.7967811472)]
+		[TestCase(0.02, 30, 0.0055901329, 1.6870801215)]
+		[TestCase(0.05, 10, 0.0381198449, -2.2986680634)]
+		[TestCase(0.05, 20, 0.0063529521, -3.9066430886)]
+		[TestCase(0.05, 30, 0.0039951797, 2.2295063545)]
+		public void RodMatchesPlungerRodRelease(double pull, int ticks, double position, double speed)
+		{
+			// Group::Step, PlungerRod::Part, 0.2 ms ceiling, g = 9.7155 m/s².
+			using var rig = new Rig(rod: true);
+			var rod = rig.Context.PlungerStates.Ref[5];
+			var start = rod.Static.RestPosition + (float)(pull / (UnifiedContactLaw.Length * rod.Static.FrameLen));
+			PlungerCommands.Fire(start, ref rod.Velocity, ref rod.Movement, in rod.Static);
+			rig.Context.PlungerStates.Ref[5] = rod;
+			rig.Run(ticks);
+			var m = rig.Context.PlungerStates.Ref[5].Movement;
+			var x = (m.Position + 96) * UnifiedContactLaw.Length;
+			var v = m.Speed * UnifiedContactLaw.Speed;
+			TestContext.WriteLine($"rod trace {pull} {ticks} {x} {v}");
+			Assert.That(x, Is.EqualTo(position).Within(0.0001));
+			Assert.That(v, Is.EqualTo(speed).Within(0.02));
+		}
+
+		[Test]
 		public void RodSpringTransfersMoreMomentumAtFullPull()
 		{
 			var last = 0f;

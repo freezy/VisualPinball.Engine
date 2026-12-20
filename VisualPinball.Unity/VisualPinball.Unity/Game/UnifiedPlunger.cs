@@ -55,38 +55,118 @@ namespace VisualPinball.Unity
 			return chord + outer;
 		}
 
-		internal static double Drive(ref PlungerState rod, float3 gravity, double h)
+		// BodyPart::PinStep. The accepted displacement carries the force in
+		// the bearing patch. Trial iterations never change the previous state.
+		internal struct Pin
 		{
+			internal double Stiffness, Stretch;
+			internal bool Sliding;
+
+			internal double Evaluate(double move, double h, double load, out Pin accepted, out double tangent)
+			{
+				accepted = default;
+				tangent = 0;
+				if (load <= 0) return 0;
+				var k = 8 * 23.8e9 * math.pow(3 * load * TipRadius / (4 * 115e9), 1.0 / 3);
+				var start = Stretch * math.min(1, Stiffness / k);
+				var drag = 0.4 * math.sqrt(k * RodMass);
+				var limit = (SleeveRub + BoreFriction * load) * (Sliding ? 0.85 : 1);
+				var slope = 0.5 * k + drag / h;
+				var trial = -k * start - slope * move;
+				var force = math.clamp(trial, -limit, limit);
+				accepted.Stiffness = k;
+				accepted.Sliding = trial != force;
+				accepted.Stretch = start + (accepted.Sliding ? (-force - k * start) / slope : move);
+				tangent = accepted.Sliding ? 0 : slope;
+				return force;
+			}
+		}
+
+		internal struct Step
+		{
+			internal bool Active;
+			private double _x, _v;
+			private double3 _weight;
+			private Pin _pin;
+			internal Pin Accepted;
+
+			internal Step(in PlungerState rod, float3 gravity)
+			{
+				Active = true;
+				var rest = rod.Static.FrameEnd + rod.Static.FrameLen * rod.Static.RestPosition;
+				_x = (rod.Movement.Position - rest) * Length;
+				_v = rod.Movement.Speed * Speed;
+				_weight = (double3)gravity * (RodMass * Speed / 0.01);
+				_pin = rod.Movement.Bore;
+				Accepted = default;
+			}
+
+			// Additional momentum beyond the diagonal mass row. The axial
+			// ball impulse is in the contact row. Only side thrust loads the bore.
+			internal double Evaluate(double next, double h, double3 reaction, out double tangent)
+			{
+				var mid = 0.5 * (_v + next);
+				var dx = mid * h;
+				var chord = StoredChord(_x, dx, out var slope);
+				var load = math.length((_weight + reaction).xz);
+				var friction = _pin.Evaluate(dx, h, load, out Accepted, out var pinSlope);
+				tangent = 0.5 * h * (Drag + (slope + pinSlope) * h);
+				return h * (_weight.y - chord - Drag * mid + friction);
+			}
+		}
+
+		internal static void Drive(ref PlungerState rod, float3 gravity, double h)
+		{
+			var step = new Step(in rod, gravity);
 			ref var m = ref rod.Movement;
-			var rest = rod.Static.FrameEnd + rod.Static.FrameLen * rod.Static.RestPosition;
-			var x = (m.Position - rest) * Length;
-			var v = m.Speed * Speed;
-			var g = (double3)gravity * (Speed / 0.01);
-			var limit = SleeveRub + BoreFriction * RodMass * math.length(g.xz);
-			// The free rate and tangent mass linearize the same midpoint
-			// equation for the coupled ball/rod contact rows.
 			m.StartSpeed = m.Speed;
-			var next = v;
-			var tangent = RodMass;
-			for (var i = 0; i < 5; i++) {
-				var mid = 0.5 * (v + next);
-				var chord = StoredChord(x, mid * h, out var slope);
-				var momentum = RodMass * v + (RodMass * g.y - chord - Drag * mid) * h;
-				tangent = RodMass + 0.5 * h * (Drag + slope * h);
-				if (math.abs(momentum) <= limit * h) {
-					next = 0;
-					break;
-				}
-				var residual = momentum - math.sign(momentum) * limit * h - RodMass * next;
-				next += residual / tangent;
+			var start = m.Speed * Speed;
+			var next = start;
+			for (var i = 0; i < 8; i++) {
+				var impulse = step.Evaluate(next, h, default, out var tangent);
+				var residual = RodMass * (start - next) + impulse;
 				if (math.abs(residual) < 1e-12) break;
+				next += residual / (RodMass + tangent);
 			}
-			var stop = math.max(ForwardStop, (rod.Static.FrameEnd - rest) * Length);
-			if (x + 0.5 * (v + next) * h < stop && next < 0) {
-				next = math.max(0, -0.5 * next);
-			}
+			m.Bore = step.Accepted;
 			m.Speed = (float)(next / Speed);
-			return tangent;
+		}
+
+		// BodyStopPlace::Setup for the default steel spring stops (e = 0.5
+		// at 0.1 m/s). Both ends have the same dimensionless KK response.
+		private static readonly double[] Restitution = {
+				0.822337983147, 0.785526962833, 0.742918744594, 0.694417323846,
+				0.640286641918, 0.581243763809, 0.518506339405, 0.453761795895,
+				0.389037946470, 0.326482603790, 0.268094482078, 0.215470860048
+		};
+
+		internal static void LimitStep(in PlungerState rod, ref float dt)
+		{
+			var speed = rod.Movement.Speed;
+			if (speed == 0) return;
+			var rest = rod.Static.FrameEnd + rod.Static.FrameLen * rod.Static.RestPosition;
+			var stop = speed < 0 ? math.max(rod.Static.FrameEnd, rest + (float)(ForwardStop / Length))
+				: math.min(rod.Static.FrameStart, rest + (float)((0.0933 - (Coils + 8) * Wire) / Length));
+			var arrival = (stop - rod.Movement.Position) / speed;
+			if (arrival > 0) dt = math.min(dt, math.max(0.000001f, arrival));
+		}
+
+		internal static void ApplyStops(ref PlungerMovementState motion, in PlungerStaticState rod, float dt)
+		{
+			var rest = rod.FrameEnd + rod.FrameLen * rod.RestPosition;
+			var lower = math.max(rod.FrameEnd, rest + (float)(ForwardStop / Length));
+			var upper = math.min(rod.FrameStart, rest + (float)((0.0933 - (Coils + 8) * Wire) / Length));
+			var speed = motion.Speed;
+			if (speed == 0 || dt <= 0) return;
+			var stop = speed < 0 ? lower : upper;
+			var over = motion.Position - stop;
+			if (over * speed < 0) return;
+			var u = math.clamp(math.log(math.max(1, math.abs(speed) * Speed * 1e4)) / math.log(3.0), 0, 11);
+			var i = math.min((int)u, 10);
+			var e = (float)math.lerp(Restitution[i], Restitution[i + 1], u - i);
+			// Integrate only the unused fraction of this step away from the stop.
+			motion.Position = stop - e * math.clamp(over, -math.abs(speed) * dt, math.abs(speed) * dt);
+			motion.Speed = -e * speed;
 		}
 	}
 }
