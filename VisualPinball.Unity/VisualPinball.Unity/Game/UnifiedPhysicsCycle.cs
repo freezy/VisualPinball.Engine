@@ -193,6 +193,7 @@ namespace VisualPinball.Unity
 					if (state.KinematicColliders.Length != 0) {
 						devices |= CollectSurfaces(ref state, ref state.KinematicColliders, in kinematicOctree, ref overlaps, ref ball, i, remaining, ref dt);
 					}
+					if (!state.TurntableStates.IsEmpty) CollectRaisedDiscs(ref state, in ball, i, ref dt);
 					var sweepTime = dt;
 					ApplyStaticTime(ref sweepTime, ref staticCounts, in ball);
 					dt = math.min(sweepTime, dt);
@@ -310,6 +311,13 @@ namespace VisualPinball.Unity
 			}
 			for (var i = 0; i < slings.Length; i++) {
 				if (!Predicted(0, i + 1)) slings.GetElementAsRef(i).Drive(dt * 0.01);
+			}
+			if (!state.TurntableStates.IsEmpty) {
+				using var discs = state.TurntableStates.GetEnumerator();
+				while (discs.MoveNext()) {
+					ref var table = ref discs.Current.Value;
+					if (table.Radius > 0 && !Predicted(discs.Current.Key, 0)) UnifiedDisc.Free(ref table, dt * 0.01);
+				}
 			}
 			CommitDrives(ref state, dt * 0.01);
 			if (!state.BumperStates.IsEmpty) AdvanceBumpers(ref state, dt * 0.01);
@@ -474,6 +482,16 @@ namespace VisualPinball.Unity
 				}
 				contact.Law = UnifiedContactLaw.Create(type, sample.EffectiveRadius * Length,
 					math.max(0, header.Material.Friction), header.Type == ColliderType.Plane && sample.Normal.z < -0.9f);
+				if (sample.Normal.z > 0.99999f && !state.TurntableStates.IsEmpty && !sample.Bat && !rod && band.Span == 0) {
+					var face = ball.Position - (ball.Radius + sample.Gap) * sample.Normal;
+					using var discs = state.TurntableStates.GetEnumerator();
+					while (discs.MoveNext()) {
+						ref var table = ref discs.Current.Value;
+						if (!UnifiedDisc.OnFace(in table, face)) continue;
+						UnifiedDisc.Attach(in table, discs.Current.Key, face, ball.Radius * Length, ref contact);
+						break;
+					}
+				}
 				if (band.Span > 0) {
 					_unified.Newton.Bands.Add(band);
 					contact.BandIndex = _unified.Newton.Bands.Length;
@@ -484,6 +502,33 @@ namespace VisualPinball.Unity
 				PhysicsStaticNarrowPhase.TestCandidates(ref colliders, ref ball, ref _sortedColliders, ref _contacts, ref state, ref Counters);
 			}
 			return _sortedColliders.Length > 0;
+		}
+
+		private void CollectRaisedDiscs(ref PhysicsState state, in BallState ball, int index, ref float dt)
+		{
+			using var it = state.TurntableStates.GetEnumerator();
+			while (it.MoveNext()) {
+				ref var table = ref it.Current.Value;
+				if (table.Radius <= 0 || table.Height < 0.01f) continue;
+				var id = it.Current.Key;
+				var onFace = false;
+				for (var i = _unified.Current.Length - 1; i >= 0; i--) {
+					ref var other = ref _unified.Current.GetElementAsRef(i);
+					if (other.A != index) break;
+					if (other.Disc && other.ItemId == id) {
+						onFace = true;
+						break;
+					}
+				}
+				if (onFace) continue;
+				var c = new UnifiedContact { A = index, B = -1, BallId = ball.Id, ColliderId = -1 };
+				if (!UnifiedDisc.Probe(in table, id, in ball, dt, ref c)) continue;
+				if (table.IsKinematic) {
+					c.SurfaceVelocity = (double3)state.GetKinematicVelocityAt(id, ball.Position) * Speed;
+					c.IncomingSpeed += math.dot(c.SurfaceVelocity, c.Normal) / Speed;
+				}
+				if (Near(ref c, ItemType.Playfield, ref dt)) AddContact(ref c);
+			}
 		}
 
 		private void CollectBumper(ref PhysicsState state, in CircleCollider circle, in BallState ball,
@@ -724,7 +769,12 @@ namespace VisualPinball.Unity
 					ItemId = c.ItemId, SlingIndex = c.SlingIndex, Owner = c.A, Offset = -1, Bat = c.Bat,
 					Start = c.Rotating ? c.StartOmega : c.StartLinearSpeed, Reach = 1
 				};
-				if (c.Ring || c.Skirt) {
+				if (c.Disc) {
+					d.Disc = state.TurntableStates.GetValueByRef(c.ItemId).Disc;
+					d.Mass = d.Disc.Inertia;
+					d.Free = d.Start;
+					d.Reach = d.Disc.Radius;
+				} else if (c.Ring || c.Skirt) {
 					d.Jet = state.BumperStates.GetValueByRef(c.ItemId).Jet;
 					d.Skirt = c.Skirt;
 					d.Mass = c.Skirt ? UnifiedBumper.TiltWeight : UnifiedBumper.RingMass;
@@ -789,7 +839,9 @@ namespace VisualPinball.Unity
 			var drives = _unified.Newton.Drives;
 			for (var i = 0; i < drives.Length; i++) {
 				ref var d = ref drives.GetElementAsRef(i);
-				if (d.Jet.Ready) {
+				if (d.Disc.Ready) {
+					UnifiedDisc.Accept(ref state.TurntableStates.GetValueByRef(d.ItemId), d.End, in d.Bearing, h);
+				} else if (d.Jet.Ready) {
 					ref var jet = ref state.BumperStates.GetValueByRef(d.ItemId).Jet;
 					if (d.Skirt) jet.AcceptTilt(new double2(d.End, d.TiltY), h);
 					else jet.AcceptRing(d.End, d.Current, h, d.Gravity.z);
@@ -845,6 +897,10 @@ namespace VisualPinball.Unity
 						}));
 					}
 					continue;
+				}
+				if (c.Disc) {
+					MagnetPhysics.ReleaseOwnedAttachmentForUnsupportedInteraction(ref state, ref ball, c.ItemId);
+					if (c.ColliderId < 0) continue;
 				}
 				ref var colliders = ref (c.Kinematic ? ref state.KinematicColliders : ref state.Colliders);
 				ref var header = ref colliders.GetHeader(c.ColliderId);

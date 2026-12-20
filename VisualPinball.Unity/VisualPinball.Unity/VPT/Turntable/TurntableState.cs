@@ -38,5 +38,6 @@ namespace VisualPinball.Unity
 		internal bool IsKinematic;
 		internal float RotationAngle;
 		internal float VisualSpeedFactor;
+		internal UnifiedDisc Disc;
 	}
 }
