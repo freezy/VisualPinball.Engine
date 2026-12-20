@@ -34,6 +34,7 @@ namespace VisualPinball.Unity
 			internal int Contact, Next;
 			internal double Side, Initial, Slope, Limit, Curvature;
 			internal UnifiedSling Plate;
+			internal UnifiedBandSegment* Stops;
 			internal double3 Move, Gradient, Pull;
 			internal bool Loaded;
 
@@ -53,7 +54,7 @@ namespace VisualPinball.Unity
 		}
 
 		internal void RouteBands(ref NativeList<UnifiedBall> balls, ref NativeList<UnifiedContact> contacts,
-			ref NativeList<UnifiedBand> previous, ref NativeList<UnifiedSling> slings)
+			ref NativeList<UnifiedBand> previous, ref NativeList<UnifiedSling> slings, ref NativeList<UnifiedBandSegment> segments)
 		{
 			_routes.ResizeUninitialized(Bands.Length);
 			_nodes.ResizeUninitialized(Bands.Length + 4);
@@ -74,10 +75,16 @@ namespace VisualPinball.Unity
 					entries[slot] = new RouteEntry { Contact = j, Next = -1, Side = math.dot(first.Normal, c.Normal) >= 0 ? 1 : -1 };
 					tail = slot;
 				}
+				if (bands[root].StopCount > 0) {
+					var size = Bands.Length + 4 + bands[root].StopCount;
+					if (_nodes.Length < size) _nodes.ResizeUninitialized(size);
+					entries[root].Stops = segments.GetUnsafeReadOnlyPtr() + bands[root].FirstStop;
+					first.Route = i + 1;
+				}
 				if (first.SlingIndex > 0) {
 					first.Route = i + 1;
 					entries[root].Plate = slings[first.SlingIndex - 1];
-				} else if (tail == root) {
+				} else if (tail == root && first.Route == 0) {
 					ref var ball = ref balls.GetElementAsRef(first.A);
 					var r = ball.Radius;
 					var mass = 1 / (ball.InvMass + r * r * ball.InvInertia);
@@ -167,6 +174,49 @@ namespace VisualPinball.Unity
 			return math.max(0, length);
 		}
 
+		// Funnel through mixed obstacles. Every new circle narrows the
+		// range of possible headings. When that range closes, the opposite
+		// limiting tangent is mandatory. Restart there with a new range.
+		private static int ConstrainedPath(PathNode* nodes, int count)
+		{
+			var last = 0;
+			var start = 1;
+			while (start <= count) {
+				var upper = double.PositiveInfinity;
+				var lower = double.NegativeInfinity;
+				var top = -1;
+				var bottom = -1;
+				var next = count;
+				for (var i = start; i <= count; i++) {
+					ref var b = ref nodes[i];
+					Tangent(in nodes[last], ref b);
+					if (i == count || b.Radius > 0) {
+						if (b.Angle > upper) {
+							next = top;
+							break;
+						}
+						if (b.Angle > lower) {
+							lower = b.Angle;
+							bottom = i;
+						}
+					}
+					if (i == count || b.Radius < 0) {
+						if (b.Angle < lower) {
+							next = bottom;
+							break;
+						}
+						if (b.Angle < upper) {
+							upper = b.Angle;
+							top = i;
+						}
+					}
+				}
+				nodes[++last] = nodes[next];
+				start = next + 1;
+			}
+			return last;
+		}
+
 		private static double Trace(int root, UnifiedContact* contacts, UnifiedBand* bands, RouteEntry* entries,
 			PathNode* nodes, double fraction, double angle, out double plateGradient)
 		{
@@ -176,6 +226,7 @@ namespace VisualPinball.Unity
 			var lever = 0.0;
 			var lift = moving ? plate.Lift(angle, out lever) : 0;
 			var count = 1;
+			var constrained = bands[root].StopCount > 0 || lift > 0;
 			if (lift > 0) {
 				nodes[count++] = new PathNode { Index = -2, Centre = new double2(plate.Corners.x, lift - plate.Edge), Radius = plate.Edge };
 				nodes[count++] = new PathNode { Index = -2, Centre = new double2(plate.Corners.y, lift - plate.Edge), Radius = plate.Edge };
@@ -184,6 +235,7 @@ namespace VisualPinball.Unity
 			for (var i = root; i >= 0; i = entries[i].Next) {
 				ref var e = ref entries[i];
 				ref var band = ref bands[i];
+				constrained |= e.Side < 0;
 				if (fraction < 1) {
 					e.Gradient = default;
 					e.Curvature = 0;
@@ -198,7 +250,7 @@ namespace VisualPinball.Unity
 				var backed = false;
 				if (moving) {
 					var ds = x - math.clamp(x, plate.Corners.x, plate.Corners.y);
-					if (ds == 0 && entries[root].Next < 0) {
+					if (ds == 0 && entries[root].Next < 0 && band.StopCount == 0) {
 						var q = y - lift;
 						if (q >= slice && lift >= 0) continue;
 						if (q > 0 && q < slice) {
@@ -228,6 +280,18 @@ namespace VisualPinball.Unity
 			}
 			var span = bands[root].Span;
 			if (count == 1) return 0;
+			for (var i = 0; i < bands[root].StopCount; i++) {
+				var stop = entries[root].Stops[i];
+				var p = (double2)stop.Start * UnifiedContactLaw.Length;
+				var slot = count++;
+				while (slot > 1 && nodes[slot - 1].Centre.x > p.x) {
+					nodes[slot] = nodes[slot - 1];
+					slot--;
+				}
+				nodes[slot] = new PathNode {
+					Index = -3, Centre = p, Radius = -math.sign(p.y) * stop.Length * UnifiedContactLaw.Length
+				};
+			}
 			if (lift > 0) posts = default;
 			nodes[0] = new PathNode { Index = -1, Centre = new double2(0, -posts.x), Radius = posts.x };
 			nodes[count] = new PathNode { Index = -1, Centre = new double2(span, -posts.y), Radius = posts.y };
@@ -236,14 +300,17 @@ namespace VisualPinball.Unity
 			// circle on the requested side. Pop shadowed balls as the next
 			// tangent clears them. With no other obstacles this is linear.
 			var last = 0;
-			for (var i = 1; i <= count; i++) {
-				var node = nodes[i];
-				while (true) {
-					Tangent(in nodes[last], ref node);
-					if (last == 0 || (nodes[last].Angle - node.Angle) * nodes[last].Radius > 0) break;
-					last--;
+			if (constrained) last = ConstrainedPath(nodes, count);
+			else {
+				for (var i = 1; i <= count; i++) {
+					var node = nodes[i];
+					while (true) {
+						Tangent(in nodes[last], ref node);
+						if (last == 0 || (nodes[last].Angle - node.Angle) * nodes[last].Radius > 0) break;
+						last--;
+					}
+					nodes[++last] = node;
 				}
-				nodes[++last] = node;
 			}
 			if (last == 1) return 0;
 			var length = 0.0;
@@ -251,7 +318,7 @@ namespace VisualPinball.Unity
 				ref var a = ref nodes[j - 1];
 				ref var b = ref nodes[j];
 				length += b.Run + (b.Radius - a.Radius) * b.Angle;
-				if (j == 1) continue;
+				if (j == 1 || a.Index == -3) continue;
 				if (a.Index == -2 || a.Backed) {
 					plateGradient += lever * (a.Direction.y - b.Direction.y);
 					continue;

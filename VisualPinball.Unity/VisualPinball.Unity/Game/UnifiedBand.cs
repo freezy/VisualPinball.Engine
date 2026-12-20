@@ -39,6 +39,7 @@ namespace VisualPinball.Unity
 		private float3 _outward;
 		private RubberPathElement _element;
 		private int _first, _pieces;
+		private int _firstStop, _stops;
 		private float _distance;
 		private float3 _up;
 		private double _tension, _ea;
@@ -106,6 +107,14 @@ namespace VisualPinball.Unity
 					if (after.Type == RubberPathElementType.SupportedArc) geometry._posts.y = after.Radius;
 					var outward = geometry._posts.x > 0 ? e.Start - before.Center : e.End - after.Center;
 					geometry._outward = geometry._x * outward.x + geometry._y * outward.y;
+					geometry._stops = 0;
+					for (var k = 0; k < path.Count; k++) {
+						if (k == (i + 1) % path.Count || k == (i + path.Count - 1) % path.Count) continue;
+						var post = path[k];
+						if (post.Type != RubberPathElementType.SupportedArc || post.Radius <= 0) continue;
+						if (math.distancesq(post.Center, before.Center) < 1e-6f || math.distancesq(post.Center, after.Center) < 1e-6f) continue;
+						geometry.AddStop(ref colliders.BandSegments, post.Center, post.Radius);
+					}
 				}
 				var low = arc ? e.Center - e.Radius : math.min(math.min(e.Start, e.End), math.min(e.Control1, e.Control2));
 				var high = arc ? e.Center + e.Radius : math.max(math.max(e.Start, e.End), math.max(e.Control1, e.Control2));
@@ -119,6 +128,25 @@ namespace VisualPinball.Unity
 		}
 
 		private float3 World(float2 p) => _origin + _x * p.x + _y * p.y;
+
+		// Non-end posts can intercept a displaced cord. Store their local
+		// circles after the contiguous run of curve pieces at bake time.
+		internal void AddStop(ref NativeList<UnifiedBandSegment> segments, float2 centre, float radius)
+		{
+			var axis = math.normalizesafe(_element.End - _element.Start);
+			var normal = new float2(-axis.y, axis.x);
+			if (math.dot(_x * normal.x + _y * normal.y, _outward) < 0) normal = -normal;
+			var p = centre - _element.Start;
+			var x = math.dot(axis, p);
+			var y = math.dot(normal, p);
+			if (x <= 0 || x >= _distance || math.abs(y) < radius - 1e-4f) return;
+			if (_stops == 0) _firstStop = segments.Length;
+			for (var j = 0; j < _stops; j++) {
+				if (math.distancesq(segments[_firstStop + j].Start, new float2(x, y)) < 1e-6f) return;
+			}
+			segments.Add(new UnifiedBandSegment { Start = new float2(x, y), Length = radius });
+			_stops++;
+		}
 
 		internal bool MakePlate(ref NativeList<UnifiedBandSegment> segments, float coordinate, out UnifiedSling plate, out float3 point)
 		{
@@ -194,6 +222,8 @@ namespace VisualPinball.Unity
 					if (math.dot(side, _outward) > 0) {
 						band.Posts = (double2)_posts * Length;
 						band.Sling = Sling;
+						band.FirstStop = _firstStop;
+						band.StopCount = _stops;
 					}
 					sample.Normal = side;
 					sample.Gap = math.dot(delta, side) - (float)(band.StartSlice / Length);
@@ -219,6 +249,7 @@ namespace VisualPinball.Unity
 	{
 		internal double Span, Station, Radius, Tension, EA;
 		internal int PreviousIndex, Sling;
+		internal int FirstStop, StopCount;
 		internal double3 Tangent, Up;
 		internal double Height, StartSlice;
 		internal double Slice(double z) => math.sqrt(math.max(0, Radius * Radius - z * z));
