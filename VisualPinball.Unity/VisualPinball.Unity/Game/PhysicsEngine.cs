@@ -1414,6 +1414,7 @@ namespace VisualPinball.Unity
 			var colliders = new ColliderReference(ref _ctx.NonTransformableColliderTransforms.Ref, Allocator.Temp);
 			if (UseUnifiedPhysics) {
 				colliders.Bands = new NativeParallelHashMap<int, UnifiedBandGeometry>(32, Allocator.Temp);
+				colliders.BandSegments = new NativeList<UnifiedBandSegment>(64, Allocator.Temp);
 			}
 			var kinematicColliders = new ColliderReference(ref _ctx.NonTransformableColliderTransforms.Ref, Allocator.Temp, true);
 			foreach (var colliderItem in _colliderComponents) {
@@ -1478,6 +1479,8 @@ namespace VisualPinball.Unity
 				var bands = _ctx.PhysicsCycle.Bands;
 				foreach (var entry in colliders.Bands) bands.Add(entry.Key, entry.Value);
 				colliders.Bands.Dispose();
+				_ctx.PhysicsCycle.BandSegments.AddRange(colliders.BandSegments.AsArray());
+				colliders.BandSegments.Dispose();
 			}
 
 			// get balls

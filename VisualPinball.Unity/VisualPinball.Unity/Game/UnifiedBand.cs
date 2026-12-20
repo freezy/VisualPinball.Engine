@@ -15,11 +15,19 @@
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 using System.Collections.Generic;
+using Unity.Collections;
 using Unity.Mathematics;
+using VisualPinball.Unity.Collections;
 using static VisualPinball.Unity.UnifiedContactLaw;
 
 namespace VisualPinball.Unity
 {
+	internal struct UnifiedBandSegment
+	{
+		internal float2 Start, Direction;
+		internal float Length, Station;
+	}
+
 	// Static guide geometry. The line is only a broad-phase proxy: its
 	// diagonal encloses the entire element, including the cord thickness.
 	// In the narrow phase we probe the actual centreline, never the diagonal.
@@ -30,7 +38,9 @@ namespace VisualPinball.Unity
 		private float2 _posts;
 		private float3 _outward;
 		private RubberPathElement _element;
-		private int _pieces;
+		private int _first, _pieces;
+		private float _distance;
+		private float3 _up;
 		private double _tension, _ea;
 
 		// ContactSurfaceHost::CordRing. Prefer the standard ring nearest
@@ -62,6 +72,7 @@ namespace VisualPinball.Unity
 				_x = math.normalize(matrix.c0.xyz), _y = math.normalize(matrix.c1.xyz), _radius = radius,
 				_ea = ea, _tension = Tension(loop, r, ea)
 			};
+			geometry._up = math.normalizesafe(math.cross(geometry._x, geometry._y));
 			for (var i = 0; i < path.Count; i++) {
 				var e = path[i];
 				if (e.Length <= 0) continue;
@@ -70,6 +81,23 @@ namespace VisualPinball.Unity
 				geometry._pieces = arc ? 0 : RubberPathMath.FreeSpanSubdivisionCount(e, 0.02f);
 				geometry._posts = default;
 				if (!arc) {
+					geometry._first = colliders.BandSegments.Length;
+					geometry._distance = 0;
+					var start = e.Start;
+					for (var j = 1; j <= geometry._pieces; j++) {
+						var end = j == geometry._pieces ? e.End : RubberPathMath.PointAt(e, j / (float)geometry._pieces);
+						var axis = end - start;
+						var length = math.length(axis);
+						if (length > 1e-6f) {
+							colliders.BandSegments.Add(new UnifiedBandSegment {
+								Start = start, Direction = axis / length, Length = length, Station = geometry._distance
+							});
+							geometry._distance += length;
+						}
+						start = end;
+					}
+					geometry._pieces = colliders.BandSegments.Length - geometry._first;
+					if (geometry._pieces == 0) continue;
 					var before = path[(i + path.Count - 1) % path.Count];
 					var after = path[(i + 1) % path.Count];
 					if (before.Type == RubberPathElementType.SupportedArc) geometry._posts.x = before.Radius;
@@ -90,7 +118,7 @@ namespace VisualPinball.Unity
 
 		private float3 World(float2 p) => _origin + _x * p.x + _y * p.y;
 
-		internal bool Sample(in BallState ball, float3 previous, ref UnifiedGeometry sample, out UnifiedBand band)
+		internal bool Sample(ref NativeList<UnifiedBandSegment> segments, in BallState ball, float3 previous, ref UnifiedGeometry sample, out UnifiedBand band)
 		{
 			band = default;
 			var d = ball.Position - _origin;
@@ -105,29 +133,20 @@ namespace VisualPinball.Unity
 				point = e.Center + math.normalizesafe(offset, new float2(1, 0)) * e.Radius;
 			} else {
 				var closest = float.MaxValue;
-				var start = e.Start;
-				point = start;
-				var distance = 0f;
+				point = e.Start;
+				var distance = _distance;
 				var station = 0f;
 				var tangent = float2.zero;
-				for (var i = 1; i <= _pieces; i++) {
-					var end = i == _pieces ? e.End : RubberPathMath.PointAt(e, i / (float)_pieces);
-					var axis = end - start;
-					var len = math.length(axis);
-					if (len > 1e-6f) {
-						axis /= len;
-						var t = math.dot(p - start, axis);
-						var foot = start + axis * math.clamp(t, 0, len);
-						var sq = math.distancesq(p, foot);
-						if (sq < closest) {
-							closest = sq;
-							point = foot;
-							station = distance + t;
-							tangent = axis;
-						}
-						distance += len;
-					}
-					start = end;
+				for (var i = 0; i < _pieces; i++) {
+					ref var piece = ref segments.GetElementAsRef(_first + i);
+					var t = math.dot(p - piece.Start, piece.Direction);
+					var foot = piece.Start + piece.Direction * math.clamp(t, 0, piece.Length);
+					var sq = math.distancesq(p, foot);
+					if (sq >= closest) continue;
+					closest = sq;
+					point = foot;
+					station = piece.Station + t;
+					tangent = piece.Direction;
 				}
 				if (distance == 0 || station < 0 || station >= distance) return false;
 				if (distance * Length >= 0.020) {
@@ -141,7 +160,7 @@ namespace VisualPinball.Unity
 			if (band.Span > 0) {
 				// CordFixed::DentFill uses the slice of the ball in the guide
 				// plane. Preserve the incoming side even past the rest line.
-				var up = math.normalizesafe(math.cross(_x, _y));
+				var up = _up;
 				var height = math.dot(delta, up);
 				var side = math.normalizesafe(math.cross(up, (float3)band.Tangent));
 				var incoming = math.lengthsq(previous) > 0 ? previous : delta;
@@ -149,9 +168,10 @@ namespace VisualPinball.Unity
 				if (math.abs(height) < ball.Radius + _radius && math.lengthsq(side) > 0) {
 					band.Up = up;
 					band.Height = height * Length;
+					band.StartSlice = band.Slice(band.Height);
 					if (math.dot(side, _outward) > 0) band.Posts = (double2)_posts * Length;
 					sample.Normal = side;
-					sample.Gap = math.dot(delta, side) - (float)(band.Slice(band.Height) / Length);
+					sample.Gap = math.dot(delta, side) - (float)(band.StartSlice / Length);
 					sample.EffectiveRadius = ball.Radius * _radius / (ball.Radius + _radius);
 					return true;
 				}
@@ -174,11 +194,11 @@ namespace VisualPinball.Unity
 	{
 		internal double Span, Station, Radius, Tension, EA;
 		internal double3 Tangent, Up;
-		internal double Height;
+		internal double Height, StartSlice;
 		internal double Slice(double z) => math.sqrt(math.max(0, Radius * Radius - z * z));
 		internal double2 Posts;
 		private double _length0;
-		private double2 _grip, _stretch;
+		private double2 _grip, _stretch, _damping;
 		private double Stiffness => (EA + Tension) / Span;
 
 		// BandPath: the tangent walks around each post under load. For a
@@ -190,17 +210,16 @@ namespace VisualPinball.Unity
 			var radius = slice + post;
 			var d2 = math.max(a * a + y * y, 1e-18);
 			var s = math.sqrt(math.max(0, d2 - radius * radius));
-			beta = math.atan2(radius, s) - math.atan2(y, a);
 			slope = (radius * a - s * y) / d2;
 			along = (s * a + radius * y) / d2;
+			beta = math.atan2(slope, along);
 			curvature = s > 1e-9 ? along * along / s : 0;
 			return s + radius * beta;
 		}
 
-		private double Extension(double depth, double station, double z, out double slope, out double curvature, out double along, out double lift)
+		private double Extension(double depth, double station, double z, double slice, out double slope, out double curvature, out double along, out double lift)
 		{
 			slope = curvature = along = lift = 0;
-			var slice = Slice(z);
 			if (depth <= 0 || slice <= 0) return 0;
 			var y = slice - depth;
 			var left = Side(station, y, slice, Posts.x, out var l, out var dl, out var a, out var alpha);
@@ -214,9 +233,9 @@ namespace VisualPinball.Unity
 
 		// CordFixed::BeginSpan. Put the patch in series with the free
 		// lengths on either side. The twist spring is one sixth as stiff.
-		internal void Begin(double depth, in UnifiedContactLaw law, double ballRadius, in UnifiedBand previous)
+		internal void Begin(double depth, in UnifiedContactLaw law, double ballRadius, double mass, in UnifiedBand previous)
 		{
-			_length0 = Extension(depth, Station, Height, out var g, out _, out var lateral, out var lift);
+			_length0 = Extension(depth, Station, Height, StartSlice, out var g, out _, out var lateral, out var lift);
 			var pull = Tension + Stiffness * _length0;
 			var patch = law.PatchStiffness(pull * math.sqrt(g * g + lateral * lateral + lift * lift));
 			if (patch <= 0) return;
@@ -224,12 +243,13 @@ namespace VisualPinball.Unity
 			var stiffness = (EA + Tension) * (1 / math.max(Station, w) + 1 / math.max(Span - Station, w));
 			var k = new double2(stiffness, stiffness / 6);
 			_grip = k * patch / (k + patch);
+			_damping = 0.05 * math.sqrt(_grip * mass);
 			_stretch = previous._trial * math.min(1, previous._grip / _grip);
 		}
 
 		// Chord of the capped spring potential. Only commit stretch left
 		// inside the friction limits. Each Newton trial uses the same start.
-		private static double Chord(double k, double initial, double speed, double h, double limit, double mass,
+		private static double Chord(double k, double initial, double speed, double h, double limit, double damping,
 			out double stretch, out double slope)
 		{
 			stretch = slope = 0;
@@ -240,7 +260,6 @@ namespace VisualPinball.Unity
 			var x1 = x0 + delta;
 			stretch = math.clamp(x1, -cap, cap);
 			if (math.abs(x1) <= cap || math.abs(delta) <= 1e-14) {
-				var damping = 0.05 * math.sqrt(k * mass);
 				var trial = k * (x0 + 0.5 * delta) + damping * speed;
 				slope = math.abs(trial) < limit ? 0.5 * k * h + damping : 0;
 				return math.clamp(trial, -limit, limit);
@@ -251,13 +270,13 @@ namespace VisualPinball.Unity
 		}
 
 		internal UnifiedResponse Evaluate(double start, double end, double h, double3 normal,
-			double3 velocity, double3 spin, double mass, double radius, out double impulse)
+			double3 velocity, double3 spin, double radius, out double impulse)
 		{
 			var travel = math.dot(velocity, Tangent) * h;
 			var dz = math.dot(velocity, Up) * h;
-			var slice0 = Slice(Height);
+			var slice0 = StartSlice;
 			var slice1 = Slice(Height + dz);
-			var pull = Load(start, end, travel, dz, h, out var slope, out var limit);
+			var pull = Load(start, end, travel, dz, h, slice1, out var slope, out var limit);
 			impulse = pull.x * h;
 			if (impulse <= 0) return default;
 
@@ -269,8 +288,8 @@ namespace VisualPinball.Unity
 			var surface = math.cross(spin, -n * radius);
 			var st = math.dot(velocity + surface, Tangent);
 			var sb = math.dot(velocity, b) + math.dot(surface, cross);
-			var ft = Chord(_grip.x, _stretch.x, st, h, limit, mass, out var xt, out var dt);
-			var fb = Chord(_grip.y, _stretch.y, sb, h, limit, mass, out var xb, out var db);
+			var ft = Chord(_grip.x, _stretch.x, st, h, limit, _damping.x, out var xt, out var dt);
+			var fb = Chord(_grip.y, _stretch.y, sb, h, limit, _damping.y, out var xb, out var db);
 			_trial = end + slice1 - slice0 > 0 ? new double2(xt, xb) : double2.zero;
 			var force = normal * pull.x + Tangent * (pull.y - ft) + Up * pull.z - b * fb;
 			return new UnifiedResponse {
@@ -284,19 +303,20 @@ namespace VisualPinball.Unity
 
 		// Discrete extension gradient and its derivative. At fixed station
 		// the elastic work is exactly the change of k (L-l0)^2 / 2.
-		private double3 Load(double start, double end, double travel, double dz, double h,
+		private double3 Load(double start, double end, double travel, double dz, double h, double slice1,
 			out double slope, out double limit)
 		{
 			var x = math.clamp(Station + travel, 0, Span);
-			var slice0 = Slice(Height);
+			var slice0 = StartSlice;
 			var z = Height + dz;
 			var zm = Height + 0.5 * dz;
 			var delta = end - start;
-			var dent = delta + Slice(z) - slice0;
-			var mid = start + 0.5 * delta + Slice(zm) - slice0;
+			var dent = delta + slice1 - slice0;
+			var slice = Slice(zm);
+			var mid = start + 0.5 * delta + slice - slice0;
 			var l0 = _length0;
-			var l1 = Extension(start + dent, x, z, out var g1, out _, out _, out _);
-			var lm = Extension(mid, 0.5 * (Station + x), zm, out var g, out var dg, out var lateral, out var lift);
+			var l1 = Extension(start + dent, x, z, slice1, out var g1, out _, out _, out _);
+			var lm = Extension(mid, 0.5 * (Station + x), zm, slice, out var g, out var dg, out var lateral, out var lift);
 			var dl = l1 - l0;
 			var move = new double3(-delta, x - Station, dz);
 			var norm = math.lengthsq(move);
@@ -310,7 +330,6 @@ namespace VisualPinball.Unity
 			var midPull = Tension + k * lm;
 			limit = 0.8 * midPull * math.sqrt(g * g + lateral * lateral + lift * lift);
 			var drag = math.max(-1, loss * dent);
-			var slice = Slice(zm);
 			var dentGradient = new double3(-1, 0, slice > 0 ? -zm / slice : 0);
 			if (norm > 1e-20) dentGradient += move * ((dent - math.dot(dentGradient, move)) / norm);
 			var force = -pull * gradient - midPull * g * drag * dentGradient;

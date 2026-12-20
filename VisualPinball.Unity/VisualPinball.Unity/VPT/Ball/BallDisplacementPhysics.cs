@@ -30,8 +30,12 @@ namespace VisualPinball.Unity
 			ball.Position += ds;
 			ball.EventSqrDistance += math.lengthsq(ds);
 
-			var inertia = ball.Inertia;
-			var mat3 = CreateSkewSymmetric(ball.AngularMomentum / inertia);
+			UpdateOrientation(ref ball, ball.AngularMomentum / ball.Inertia, dTime);
+		}
+
+		internal static void UpdateOrientation(ref BallState ball, float3 spin, float dTime)
+		{
+			var mat3 = CreateSkewSymmetric(spin);
 			var addedOrientation = math.mul(ball.BallOrientation, mat3);
 			addedOrientation *= dTime;
 
@@ -40,8 +44,7 @@ namespace VisualPinball.Unity
 			// do the same for Unity's ball Orientation (where z (and z only rotation) has to be flipped),
 			// which (maybe??) can't be done after skew matrix operations (or we don't know how))
 			// If we flip an exis in the matrix, we always flip two rotations.
-			var AngMomFlippedZ = new float3(ball.AngularMomentum.x, ball.AngularMomentum.y, -ball.AngularMomentum.z);
-			mat3 = CreateSkewSymmetric(AngMomFlippedZ / inertia);
+			mat3 = CreateSkewSymmetric(new float3(spin.x, spin.y, -spin.z));
 			addedOrientation = math.mul(ball.BallOrientationForUnity, mat3);
 			addedOrientation *= dTime;
 
