@@ -754,6 +754,9 @@ namespace VisualPinball.Unity.Test
 		[TestCase("seated", 100, 2)]
 		[TestCase("iron", 100, 4)]
 		[TestCase("ironPair", 20, 4)]
+		[TestCase("idleDevices", 1, 60)]
+		[TestCase("parked", 50, 10)]
+		[TestCase("slingPair", 60, 6)]
 		[TestCase("air", 50, 4)]
 		[TestCase("airPair", 20, 4)]
 		[TestCase("band", 25, 12)]
@@ -765,11 +768,13 @@ namespace VisualPinball.Unity.Test
 		[TestCase("bumper", 65, 4)]
 		public void MeasureUnifiedWorkloads(string scenario, int ticks, int repeats)
 		{
-			var pair = scenario == "pair" || scenario == "dense" || scenario == "mesh";
+			var idle = scenario == "idleDevices";
+			var parked = scenario == "parked";
+			var pair = scenario == "pair" || scenario == "dense" || scenario == "mesh" || idle;
 			var bat = scenario == "held" || scenario == "shot";
 			var curved = scenario == "curve";
 			var shared = scenario == "shared" || scenario == "stop";
-			var guidedSling = scenario == "guidedSling" || scenario == "corner";
+			var guidedSling = scenario == "guidedSling" || scenario == "corner" || scenario == "slingPair";
 			var sling = scenario == "sling" || guidedSling;
 			var band = scenario == "band" || shared || curved;
 			var four = pair || scenario == "level" || scenario == "rolling";
@@ -779,7 +784,25 @@ namespace VisualPinball.Unity.Test
 			using var rig = new Rig(bat: bat ? 1 : 0, guided: band || rest || guidedSling, sling: sling ? true : (bool?)null, bumper: bumper ? true : (bool?)null, floor: !band, curved: curved,
 				gravity: band ? 0 : 1.8f, slope: rest ? -6.5f : four && scenario != "level" ? 6.5f : 0, points: scenario == "dense" ? 32 : 0, mesh: scenario == "mesh",
 				wire: scenario == "cap" ? TriggerShape.TriggerButton : wire ? TriggerShape.TriggerWireA : 0,
-				sensors: scenario == "zones" ? 32 : 0, drop: scenario == "drop", blade: scenario == "blade", cup: scenario == "cup" || scenario == "seated");
+				sensors: scenario == "zones" || parked || idle ? 32 : 0, drop: scenario == "drop", blade: scenario == "blade", cup: scenario == "cup" || scenario == "seated");
+			if (idle) {
+				for (var id = 10; id < 14; id++) rig.Context.BumperStates.Ref[id] = default;
+				var table = Turntable();
+				table.Position = new float2(600, 600);
+				table.MotorOn = false;
+				rig.Context.TurntableStates.Ref[9] = table;
+			}
+			if (parked) {
+				for (var id = 2; id <= 4; id++) {
+					rig.Put(new float3(50 * id + 0.5f, 0, 25), id: id);
+					var held = rig.Ball(id);
+					held.IsFrozen = true;
+					rig.Context.BallStates.Ref[id] = held;
+					rig.Context.InsideOfs.SetInsideOf(200 + id, id);
+					rig.Context.Rolling.RegisterBall(id, 1);
+				}
+			}
+			if (idle) TestContext.WriteLine("Drive bytes " + global::Unity.Collections.LowLevel.Unsafe.UnsafeUtility.SizeOf<UnifiedDrive>());
 			if (scenario == "seated") {
 				rig.Put(new float3(0, 0, 25));
 				rig.Run(1500);
@@ -808,6 +831,11 @@ namespace VisualPinball.Unity.Test
 							rig.Put(new float3(-25, 0, 25), new float3(25, 0, 0));
 							rig.Put(new float3(25, 0, 25), new float3(-25, 0, 0), 2);
 						}
+					} else if (parked) {
+						rig.Put(new float3(0.5f, 0, 25), new float3(0, 0.2f, 0));
+					} else if (scenario == "slingPair") {
+						rig.Put(new float3(-32, 32, 25), new float3(0, -12, 0));
+						rig.Put(new float3(32, 32, 25), new float3(0, -12, 0), 2);
 					} else if (scenario == "cup") {
 						rig.Put(new float3(0, 0, 25));
 					} else if (scenario == "blade") {
@@ -853,6 +881,7 @@ namespace VisualPinball.Unity.Test
 					clock.Stop();
 					if ((sling || wire) && (repeat + 1 < repeats || pass + 1 < samples.Length)) {
 						rig.Put(new float3(350, 0, 25));
+						if (scenario == "slingPair") rig.Put(new float3(-350, 0, 25), id: 2);
 						rig.Run(300);
 					}
 					if (scenario == "shot" && (repeat + 1 < repeats || pass + 1 < samples.Length)) {
