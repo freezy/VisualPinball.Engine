@@ -653,6 +653,49 @@ namespace VisualPinball.Unity.Test
 			Assert.That(slope, Is.EqualTo((plus - minus) / 2e-7).Within(1e-5));
 		}
 
+		private static TurntableState Turntable(float height = 0) => new() {
+			Height = height, Radius = (float)(0.0762 / UnifiedContactLaw.Length), MaxSpeed = 250,
+			SpinUp = 250, SpinDown = 62.5f, TargetSpeed = 250, MotorOn = true, VisualSpeedFactor = 6
+		};
+
+		// DiscGroup::Part, 250 rpm motor, 1 s spin-up, 4 s coast.
+		[TestCase(100, 6.7845533974)]
+		[TestCase(1000, 24.8764646000)]
+		[TestCase(1500, 25.8890947046)]
+		[TestCase(2500, 19.6713592444)]
+		[TestCase(5500, 1.0181528637)]
+		public void DiscMotorMatchesFork(int ms, double rate)
+		{
+			var table = Turntable();
+			for (var i = 0; i < ms; i++) {
+				table.MotorOn = i < 1500;
+				table.Disc.Configure(in table);
+				UnifiedDisc.Free(ref table, 0.001);
+			}
+			Assert.That(table.Disc.Rate, Is.EqualTo(rate).Within(1e-6));
+		}
+
+		[TestCase(0, 1)]
+		[TestCase(0, -1)]
+		[TestCase(80, 1)]
+		public void DiscContactDrivesOnlySupportedBall(float height, int sign)
+		{
+			using var rig = new Rig();
+			var table = Turntable(height);
+			table.TargetSpeed *= sign;
+			rig.Context.TurntableStates.Ref[9] = table;
+			rig.Put(new float3(75, 0, 25 + height));
+			rig.Put(new float3(-75, 0, 45 + height), id: 2);
+			rig.Run(25);
+			var loaded = rig.Context.TurntableStates.Ref[9];
+			table.Disc.Configure(in table);
+			for (var i = 0; i < 25; i++) UnifiedDisc.Free(ref table, 0.001);
+			Assert.That(sign * rig.Ball().Velocity.y, Is.GreaterThan(0.01f));
+			Assert.That(rig.Ball(2).Velocity.y, Is.Zero);
+			Assert.That(math.abs(loaded.Disc.Rate), Is.LessThan(math.abs(table.Disc.Rate)));
+			Assert.That(rig.Ball().Position.z, Is.EqualTo(25 + height).Within(0.01f));
+		}
+
 		// BumperGroup::Part with a 40 ms pulse, g.z = -9.7155 m/s².
 		[TestCase(5, 0.000222674, 0.150006231)]
 		[TestCase(10, 0.001883928, 0.534627198)]
@@ -781,7 +824,7 @@ namespace VisualPinball.Unity.Test
 		[Test]
 		public void RodBoreRemembersSlidingAndReleasesAtRest()
 		{
-			var pin = default(UnifiedPlunger.Pin);
+			var pin = default(UnifiedPin);
 			var first = pin.Evaluate(0.0002, 0.0002, 1, out var moving, out var slope);
 			Assert.That(first, Is.EqualTo(-1.7).Within(1e-10));
 			Assert.That(slope, Is.Zero);

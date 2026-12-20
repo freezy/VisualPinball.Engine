@@ -268,9 +268,9 @@ namespace VisualPinball.Unity
 	{
 		internal int A, B, BallId, OtherId, ColliderId, ItemId;
 		internal bool Kinematic, Bat, Rod, Continuing, Used;
-		internal bool Hinge, Spinner, Ring, Skirt;
+		internal bool Hinge, Spinner, Ring, Skirt, Disc;
 		internal bool Linear => Rod || Ring;
-		internal bool Rotating => Bat || Hinge;
+		internal bool Rotating => Bat || Hinge || Disc;
 		internal double StartLinearSpeed;
 		internal int SlingIndex;
 		internal int BandIndex; // one-based in the current contact buffer
