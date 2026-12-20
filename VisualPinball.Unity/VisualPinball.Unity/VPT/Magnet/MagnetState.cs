@@ -40,6 +40,8 @@ namespace VisualPinball.Unity
 		[MarshalAs(UnmanagedType.U1)]
 		internal bool IsEnabled;
 		[MarshalAs(UnmanagedType.U1)]
+		internal bool UnifiedIron;
+		[MarshalAs(UnmanagedType.U1)]
 		internal bool IsKinematic;
 		internal MagnetForceProfile Profile;
 		internal float HeightRange;

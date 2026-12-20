@@ -231,6 +231,15 @@ namespace VisualPinball.Unity.Test
 
 			internal BallState Ball(int id = 1) => Context.BallStates.Ref[id];
 
+			internal void AddMagnet()
+			{
+				Context.MagnetStates.Ref[11] = new MagnetState {
+					IsEnabled = true, MagnetType = MagnetType.Playfield, Profile = MagnetForceProfile.Physical,
+					Strength = 10, CommandedPower = 1, Radius = 95
+				};
+				Context.PhysicsCycle.BuildMagnets(ref Context.MagnetStates.Ref);
+			}
+
 			internal void AddStop()
 			{
 				var bands = Context.PhysicsCycle.Bands;
@@ -623,6 +632,43 @@ namespace VisualPinball.Unity.Test
 			Assert.That(math.length(v), Is.LessThan(160));
 		}
 
+		[TestCase(0, 0, -0.082632964308, 0, 47.4872775107)]
+		[TestCase(0.01, 0, -0.0520652574087, 5.54632711138, 24.6639008123)]
+		[TestCase(0.015, 0.002, -0.0192006751208, 1.89737924336, 3.53781999679)]
+		[TestCase(0.14, 0, 0, 0, 0)]
+		public void IronMatchesReferenceEnergyAndGradient(double x, double h, double energy, double side, double down)
+		{
+			using var rig = new Rig();
+			rig.AddMagnet();
+			var pull = rig.Context.PhysicsCycle.Iron.Energy(x, h);
+			Assert.That(pull.x, Is.EqualTo(energy).Within(1e-9));
+			Assert.That(pull.y, Is.EqualTo(side).Within(1e-7));
+			Assert.That(pull.z, Is.EqualTo(down).Within(1e-7));
+		}
+
+		[Test]
+		public void IronPullsAcrossThePlayfieldWithoutFreezing()
+		{
+			using var rig = new Rig(floor: true, gravity: 1.8f);
+			rig.AddMagnet();
+			rig.Put(new float3(28, 0, 25));
+			rig.Run(1);
+			var m = rig.Context.MagnetStates.Ref[11];
+			Assert.That(m.EffectiveCurrent, Is.EqualTo(1 - math.exp(-0.001 * 25.3116049383 / 0.191008833)).Within(1e-6));
+			rig.Run(19);
+			Assert.That(rig.Ball().Position.x, Is.LessThan(25));
+			rig.Run(280);
+			var ball = rig.Ball();
+			TestContext.WriteLine($"iron={ball.Position} v={ball.Velocity}");
+			Assert.That(ball.IsFrozen, Is.False);
+			Assert.That(math.abs(ball.Position.x), Is.LessThan(28));
+			Assert.That(ball.Position.z, Is.InRange(24f, 25.1f));
+			m.IsEnabled = false;
+			rig.Context.MagnetStates.Ref[11] = m;
+			rig.Run(130);
+			Assert.That(rig.Context.MagnetStates.Ref[11].EffectiveCurrent, Is.Zero);
+		}
+
 		[TestCase("level", 100, 30)]
 		[TestCase("rolling", 100, 16)]
 		[TestCase("held", 50, 16)]
@@ -635,6 +681,7 @@ namespace VisualPinball.Unity.Test
 		[TestCase("wire", 80, 4)]
 		[TestCase("cap", 80, 4)]
 		[TestCase("zones", 100, 16)]
+		[TestCase("iron", 100, 4)]
 		[TestCase("band", 25, 12)]
 		[TestCase("curve", 25, 12)]
 		[TestCase("pair", 1, 60)]
@@ -660,6 +707,7 @@ namespace VisualPinball.Unity.Test
 				wire: scenario == "cap" ? TriggerShape.TriggerButton : wire ? TriggerShape.TriggerWireA : 0,
 				sensors: scenario == "zones" ? 32 : 0);
 			if (scenario == "stop") rig.AddStop();
+			if (scenario == "iron") rig.AddMagnet();
 			if (rest) {
 				rig.Put(new float3(0, 31, 25));
 				rig.Run(500);
@@ -681,6 +729,8 @@ namespace VisualPinball.Unity.Test
 							rig.Put(new float3(-25, 0, 25), new float3(25, 0, 0));
 							rig.Put(new float3(25, 0, 25), new float3(-25, 0, 0), 2);
 						}
+					} else if (scenario == "iron") {
+						rig.Put(new float3(28, 0, 25));
 					} else if (scenario == "zones") {
 						rig.Put(new float3(-25, 0, 25), new float3(20, 0, 0));
 					} else if (wire) {

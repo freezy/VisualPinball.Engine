@@ -50,6 +50,7 @@ namespace VisualPinball.Unity
 		internal NativeList<int> MovingWires;
 		internal NativeList<int> MovingCaps;
 		internal UnifiedZones Zones;
+		internal UnifiedIron Iron;
 		internal NativeList<UnifiedContact> Current, Previous;
 
 		internal UnifiedWorkspace(Allocator allocator)
@@ -68,6 +69,7 @@ namespace VisualPinball.Unity
 			MovingWires = new NativeList<int>(4, allocator);
 			MovingCaps = new NativeList<int>(4, allocator);
 			Zones = new UnifiedZones(allocator);
+			Iron = default;
 			Current = new NativeList<UnifiedContact>(64, allocator);
 			Previous = new NativeList<UnifiedContact>(64, allocator);
 		}
@@ -88,6 +90,7 @@ namespace VisualPinball.Unity
 			if (MovingWires.IsCreated) MovingWires.Dispose();
 			if (MovingCaps.IsCreated) MovingCaps.Dispose();
 			Zones.Dispose();
+			Iron.Dispose();
 			if (Current.IsCreated) Current.Dispose();
 			if (Previous.IsCreated) Previous.Dispose();
 		}
@@ -99,6 +102,8 @@ namespace VisualPinball.Unity
 		internal NativeParallelHashMap<int, UnifiedBandGeometry> Bands => _unified.Bands;
 		internal NativeParallelHashMap<int, UnifiedWire> Wires => _unified.Wires;
 		internal void BuildZones(ref NativeColliders colliders) => _unified.Zones.Build(ref colliders);
+		internal void BuildMagnets(ref NativeParallelHashMap<int, MagnetState> magnets) => _unified.Iron.Build(ref magnets);
+		internal UnifiedIron Iron => _unified.Iron;
 		internal void PopulateUnified(ref NativeColliders colliders, ref NativeOctree<int> octree)
 			=> PhysicsPopulate.PopulateUnified(ref colliders, ref octree, ref _unified.Zones);
 		internal NativeList<UnifiedBandSegment> BandSegments => _unified.BandSegments;
@@ -172,6 +177,7 @@ namespace VisualPinball.Unity
 				}
 			}
 			_unified.Zones.Begin(ref state, ref bodies);
+			_unified.Iron.Begin(ref state);
 			var lastStep = duration;
 			_unified.BroadPhase.Begin(bodies.Length);
 			while (remaining > 0) {
@@ -202,6 +208,7 @@ namespace VisualPinball.Unity
 						body = new UnifiedBall(in ball, ball.IsFrozen || ball.ManualControl ? float3.zero : state.Env.Gravity) { Entry = body.Entry, Rotation = body.Rotation };
 					}
 					if (ball.IsFrozen) continue;
+					if (_unified.Iron.Active) _unified.Iron.Limit(in ball, ref dt);
 					body.StartVelocity = body.Velocity = (double3)ball.Velocity * Speed;
 					body.StartSpin = body.Spin = (double3)ball.AngularMomentum * (100.0 / ball.Inertia);
 					ball.CollisionEvent.ClearCollider(dt);
@@ -304,6 +311,7 @@ namespace VisualPinball.Unity
 				ref _unified.Slings, ref _unified.BandSegments);
 			while (true) {
 				PrepareDrives(ref state, dt * 0.01);
+				if (_unified.Iron.Active) _unified.Iron.Apply(ref state, ref _unified.Balls, dt * 0.01);
 				if (solver.Solve(ref _unified.Balls, ref _unified.Current, dt * 0.01)) break;
 				if (dt <= 1e-7f) {
 					// No progress at the fork's 1 ns floor. Do not publish a

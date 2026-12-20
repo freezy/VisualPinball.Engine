@@ -89,6 +89,8 @@ namespace VisualPinball.Unity
 					}
 
 					UpdateMembership(itemId, ball.Id, true, ref state);
+					// The unified solver applies the field during each contact step.
+					if (magnet.UnifiedIron) continue;
 					if (UpdateGrab(itemId, ref magnet, ref state, ref ball, physicsDiffTime, magnetVelocity)) {
 						continue;
 					}
@@ -122,6 +124,10 @@ namespace VisualPinball.Unity
 		/// </summary>
 		internal static void AdvanceCoil(ref MagnetState magnet, float physicsDiffTime)
 		{
+			if (magnet.UnifiedIron) {
+				UnifiedIron.Advance(ref magnet, physicsDiffTime * 0.01);
+				return;
+			}
 			var command = magnet.IsEnabled ? math.saturate(magnet.CommandedPower) : 0f;
 			if (!UsesPhysicalResponse(in magnet)) {
 				magnet.EffectiveCurrent = command;
