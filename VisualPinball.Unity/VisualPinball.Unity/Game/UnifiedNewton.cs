@@ -15,6 +15,7 @@
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 using System;
+using System.Runtime.InteropServices;
 using Unity.Burst;
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
@@ -23,26 +24,37 @@ using static VisualPinball.Unity.UnifiedContactLaw;
 
 namespace VisualPinball.Unity
 {
+	internal enum DriveKind : byte { None, Disc, Jet, Rod, Hinge, Bat, Plate, Cap, Blade }
+
+	// Only one prediction is live per drive. A tag guards the union
+	// because an inactive member's Ready flag would read unrelated bytes.
+	[StructLayout(LayoutKind.Explicit)]
+	internal struct DrivePrediction
+	{
+		[FieldOffset(0)] internal UnifiedFlipper BatPrediction;
+		[FieldOffset(0)] internal UnifiedPlunger.Step Rod;
+		[FieldOffset(0)] internal UnifiedHinge Hinge;
+		[FieldOffset(0)] internal UnifiedBumper Jet;
+		[FieldOffset(0)] internal UnifiedDisc Disc;
+		[FieldOffset(0)] internal UnifiedSling PlatePrediction;
+	}
+
 	internal struct UnifiedDrive
 	{
 		internal int ItemId, SlingIndex, Owner, Offset;
-		internal bool Bat;
 		internal int BatIndex;
-		internal UnifiedFlipper BatPrediction;
-		internal UnifiedFlipper.Trial BatTrial;
-		internal UnifiedPlunger.Step Rod;
-		internal double3 Reaction;
-		internal UnifiedHinge Hinge;
-		internal UnifiedBumper Jet;
-		internal bool Skirt, Cap, Blade;
-		internal double Current, TiltY;
-		internal UnifiedPin Bearing;
-		internal UnifiedDisc Disc;
-		internal double Angle;
-		internal double3 Gravity;
-		internal UnifiedSling PlatePrediction;
-		internal UnifiedSling.Trial PlateTrial;
+		internal DriveKind Kind;
+		internal bool Bat => Kind == DriveKind.Bat;
+		internal bool Cap => Kind == DriveKind.Cap;
+		internal bool Blade => Kind == DriveKind.Blade;
+		internal bool Skirt;
+		internal double Current, TiltY, Angle;
+		internal double3 Reaction, Gravity;
 		internal double Start, Free, End, Mass, Reach;
+		internal UnifiedPin Bearing;
+		internal UnifiedSling.Trial PlateTrial;
+		internal UnifiedFlipper.Trial BatTrial;
+		internal DrivePrediction Model;
 	}
 
 	// GroupStep::Group. Use end velocities as coordinates: dc = h (v0+v1)/2
@@ -168,7 +180,7 @@ namespace VisualPinball.Unity
 					ref var drive = ref drives[c[i].Drive];
 					if (drive.Offset >= 0) continue;
 					drive.Offset = n++;
-					if (drive.Skirt || drive.Bat && drive.BatPrediction.FreeSlider) n++;
+					if (drive.Skirt || drive.Bat && drive.Model.BatPrediction.FreeSlider) n++;
 				}
 				LargestSystem = math.max(LargestSystem, n);
 				_storage.ResizeUninitialized(n * (n + 6));
@@ -187,8 +199,8 @@ namespace VisualPinball.Unity
 						ref var d = ref drives[c[i].Drive];
 						matrix.Init(d.Offset, d.Free, d.Mass, d.Reach);
 						if (d.Skirt) matrix.Init(d.Offset + 1, 0, d.Mass, d.Reach);
-						if (d.Bat && d.BatPrediction.FreeSlider) {
-							matrix.Init(d.Offset + 1, d.BatPrediction.SliderSpeed, UnifiedFlipper.SliderMass, 1);
+						if (d.Bat && d.Model.BatPrediction.FreeSlider) {
+							matrix.Init(d.Offset + 1, d.Model.BatPrediction.SliderSpeed, UnifiedFlipper.SliderMass, 1);
 						}
 					}
 				}
@@ -205,7 +217,7 @@ namespace VisualPinball.Unity
 					}
 					if (c[i].Drive >= 0) {
 						ref var d = ref drives[c[i].Drive];
-						if (d.Bat && h > 1.1e-9 && d.BatPrediction.CrossesStop(in d.BatTrial)) return false;
+						if (d.Bat && h > 1.1e-9 && d.Model.BatPrediction.CrossesStop(in d.BatTrial)) return false;
 						d.End = matrix.X[d.Offset];
 						if (d.Skirt) d.TiltY = matrix.X[d.Offset + 1];
 					}
@@ -595,7 +607,7 @@ namespace VisualPinball.Unity
 						continue;
 					}
 					if (d.Skirt) {
-						var impulse = d.Jet.TiltImpulse(new double2(rows.X[j], rows.X[j + 1]), h, out var slope);
+						var impulse = d.Model.Jet.TiltImpulse(new double2(rows.X[j], rows.X[j + 1]), h, out var slope);
 						rows.Step[j] = impulse.x;
 						rows.Step[next] = impulse.y;
 						if (!checkOnly) {
@@ -608,30 +620,30 @@ namespace VisualPinball.Unity
 						continue;
 					}
 					if (d.SlingIndex > 0) {
-						needsReactions |= d.PlatePrediction.Seated;
-						rows.Step[j] = d.PlatePrediction.Evaluate(rows.X[j], h, true, out d.PlateTrial, out var slope);
+						needsReactions |= d.Model.PlatePrediction.Seated;
+						rows.Step[j] = d.Model.PlatePrediction.Evaluate(rows.X[j], h, true, out d.PlateTrial, out var slope);
 						if (!checkOnly) rows.J[j * rows.N + j] = slope;
 						continue;
 					}
-					if (d.Disc.Ready) {
-						rows.Step[j] += d.Disc.Evaluate(rows.X[j], h, out d.Bearing, out var slope);
+					if (d.Kind == DriveKind.Disc) {
+						rows.Step[j] += d.Model.Disc.Evaluate(rows.X[j], h, out d.Bearing, out var slope);
 						if (!checkOnly) rows.J[j * rows.N + j] += slope;
 						continue;
 					}
-					if (d.Jet.Ready) {
-						rows.Step[j] += d.Jet.RingImpulse(rows.X[j], h, d.Gravity.z, out d.Current, out var slope);
+					if (d.Kind == DriveKind.Jet) {
+						rows.Step[j] += d.Model.Jet.RingImpulse(rows.X[j], h, d.Gravity.z, out d.Current, out var slope);
 						if (!checkOnly) rows.J[j * rows.N + j] += slope;
 						continue;
 					}
 					if (!d.Bat) {
-						if (d.Rod.Active || d.Hinge.Ready) {
+						if (d.Kind == DriveKind.Rod && d.Model.Rod.Active || d.Kind == DriveKind.Hinge) {
 							d.Reaction = default;
 							needsReactions = true;
 						}
 						continue;
 					}
-					var free = d.BatPrediction.FreeSlider;
-					var r = d.BatPrediction.Evaluate(rows.X[j], free ? rows.X[j + 1] : 0, h, out d.BatTrial, out var k);
+					var free = d.Model.BatPrediction.FreeSlider;
+					var r = d.Model.BatPrediction.Evaluate(rows.X[j], free ? rows.X[j + 1] : 0, h, out d.BatTrial, out var k);
 					rows.Step[j] = r.x;
 					if (!checkOnly) rows.J[j * rows.N + j] = k.x;
 					if (free) {
@@ -657,10 +669,10 @@ namespace VisualPinball.Unity
 						next = j + 1;
 						// Keep a seated plate or cap pinned while the total impulse,
 						// including every ball on the face, pushes into the stop.
-						if (d.SlingIndex > 0 && d.PlatePrediction.Seated ||
+						if (d.SlingIndex > 0 && d.Model.PlatePrediction.Seated ||
 							d.Cap && d.Start == 0 && (d.Angle == 0 || d.Angle == UnifiedCap.Travel)) {
 							var impulse = rows.Step[j] + rows.Mass[j] * rows.X[j];
-							if (d.Cap ? (d.Angle == 0 ? impulse < 0 : impulse > 0) : d.PlatePrediction.Blocked(impulse)) {
+							if (d.Cap ? (d.Angle == 0 ? impulse < 0 : impulse > 0) : d.Model.PlatePrediction.Blocked(impulse)) {
 								rows.Step[j] = -rows.Mass[j] * rows.X[j];
 								if (!checkOnly) {
 									for (var k = 0; k < rows.N; k++) rows.J[j * rows.N + k] = 0;
@@ -670,9 +682,9 @@ namespace VisualPinball.Unity
 							continue;
 						}
 						double tangent;
-						if (d.Rod.Active) rows.Step[j] += d.Rod.Evaluate(rows.X[j], h, d.Reaction, out tangent);
-						else if (d.Hinge.Ready) {
-							rows.Step[j] += d.Hinge.Evaluate(d.Angle, d.Start, rows.X[j], h, d.Gravity, d.Reaction, out d.Bearing, out tangent);
+						if (d.Kind == DriveKind.Rod && d.Model.Rod.Active) rows.Step[j] += d.Model.Rod.Evaluate(rows.X[j], h, d.Reaction, out tangent);
+						else if (d.Kind == DriveKind.Hinge) {
+							rows.Step[j] += d.Model.Hinge.Evaluate(d.Angle, d.Start, rows.X[j], h, d.Gravity, d.Reaction, out d.Bearing, out tangent);
 						} else continue;
 						if (!checkOnly) rows.J[j * rows.N + j] += tangent;
 					}

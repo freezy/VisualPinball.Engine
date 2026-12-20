@@ -1042,79 +1042,89 @@ namespace VisualPinball.Unity
 					}
 				}
 				if (c.Drive >= 0) continue;
-				var d = new UnifiedDrive {
-					ItemId = c.ItemId, SlingIndex = c.SlingIndex, Owner = c.A, Offset = -1, Bat = c.Bat,
-					Start = c.Rotating ? c.StartOmega : c.StartLinearSpeed, Reach = 1
-				};
+				c.Drive = drives.Length;
+				drives.ResizeUninitialized(c.Drive + 1);
+				ref var d = ref drives.GetElementAsRef(c.Drive);
+				d = default;
+				d.ItemId = c.ItemId;
+				d.SlingIndex = c.SlingIndex;
+				d.Owner = c.A;
+				d.Offset = -1;
+				d.Start = c.Rotating ? c.StartOmega : c.StartLinearSpeed;
+				d.Reach = 1;
 				if (c.Blade) {
 					ref var blade = ref state.HitTargetStates.GetValueByRef(c.ItemId).Blade;
-					d.Blade = true;
+					d.Kind = DriveKind.Blade;
 					d.Mass = Mass; // Newton row scaling only. The blade has no inertia.
 					d.Angle = blade.Position;
 					d.Free = 2 * blade.Rate;
 				} else if (c.Cap) {
 					ref var cap = ref state.TriggerStates.GetValueByRef(c.ItemId).Cap;
-					d.Cap = true;
+					d.Kind = DriveKind.Cap;
 					d.Angle = cap.Sink;
 					d.Mass = cap.BodyMass;
 					d.Free = d.Start;
 					d.Gravity.z = state.Env.Gravity.z * (Speed / 0.01);
 				} else if (c.Disc) {
-					d.Disc = state.TurntableStates.GetValueByRef(c.ItemId).Disc;
-					d.Mass = d.Disc.Inertia;
+					d.Kind = DriveKind.Disc;
+					d.Model.Disc = state.TurntableStates.GetValueByRef(c.ItemId).Disc;
+					d.Mass = d.Model.Disc.Inertia;
 					d.Free = d.Start;
-					d.Reach = d.Disc.Radius;
+					d.Reach = d.Model.Disc.Radius;
 				} else if (c.Ring || c.Skirt) {
-					d.Jet = state.BumperStates.GetValueByRef(c.ItemId).Jet;
+					d.Kind = DriveKind.Jet;
+					d.Model.Jet = state.BumperStates.GetValueByRef(c.ItemId).Jet;
 					d.Skirt = c.Skirt;
 					d.Mass = c.Skirt ? UnifiedBumper.TiltWeight : UnifiedBumper.RingMass;
 					d.Reach = c.Skirt ? 0.04489 : 1;
 					d.Free = d.Start;
 					d.Gravity.z = state.Env.Gravity.z * (Speed / 0.01);
 				} else if (c.Hinge) {
+					d.Kind = DriveKind.Hinge;
 					if (c.Wire) {
 						ref var part = ref _unified.Wires.GetValueByRef(c.ItemId);
-						d.Hinge = part.Hinge;
+						d.Model.Hinge = part.Hinge;
 						d.Angle = part.Angle;
 					} else if (c.Spinner) {
 						ref var part = ref state.SpinnerStates.GetValueByRef(c.ItemId);
-						d.Hinge = part.Hinge;
+						d.Model.Hinge = part.Hinge;
 						d.Angle = part.Movement.Angle;
 					} else {
 						ref var part = ref state.GateStates.GetValueByRef(c.ItemId);
-						d.Hinge = part.Hinge;
+						d.Model.Hinge = part.Hinge;
 						d.Angle = part.Movement.Angle;
 					}
 					d.Free = d.Start;
-					d.Mass = d.Hinge.Inertia;
+					d.Mass = d.Model.Hinge.Inertia;
 					d.Reach = math.max(0.001, math.length(c.Lever));
 					d.Gravity = (double3)state.Env.Gravity * (Speed / 0.01);
 				} else if (c.Bat) {
+					d.Kind = DriveKind.Bat;
 					var bat = state.FlipperStates.GetValueByRef(c.ItemId);
 					for (var k = 0; k < _unified.Flippers.Length; k++) {
 						ref var model = ref _unified.Flippers.GetElementAsRef(k);
 						if (model.Id != c.ItemId) continue;
 						d.BatIndex = k;
-						d.BatPrediction = model;
-						d.BatPrediction.Begin(in bat);
-						d.Mass = 1 / d.BatPrediction.InverseInertia;
-						d.Start = d.Free = d.BatPrediction.WorldRate;
+						d.Model.BatPrediction = model;
+						d.Model.BatPrediction.Begin(in bat);
+						d.Mass = 1 / d.Model.BatPrediction.InverseInertia;
+						d.Start = d.Free = d.Model.BatPrediction.WorldRate;
 						d.Reach = math.max(0.001, bat.Static.FlipperRadius * Length);
 						break;
 					}
 				} else if (c.Rod) {
 					var rod = state.PlungerStates.GetValueByRef(c.ItemId);
-					d.Rod = new UnifiedPlunger.Step(in rod, state.Env.Gravity);
-					d.Mass = d.Rod.Mass;
+					d.Kind = DriveKind.Rod;
+					d.Model.Rod = new UnifiedPlunger.Step(in rod, state.Env.Gravity);
+					d.Mass = d.Model.Rod.Mass;
 					d.Free = d.Start;
 				} else {
-					d.PlatePrediction = _unified.Slings[c.SlingIndex - 1];
-					d.Mass = d.PlatePrediction.Inertia;
+					d.Kind = DriveKind.Plate;
+					d.Model.PlatePrediction = _unified.Slings[c.SlingIndex - 1];
+					d.Mass = d.Model.PlatePrediction.Inertia;
 					d.Reach = UnifiedSling.Arm;
-					d.Start = d.Free = d.PlatePrediction.Rate;
+					d.Start = d.Free = d.Model.PlatePrediction.Rate;
 				}
-				c.Drive = drives.Length;
-				drives.Add(d);
 			}
 		}
 
@@ -1150,15 +1160,15 @@ namespace VisualPinball.Unity
 						cap.Moving = true;
 						_unified.MovingCaps.Add(d.ItemId);
 					}
-				} else if (d.Disc.Ready) {
+				} else if (d.Kind == DriveKind.Disc) {
 					UnifiedDisc.Accept(ref state.TurntableStates.GetValueByRef(d.ItemId), d.End, in d.Bearing, h);
-				} else if (d.Jet.Ready) {
+				} else if (d.Kind == DriveKind.Jet) {
 					ref var jet = ref state.BumperStates.GetValueByRef(d.ItemId).Jet;
 					if (d.Skirt) jet.AcceptTilt(new double2(d.End, d.TiltY), h);
 					else jet.AcceptRing(d.End, d.Current, h, d.Gravity.z);
 					if (!_unified.MovingJets.Contains(d.ItemId)) _unified.MovingJets.Add(d.ItemId);
-				} else if (d.Hinge.Ready) {
-					if (d.Hinge.SwitchWire) {
+				} else if (d.Kind == DriveKind.Hinge) {
+					if (d.Model.Hinge.SwitchWire) {
 						ref var wire = ref _unified.Wires.GetValueByRef(d.ItemId);
 						wire.Hinge.Accept(in d);
 						if (!wire.Moving) {
@@ -1166,18 +1176,18 @@ namespace VisualPinball.Unity
 							wire.Moving = true;
 							_unified.MovingWires.Add(d.ItemId);
 						}
-					} else if (d.Hinge.Spinner) state.SpinnerStates.GetValueByRef(d.ItemId).Hinge.Accept(in d);
+					} else if (d.Model.Hinge.Spinner) state.SpinnerStates.GetValueByRef(d.ItemId).Hinge.Accept(in d);
 					else state.GateStates.GetValueByRef(d.ItemId).Hinge.Accept(in d);
 				} else if (d.Bat) {
-					d.BatPrediction.Accept(in d.BatTrial, ref state);
-					_unified.Flippers[d.BatIndex] = d.BatPrediction;
+					d.Model.BatPrediction.Accept(in d.BatTrial, ref state);
+					_unified.Flippers[d.BatIndex] = d.Model.BatPrediction;
 				} else if (d.SlingIndex > 0) {
-					d.PlatePrediction.Accept(in d.PlateTrial, h);
-					_unified.Slings[d.SlingIndex - 1] = d.PlatePrediction;
+					d.Model.PlatePrediction.Accept(in d.PlateTrial, h);
+					_unified.Slings[d.SlingIndex - 1] = d.Model.PlatePrediction;
 				} else {
 					ref var movement = ref state.PlungerStates.GetValueByRef(d.ItemId).Movement;
 					movement.StartSpeed = movement.Speed;
-					movement.Bore = d.Rod.Accepted;
+					movement.Bore = d.Model.Rod.Accepted;
 					movement.Speed = (float)(d.End / Speed);
 				}
 			}
