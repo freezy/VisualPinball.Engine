@@ -37,7 +37,7 @@ namespace VisualPinball.Unity.Test
 
 			internal Rig(bool unified = true, float gravity = 1.8f, bool floor = true, int bat = 0, bool target = false,
 				bool rod = false, bool? sling = null, bool guided = false, float slope = 0, int points = 0, bool curved = false,
-				bool backstop = false, bool? spinner = null, bool? bumper = null, bool mesh = false, bool selfWired = true)
+				bool backstop = false, bool? spinner = null, bool? bumper = null, bool mesh = false, bool selfWired = true, int wire = 0)
 			{
 				_root.SetActive(false);
 				var playfield = _root.AddComponent<PlayfieldComponent>();
@@ -102,6 +102,12 @@ namespace VisualPinball.Unity.Test
 					}
 					Context.PhysicsCycle = new PhysicsCycle(Allocator.Persistent, unified);
 					var firstBand = colliders.Lookups.Length;
+					if (wire != 0) {
+						colliders.Wires = Context.PhysicsCycle.Wires;
+						var info = new ColliderInfo { ItemId = 9, ItemType = ItemType.Trigger, FireEvents = true };
+						Assert.That(UnifiedWire.Bake(ref colliders, info, float4x4.identity, wire), Is.True);
+						Context.TriggerStates.Ref[9] = new TriggerState { Wire = true };
+					}
 					if (bumper.HasValue) {
 						var info = new ColliderInfo { ItemId = 8, ItemType = ItemType.Bumper, FireEvents = true };
 						var radius = (float)(0.03175 / UnifiedContactLaw.Length);
@@ -604,6 +610,7 @@ namespace VisualPinball.Unity.Test
 		[TestCase("stop", 25, 12)]
 		[TestCase("sling", 50, 6)]
 		[TestCase("guidedSling", 50, 6)]
+		[TestCase("wire", 80, 4)]
 		[TestCase("band", 25, 12)]
 		[TestCase("curve", 25, 12)]
 		[TestCase("pair", 1, 60)]
@@ -623,8 +630,9 @@ namespace VisualPinball.Unity.Test
 			var four = pair || scenario == "level" || scenario == "rolling";
 			var rest = scenario == "rest";
 			var bumper = scenario == "bumper";
+			var wire = scenario == "wire";
 			using var rig = new Rig(bat: bat ? 1 : 0, guided: band || rest || guidedSling, sling: sling ? true : (bool?)null, bumper: bumper ? true : (bool?)null, floor: !band, curved: curved,
-				gravity: band ? 0 : 1.8f, slope: rest ? -6.5f : four && scenario != "level" ? 6.5f : 0, points: scenario == "dense" ? 32 : 0, mesh: scenario == "mesh");
+				gravity: band ? 0 : 1.8f, slope: rest ? -6.5f : four && scenario != "level" ? 6.5f : 0, points: scenario == "dense" ? 32 : 0, mesh: scenario == "mesh", wire: wire ? TriggerShape.TriggerWireA : 0);
 			if (scenario == "stop") rig.AddStop();
 			if (rest) {
 				rig.Put(new float3(0, 31, 25));
@@ -647,6 +655,8 @@ namespace VisualPinball.Unity.Test
 							rig.Put(new float3(-25, 0, 25), new float3(25, 0, 0));
 							rig.Put(new float3(25, 0, 25), new float3(-25, 0, 0), 2);
 						}
+					} else if (wire) {
+						rig.Put(new float3(-60, 0, 25), new float3(20, 0, 0));
 					} else if (shared) {
 						SharedPair(rig, 2, 1);
 					} else if (guidedSling) {
@@ -667,7 +677,7 @@ namespace VisualPinball.Unity.Test
 					clock.Start();
 					rig.Advance(ticks);
 					clock.Stop();
-					if (sling && (repeat + 1 < repeats || pass + 1 < samples.Length)) {
+					if ((sling || wire) && (repeat + 1 < repeats || pass + 1 < samples.Length)) {
 						rig.Put(new float3(350, 0, 25));
 						rig.Run(300);
 					}
@@ -706,6 +716,43 @@ namespace VisualPinball.Unity.Test
 				rig.Run(100);
 			}
 			TestContext.WriteLine($"Powered stroke with ball, {watch.Elapsed.TotalMilliseconds:F2} us/tick");
+		}
+
+		// WireSwitchGroup::Part across the lane, 50 us reference steps.
+		[TestCase(TriggerShape.TriggerWireA, 24, 54, 13.1916623)]
+		[TestCase(TriggerShape.TriggerWireB, 23, 59, 13.6590714)]
+		[TestCase(TriggerShape.TriggerWireC, 22, 46, 14.0754312)]
+		[TestCase(TriggerShape.TriggerWireD, 23, 49, 13.8240650)]
+		public void WireRolloverClosesThenReleases(int shape, int make, int release, double speed)
+		{
+			using var rig = new Rig(wire: shape);
+			rig.Put(new float3(-60, 0, 25), new float3(20, 0, 0));
+			var hits = 0;
+			var releases = 0;
+			for (var j = 1; j <= 160; j++) {
+				rig.Advance(1);
+				while (rig.Context.EventQueue.Ref.TryDequeue(out var e)) {
+					if (e.ItemId != 9) continue;
+					TestContext.WriteLine($"wire {shape} {j} {e.EventId} {rig.Ball().Velocity.x}");
+					if (e.EventId == EventId.HitEventsHit) {
+						Assert.That(j, Is.EqualTo(make).Within(1));
+						hits++;
+					}
+					if (e.EventId == EventId.HitEventsUnhit) {
+						Assert.That(j, Is.EqualTo(release).Within(4));
+						releases++;
+					}
+				}
+			}
+			var w = rig.Context.PhysicsCycle.Wires[9];
+			TestContext.WriteLine($"wire end {shape} {w.Angle} {w.Rate} {rig.Ball().Velocity} {rig.Context.PhysicsCycle.UnifiedHalvings}");
+			Assert.That(rig.Context.PhysicsCycle.UnifiedFailures, Is.Zero);
+			Assert.That(hits, Is.EqualTo(1));
+			Assert.That(releases, Is.EqualTo(1));
+			Assert.That(rig.Ball().Velocity.x, Is.EqualTo(speed).Within(0.06));
+			Assert.That(w.Angle, Is.EqualTo(0).Within(0.001));
+			rig.Run(140);
+			Assert.That(rig.Context.PhysicsCycle.Wires[9].Moving, Is.False);
 		}
 
 		[Test]

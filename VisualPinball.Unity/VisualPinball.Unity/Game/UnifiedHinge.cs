@@ -30,6 +30,24 @@ namespace VisualPinball.Unity
 		private const double LinearDensity = Density * math.PI * 0.25 * Wire * Wire;
 		private const double Cam = 0.003, SwitchForce = 0.02;
 		private double _mass, _moment, _depth;
+		private double _vertical, _preload, _spring;
+		private double2 _gravitySlope;
+		internal bool SwitchWire;
+
+		internal void BuildWire(float3 axis, float3 lane, double mass, double2 first, double inertia, double2 peak, double full)
+		{
+			SwitchWire = true;
+			_axis = axis;
+			_front = lane;
+			_mass = mass;
+			_moment = first.x;
+			_vertical = first.y;
+			Inertia = inertia;
+			math.sincos(full, out var sn, out var cs);
+			_gravitySlope = new double2(first.y * (cs - 1) - first.x * sn, first.x * (cs - 1) + first.y * sn) / full;
+			_preload = 0.02 * peak.x;
+			_spring = (0.03 * (peak.x * cs + peak.y * sn) - _preload) / full;
+		}
 		private float3 _axis, _front;
 		private UnifiedPin _pin;
 		private bool _switch;
@@ -125,6 +143,20 @@ namespace VisualPinball.Unity
 			var da = h * omega;
 			math.sincos(angle + 0.5 * da, out var sin, out var cos);
 			var gy = math.dot(gravity, (double3)_front);
+			if (SwitchWire) {
+				var along = _moment * cos + _vertical * sin;
+				var up = _vertical * cos - _moment * sin;
+				var z = math.cross((double3)_front, (double3)_axis);
+				var gz = math.dot(gravity, z);
+				var loadForce = _mass * gravity + reaction + omega * omega * (along * (double3)_front + up * z);
+				var normalLoad = math.length(math.cross(loadForce, _axis));
+				var drag = _pin.Evaluate(da, h, normalLoad, out accepted, out var slope, Inertia, 0.0005, 0.3);
+				// The blade preload includes the gravity torque at both stops.
+				var spring = _spring + gy * _gravitySlope.x - gz * _gravitySlope.y;
+				var blade = _preload + gy * _vertical - gz * _moment + spring * (angle + 0.5 * da);
+				tangent = 0.5 * h * h * (0.5 * (spring + gy * along + gz * up) + slope);
+				return h * (drag - blade + gy * up - gz * along);
+			}
 			var sinc = math.abs(da) < 1e-6 ? 1 : math.sin(0.5 * da) / (0.5 * da);
 			var torque = _moment * (cos * gy + sin * gravity.z) * sinc;
 			var gradient = _moment * (sin * gy - cos * gravity.z);
@@ -151,7 +183,7 @@ namespace VisualPinball.Unity
 				next = EndRate;
 				Coupled = false;
 			} else {
-				if (start == 0 && angle == 0 && math.abs(math.dot(state.Env.Gravity, _front)) < 1e-6f) return;
+				if (start == 0 && angle == 0 && (SwitchWire || math.abs(math.dot(state.Env.Gravity, _front)) < 1e-6f)) return;
 				var g = (double3)state.Env.Gravity * (Speed / 0.01);
 				for (var i = 0; i < 8; i++) {
 					var impulse = Evaluate(angle, start, next, h, g, default, out var bearing, out var slope);
@@ -163,6 +195,7 @@ namespace VisualPinball.Unity
 					next += residual / (Inertia + slope);
 				}
 			}
+			var previousAngle = angle;
 			angle += (float)(0.5 * h * (start + next));
 			if (Spinner && min == max) {
 				angle -= 2 * math.PI * math.floor(angle / (2 * math.PI));
@@ -170,9 +203,19 @@ namespace VisualPinball.Unity
 				var high = angle > max;
 				angle = high ? max : min;
 				if (high ? next > 0 : next < 0) {
-					if (math.abs(next) > 0.1) state.EventQueue.Enqueue(new EventData(
+					if (!SwitchWire && math.abs(next) > 0.1) state.EventQueue.Enqueue(new EventData(
 						high ? EventId.LimitEventsEos : EventId.LimitEventsBos, id, (float)math.abs(math.degrees(next * 0.01))));
-					next = math.abs(next) < 0.1 ? 0 : -next * UnifiedPlunger.StopRestitution(math.abs(next) * 0.005);
+					if (SwitchWire && !high) {
+						// Recover the impact speed at the stop. Using the speed
+						// past it gives the blade extra work on short bounces.
+						var acceleration = (next - start) / h;
+						next = -math.sqrt(math.max(0, start * start - 2 * previousAngle * acceleration));
+					}
+					var speed = math.abs(next) * 0.005;
+					var restitution = SwitchWire ? UnifiedWire.Restitution(speed) : UnifiedPlunger.StopRestitution(speed);
+					next = math.abs(next) < 0.1 || SwitchWire && start == 0 ? 0 : -next * restitution;
+					// Settle if the complete bounce fits within one substep.
+					if (SwitchWire && !high && 2 * next * Inertia <= 0.0002 * _preload) next = 0;
 					_pin = default;
 				}
 			}

@@ -31,10 +31,13 @@ namespace VisualPinball.Unity
 
 		internal readonly double Radius, Hertz, ShearUnit, Friction, ShearLoss;
 		private readonly double _alpha, _loss, _rolling, _young, _gamma, _layer, _layerForce, _lossTangent;
+		private readonly double _compliance, _across;
 
 		private UnifiedContactLaw(double radius, double young, double nu, double friction, double alpha,
-			double loss, double rolling, double gamma = 0, bool rubber = false, bool bat = false, bool pair = false, bool tip = false, double layer = 0)
+			double loss, double rolling, double gamma = 0, bool rubber = false, bool bat = false, bool pair = false, bool tip = false, double layer = 0, double compliance = 0, double across = 0)
 		{
+			_compliance = compliance;
+			_across = across;
 			Radius = radius;
 			_young = young;
 			var eStar = young / (1 - nu * nu);
@@ -77,8 +80,44 @@ namespace VisualPinball.Unity
 		}
 
 		// HingeBody::Setup, steel at 0.3 restitution measured at 1 m/s.
-		internal static UnifiedContactLaw Hinge(double radius)
-			=> new(radius, 100e9, 0.3, 0.3, 0.05, 0, 0, 6021252.404);
+		internal static UnifiedContactLaw Hinge(double radius, double compliance = 0, double across = 0)
+			=> new(radius, 100e9, 0.3, 0.3, 0.05, 0, 0, 6021252.404, compliance: compliance, across: across);
+
+		// ContactLaw::KtIntegral divided by ShearUnit. Wire bending across
+		// the contact acts in series with the steel patch shear stiffness.
+		private double ShearIntegral(double u, double a, double c)
+		{
+			var x = a * math.sqrt(u);
+			double f2, f3;
+			if (x < 0.05) {
+				f2 = f3 = 0;
+				var power = x * x * x;
+				for (var i = 3; i < 15; i++) {
+					f2 += power / i;
+					f3 += power * x / (i + 1);
+					power *= -x;
+				}
+			} else {
+				f2 = x * x / 2 - x + math.log(1 + x);
+				f3 = x * x * x / 3 - f2;
+			}
+			return 2 * (f2 + c / a * f3) / (a * a * a);
+		}
+
+		// ContactLaw::Uc. The steel patch and the bending wire are springs
+		// in series. Solve in sqrt(u) to avoid subtracting nearly equal depths.
+		private double Squash(double d)
+		{
+			if (d <= 0) return 0;
+			var a = Hertz * _compliance;
+			var s = math.min(math.sqrt(d), math.pow(d / a, 1.0 / 3));
+			for (var i = 0; i < 7; i++) {
+				var ds = ((a * s + 1) * s * s - d) / ((3 * a * s + 2) * s);
+				s -= ds;
+				if (math.abs(ds) <= 1e-12 * s) break;
+			}
+			return s * s;
+		}
 
 		internal static UnifiedContactLaw Turntable(double radius) => new(radius, 7875e6, 0.5, 0.6, 0.5, 0.05, 0.03);
 
@@ -127,6 +166,10 @@ namespace VisualPinball.Unity
 		internal double Energy(double depth)
 		{
 			if (depth <= 0) return 0;
+			if (_compliance > 0) {
+				var u = Squash(depth);
+				return Hertz * u * math.sqrt(u) * (0.4 * u + 0.5 * (depth - u));
+			}
 			var v = 0.4 * Hertz * depth * depth * math.sqrt(depth);
 			return _layer > 0 ? v + _layerForce * LayerEnergy(depth) : v;
 		}
@@ -134,6 +177,7 @@ namespace VisualPinball.Unity
 		internal double Force(double depth)
 		{
 			if (depth <= 0) return 0;
+			if (_compliance > 0) depth = Squash(depth);
 			var force = Hertz * depth * math.sqrt(depth);
 			if (_layer > 0) {
 				var ratio = depth / (_layer - depth);
@@ -193,6 +237,10 @@ namespace VisualPinball.Unity
 		private double Stiffness(double d)
 		{
 			if (d <= 0) return 0;
+			if (_compliance > 0) {
+				var contact = 1.5 * Hertz * math.sqrt(Squash(d));
+				return contact / (1 + contact * _compliance);
+			}
 			var k = 1.5 * Hertz * math.sqrt(d);
 			if (_layer == 0) return k;
 			var w = 1 / (_layer - d);
@@ -240,7 +288,7 @@ namespace VisualPinball.Unity
 			if (n <= 0) return new UnifiedLoad { Mean = mean, MeanSlope = slope };
 			var mid = (start + end) * 0.5;
 			double patch, dp;
-			if (math.abs(end - start) <= 1e-5 * mid) {
+			if (_compliance == 0 && math.abs(end - start) <= 1e-5 * mid) {
 				// The chord uses Force(mid) here. Its inverse is mid exactly.
 				patch = math.sqrt(Radius * mid);
 				dp = 0.25 * Radius / patch;
@@ -270,6 +318,46 @@ namespace VisualPinball.Unity
 			elastic = shortMove ? Force(mid) : (Energy(end) - initial.Energy) / delta;
 			if (elastic <= 0) return 0;
 			k = shortMove ? 0.5 * Stiffness(mid) : (Force(end) - elastic) / delta;
+			if (_compliance > 0) {
+				// d = u + C kH u^(3/2). Integrate patch powers with respect
+				// to d, and the viscous term with respect to u alone.
+				var a = Squash(start);
+				var b = Squash(end);
+				var c = 1.5 * _compliance * Hertz;
+				var exponents = new double4(0.25, 0.5, 0.75, 1.5);
+				var rate = math.sqrt(b) / (1 + c * math.sqrt(b));
+				double viscous;
+				if (shortMove) {
+					var u = 0.5 * (a + b);
+					mean = Powers(u);
+					slope = mean * exponents * (0.5 / (u * (1 + c * math.sqrt(u))));
+					viscous = rate * delta;
+				} else {
+					var left = a * Powers(a);
+					var right = b * Powers(b);
+					mean = ((right - left) / (1 + exponents) +
+						c * (math.sqrt(b) * right - math.sqrt(a) * left) / (1.5 + exponents)) / delta;
+					slope = (Powers(b) - mean) / delta;
+					viscous = (2.0 / 3) * (right.y - left.y);
+				}
+				if (_across > 1e-12) {
+					var t = ShearUnit * _across;
+					if (shortMove) {
+						var factor = 1 / (1 + t * mean.y);
+						mean.y *= factor;
+						slope.y *= factor * factor;
+					} else {
+						mean.y = (ShearIntegral(b, t, c) - ShearIntegral(a, t, c)) / delta;
+						slope.y = (math.sqrt(b) / (1 + t * math.sqrt(b)) - mean.y) / delta;
+					}
+					mean.x = math.sqrt(math.max(0, mean.y));
+					slope.x = mean.x > 0 ? 0.5 * slope.y / mean.x : 0;
+				}
+				var force = elastic + (1.5 * _alpha * elastic * delta + _gamma * viscous) / h;
+				if (force <= 0) return 0;
+				dn = k + (1.5 * _alpha * (elastic + k * delta) + _gamma * rate) / h;
+				return force;
+			}
 			mean = PatchMeans(in initial, start, end, out slope);
 			var kk = _gamma;
 			var loss = _loss * math.sqrt(mass);

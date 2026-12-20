@@ -46,6 +46,8 @@ namespace VisualPinball.Unity
 		internal NativeParallelHashMap<int, UnifiedBandGeometry> Bands;
 		internal NativeList<UnifiedFlipper> Flippers;
 		internal NativeList<UnifiedSling> Slings;
+		internal NativeParallelHashMap<int, UnifiedWire> Wires;
+		internal NativeList<int> MovingWires;
 		internal NativeList<UnifiedContact> Current, Previous;
 
 		internal UnifiedWorkspace(Allocator allocator)
@@ -60,6 +62,8 @@ namespace VisualPinball.Unity
 			RollingOwners = new NativeList<int>(32, allocator);
 			Flippers = new NativeList<UnifiedFlipper>(4, allocator);
 			Slings = new NativeList<UnifiedSling>(4, allocator);
+			Wires = new NativeParallelHashMap<int, UnifiedWire>(4, allocator);
+			MovingWires = new NativeList<int>(4, allocator);
 			Current = new NativeList<UnifiedContact>(64, allocator);
 			Previous = new NativeList<UnifiedContact>(64, allocator);
 		}
@@ -76,6 +80,8 @@ namespace VisualPinball.Unity
 			if (RollingOwners.IsCreated) RollingOwners.Dispose();
 			if (Flippers.IsCreated) Flippers.Dispose();
 			if (Slings.IsCreated) Slings.Dispose();
+			if (Wires.IsCreated) Wires.Dispose();
+			if (MovingWires.IsCreated) MovingWires.Dispose();
 			if (Current.IsCreated) Current.Dispose();
 			if (Previous.IsCreated) Previous.Dispose();
 		}
@@ -85,6 +91,7 @@ namespace VisualPinball.Unity
 	{
 		private UnifiedWorkspace _unified;
 		internal NativeParallelHashMap<int, UnifiedBandGeometry> Bands => _unified.Bands;
+		internal NativeParallelHashMap<int, UnifiedWire> Wires => _unified.Wires;
 		internal NativeList<UnifiedBandSegment> BandSegments => _unified.BandSegments;
 		internal int UnifiedFailures => _unified.Newton.Failed;
 		internal int UnifiedRounds => _unified.Newton.Rounds;
@@ -160,6 +167,7 @@ namespace VisualPinball.Unity
 			while (remaining > 0) {
 				Counters.Iterations++;
 				var dt = releasing ? math.min(0.02f, remaining) : remaining;
+				if (_unified.MovingWires.Length > 0) dt = math.min(dt, 0.02f);
 				if (releasing) {
 					using var rods = state.PlungerStates.GetEnumerator();
 					while (rods.MoveNext()) {
@@ -332,6 +340,15 @@ namespace VisualPinball.Unity
 			CommitDrives(ref state, dt * 0.01);
 			if (!state.BumperStates.IsEmpty) AdvanceBumpers(ref state, dt * 0.01);
 			AdvanceBalls(ref state, dt);
+			for (var i = _unified.MovingWires.Length - 1; i >= 0; i--) {
+				var item = _unified.MovingWires[i];
+				ref var wire = ref _unified.Wires.GetValueByRef(item);
+				wire.Advance(ref state, item, dt);
+				if (wire.Angle == 0 && wire.Rate == 0) {
+					wire.Moving = false;
+					_unified.MovingWires.RemoveAtSwapBack(i);
+				}
+			}
 			AdvanceMechanisms(ref state, dt);
 			return true;
 		}
@@ -444,6 +461,13 @@ namespace VisualPinball.Unity
 				ref var header = ref colliders.GetHeader(id);
 				if (!colliders.IsKinematic && state.DisabledCollisionItems.Contains(header.ItemId)) continue;
 				if (header.ItemType == ItemType.HitTarget && state.IsInactiveDropTarget(ref colliders, id)) continue;
+				if (header.ItemType == ItemType.Trigger && header.Type == ColliderType.Line3D && !colliders.IsKinematic
+					&& _unified.Wires.TryGetEntryIndex(header.ItemId, out var wireIndex)) {
+					ref var wire = ref _unified.Wires.GetValueByEntryIndex(wireIndex);
+					var c = new UnifiedContact { A = index, B = -1, BallId = ball.Id, ColliderId = id, ItemId = header.ItemId };
+					if (wire.Probe(in ball, ref c, ref dt)) AddContact(ref c);
+					continue;
+				}
 				if (!colliders.IsKinematic && header.IsTransformed && (header.Type == ColliderType.Spinner || header.Type == ColliderType.Gate)) {
 					CollectHinge(ref state, ref colliders, in ball, index, id, header.ItemId, header.Type == ColliderType.Spinner, ref dt);
 					continue;
@@ -912,7 +936,11 @@ namespace VisualPinball.Unity
 					d.Free = d.Start;
 					d.Gravity.z = state.Env.Gravity.z * (Speed / 0.01);
 				} else if (c.Hinge) {
-					if (c.Spinner) {
+					if (c.Wire) {
+						ref var part = ref _unified.Wires.GetValueByRef(c.ItemId);
+						d.Hinge = part.Hinge;
+						d.Angle = part.Angle;
+					} else if (c.Spinner) {
 						ref var part = ref state.SpinnerStates.GetValueByRef(c.ItemId);
 						d.Hinge = part.Hinge;
 						d.Angle = part.Movement.Angle;
@@ -976,7 +1004,15 @@ namespace VisualPinball.Unity
 					if (d.Skirt) jet.AcceptTilt(new double2(d.End, d.TiltY), h);
 					else jet.AcceptRing(d.End, d.Current, h, d.Gravity.z);
 				} else if (d.Hinge.Ready) {
-					if (d.Hinge.Spinner) state.SpinnerStates.GetValueByRef(d.ItemId).Hinge.Accept(in d);
+					if (d.Hinge.SwitchWire) {
+						ref var wire = ref _unified.Wires.GetValueByRef(d.ItemId);
+						wire.Hinge.Accept(in d);
+						if (!wire.Moving) {
+							wire.Owner = _unified.Balls[d.Owner].Id;
+							wire.Moving = true;
+							_unified.MovingWires.Add(d.ItemId);
+						}
+					} else if (d.Hinge.Spinner) state.SpinnerStates.GetValueByRef(d.ItemId).Hinge.Accept(in d);
 					else state.GateStates.GetValueByRef(d.ItemId).Hinge.Accept(in d);
 				} else if (d.Bat) {
 					d.BatPrediction.Accept(in d.BatTrial, ref state);
@@ -1057,7 +1093,7 @@ namespace VisualPinball.Unity
 					// Only the stem switch generates hit and unhit events.
 					if (c.Ring) MagnetPhysics.ReleaseOwnedAttachmentForUnsupportedInteraction(ref state, ref ball, header.ItemId);
 				} else if (c.Hinge) {
-					if (!c.Spinner && c.InverseDriveMass > 0) Collider.FireHitEvent(ref ball, ref state.EventQueue, in header);
+					if (!c.Wire && !c.Spinner && c.InverseDriveMass > 0) Collider.FireHitEvent(ref ball, ref state.EventQueue, in header);
 				} else if (c.Rod) {
 					// Both tines can make first contact at once. Count a single
 					// launch for the ball even though both impulses are solved.

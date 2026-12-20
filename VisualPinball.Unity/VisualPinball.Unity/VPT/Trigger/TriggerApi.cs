@@ -67,6 +67,8 @@ namespace VisualPinball.Unity
 		protected override void CreateColliders(ref ColliderReference colliders, float4x4 translateWithinPlayfieldMatrix, float margin)
 		{
 			var meshComponent = GameObject.GetComponent<TriggerMeshComponent>();
+			if (colliders.Unified && colliders.Wires.IsCreated && meshComponent && !ColliderComponent.ForFlipper &&
+				UnifiedWire.Bake(ref colliders, GetColliderInfo(), translateWithinPlayfieldMatrix, meshComponent.Shape)) return;
 			var colliderGenerator = new TriggerColliderGenerator(this, MainComponent, ColliderComponent, meshComponent, translateWithinPlayfieldMatrix);
 			colliderGenerator.GenerateColliders(ref colliders);
 		}
