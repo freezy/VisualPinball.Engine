@@ -44,7 +44,7 @@ namespace VisualPinball.Unity
 		}
 
 		internal static void SortCandidates(ref NativeColliders colliders, ref NativeParallelHashSet<int> overlappingColliders,
-			ref NativeList<int> sortedColliders, ref PhysicsState state)
+			ref NativeList<int> sortedColliders, ref PhysicsState state, bool includeDisabled = false)
 		{
 			var capacity = overlappingColliders.Capacity;
 			if (capacity == 0) {
@@ -60,7 +60,7 @@ namespace VisualPinball.Unity
 			using (var enumerator = overlappingColliders.GetEnumerator()) {
 				while (enumerator.MoveNext()) {
 					var candidateId = enumerator.Current;
-					if (state.IsColliderActive(ref colliders, candidateId)) {
+					if (includeDisabled || state.IsColliderActive(ref colliders, candidateId)) {
 						sortedColliders[activeCount++] = candidateId;
 					}
 				}
