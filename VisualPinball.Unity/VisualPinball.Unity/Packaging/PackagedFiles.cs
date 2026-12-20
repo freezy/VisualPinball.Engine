@@ -65,20 +65,19 @@ namespace VisualPinball.Unity
 
 		#region Collider Meshes
 
-		private readonly Dictionary<string, string> _colliderMeshInstanceIdToGuid = new();
+		// Different components can share a folded entity ID. Keep the owner itself in the key.
+		private readonly Dictionary<(IColliderMesh Owner, int Index), string> _colliderMeshGuids = new();
 		private readonly Dictionary<string, Mesh> _colliderMeshes = new();
 		private Dictionary<string, ColliderMeshMetaPackable> _colliderMeshMeta;
 
 		public string GetColliderMeshGuid(IColliderMesh cm, ushort index)
 		{
-			var instanceId = UnityObjectId.Get((cm as Component)!);
-			return _colliderMeshInstanceIdToGuid.GetValueOrDefault($"{instanceId}-{index}");
+			return _colliderMeshGuids.GetValueOrDefault((cm, index));
 		}
 
 		public void AddColliderMeshGuid(IColliderMesh cm, string guid, int index)
 		{
-			var key = $"{UnityObjectId.Get((cm as Component)!)}-{index}";
-			_colliderMeshInstanceIdToGuid.Add(key, guid);
+			_colliderMeshGuids.Add((cm, index), guid);
 		}
 
 #if UNITY_EDITOR

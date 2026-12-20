@@ -39,6 +39,30 @@ namespace VisualPinball.Unity.Test
 		private static byte[] Bytes(string text) => Encoding.UTF8.GetBytes(text);
 		private static string Text(byte[] bytes) => bytes == null ? null : Encoding.UTF8.GetString(bytes);
 
+		private sealed class ColliderWithSharedHash : IColliderMesh
+		{
+			public int NumColliderMeshes => 2;
+			public Mesh GetColliderMesh(int index) => null;
+			public override int GetHashCode() => 100697;
+		}
+
+		[Test]
+		public void ColliderMeshGuidsDistinguishOwnersWithTheSameHashAndSeparateMeshSlots()
+		{
+			var files = new PackagedFiles(null, null);
+			var first = new ColliderWithSharedHash();
+			var second = new ColliderWithSharedHash();
+
+			files.AddColliderMeshGuid(first, "front", 0);
+			files.AddColliderMeshGuid(first, "back", 1);
+			files.AddColliderMeshGuid(second, "other", 0);
+
+			Assert.That(files.GetColliderMeshGuid(first, 0), Is.EqualTo("front"));
+			Assert.That(files.GetColliderMeshGuid(first, 1), Is.EqualTo("back"));
+			Assert.That(files.GetColliderMeshGuid(second, 0), Is.EqualTo("other"));
+			Assert.That(files.GetColliderMeshGuid(second, 1), Is.Null);
+		}
+
 		[Test]
 		public void WritesOneNodePerLineAndLeavesOutWhatIsEmpty()
 		{
