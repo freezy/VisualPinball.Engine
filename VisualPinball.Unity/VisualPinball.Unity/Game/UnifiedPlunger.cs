@@ -31,7 +31,7 @@ namespace VisualPinball.Unity
 		private const double OuterRate = 9400, Preload = 0.1524 - 0.0933;
 		private const double OuterRest = MainRate * Preload / OuterRate;
 		private const double ForwardStop = -(0.01905 - 0.0085 - OuterRest);
-		private const double Drag = 1, SleeveRub = 1.5, BoreFriction = 0.2;
+		private const double Drag = 1;
 
 		private const double AutoStroke = 0.027, AutoMass = 0.08, AutoReturnRate = 100;
 		internal static bool Released(in PlungerState rod) => rod.Movement.FireTimer > 0;
@@ -68,35 +68,6 @@ namespace VisualPinball.Unity
 			return chord + outer;
 		}
 
-		// BodyPart::PinStep. The accepted displacement carries the force in
-		// the bearing patch. Trial iterations never change the previous state.
-		internal struct Pin
-		{
-			internal double Stiffness, Stretch;
-			internal bool Sliding;
-
-			internal double Evaluate(double move, double h, double load, out Pin accepted, out double tangent,
-				double mass = RodMass, double pivot = 0, double mu = BoreFriction)
-			{
-				accepted = default;
-				tangent = 0;
-				if (load <= 0) return 0;
-				var k = 8 * 23.8e9 * math.pow(3 * load * (pivot > 0 ? pivot : TipRadius) / (4 * 115e9), 1.0 / 3);
-				if (pivot > 0) k *= pivot * pivot;
-				var start = Stretch * math.min(1, Stiffness / k);
-				var drag = 0.4 * math.sqrt(k * mass);
-				var limit = (pivot > 0 ? mu * pivot * load : SleeveRub + mu * load) * (Sliding ? 0.85 : 1);
-				var slope = 0.5 * k + drag / h;
-				var trial = -k * start - slope * move;
-				var force = math.clamp(trial, -limit, limit);
-				accepted.Stiffness = k;
-				accepted.Sliding = trial != force;
-				accepted.Stretch = start + (accepted.Sliding ? (-force - k * start) / slope : move);
-				tangent = accepted.Sliding ? 0 : slope;
-				return force;
-			}
-		}
-
 		internal struct Step
 		{
 			internal double Mass;
@@ -104,8 +75,8 @@ namespace VisualPinball.Unity
 			private bool _powered;
 			private double _x, _v;
 			private double3 _weight;
-			private Pin _pin;
-			internal Pin Accepted;
+			private UnifiedPin _pin;
+			internal UnifiedPin Accepted;
 
 			internal Step(in PlungerState rod, float3 gravity)
 			{

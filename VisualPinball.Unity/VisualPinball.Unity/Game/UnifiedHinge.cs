@@ -31,7 +31,7 @@ namespace VisualPinball.Unity
 		private const double Cam = 0.003, SwitchForce = 0.02;
 		private double _mass, _moment, _depth;
 		private float3 _axis, _front;
-		private UnifiedPlunger.Pin _pin;
+		private UnifiedPin _pin;
 		private bool _switch;
 		internal bool Spinner;
 		internal bool Coupled;
@@ -119,7 +119,7 @@ namespace VisualPinball.Unity
 		// Discrete gravity work and pivot friction. Use the actual reaction
 		// from every contact on this shaft to compute the bearing load.
 		internal double Evaluate(double angle, double start, double next, double h, double3 gravity,
-			double3 reaction, out UnifiedPlunger.Pin accepted, out double tangent)
+			double3 reaction, out UnifiedPin accepted, out double tangent)
 		{
 			var omega = 0.5 * (start + next);
 			var da = h * omega;

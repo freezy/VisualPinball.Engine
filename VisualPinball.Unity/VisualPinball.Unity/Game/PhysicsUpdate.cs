@@ -196,6 +196,11 @@ namespace VisualPinball.Unity
 				using (var enumerator = state.TurntableStates.GetEnumerator()) {
 					while (enumerator.MoveNext()) {
 						ref var turntableState = ref enumerator.Current.Value;
+						if (cycle.UseUnifiedPhysics) {
+							TurntablePhysics.RefreshKinematicState(enumerator.Current.Key, ref turntableState, ref state);
+							if (turntableState.Radius > 0) turntableState.Disc.Configure(in turntableState);
+							continue;
+						}
 						TurntablePhysics.Update(enumerator.Current.Key, ref turntableState, ref state, physicsDiffTime);
 					}
 				}

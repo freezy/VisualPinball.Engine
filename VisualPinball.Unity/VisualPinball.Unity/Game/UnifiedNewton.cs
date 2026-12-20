@@ -36,7 +36,8 @@ namespace VisualPinball.Unity
 		internal UnifiedBumper Jet;
 		internal bool Skirt;
 		internal double Current, TiltY;
-		internal UnifiedPlunger.Pin Bearing;
+		internal UnifiedPin Bearing;
+		internal UnifiedDisc Disc;
 		internal double Angle;
 		internal double3 Gravity;
 		internal UnifiedSling PlatePrediction;
@@ -540,6 +541,11 @@ namespace VisualPinball.Unity
 							rows.J[next * rows.N + next] = slope.c1.y;
 						}
 						next++;
+						continue;
+					}
+					if (d.Disc.Ready) {
+						rows.Step[j] += d.Disc.Evaluate(rows.X[j], h, out d.Bearing, out var slope);
+						if (!checkOnly) rows.J[j * rows.N + j] += slope;
 						continue;
 					}
 					if (d.Jet.Ready) {
