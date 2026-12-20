@@ -14,6 +14,7 @@
 // You should have received a copy of the GNU General Public License
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
 
+using Unity.Collections;
 using Unity.Mathematics;
 using VisualPinball.Engine.VPT;
 using VisualPinball.Unity.Collections;
@@ -120,23 +121,27 @@ namespace VisualPinball.Unity
 			}
 		}
 
-		internal bool Sample(ref NativeColliders colliders, int id, ref PhysicsState state, in BallState ball, float horizon)
+		internal bool Sample(ref NativeColliders colliders, int id, in ColliderHeader header, ref PhysicsState state,
+			in BallState ball, float horizon, ref NativeParallelHashMap<int, float4x4> inverses)
 		{
 			EffectiveRadius = ball.Radius;
 			var matrix = float4x4.identity;
 			var point = ball.Position;
 			var travel = ball.Velocity * horizon;
-			var local = !colliders.IsTransformed(id);
+			var local = !header.IsTransformed;
 			if (local) {
 				matrix = state.GetNonTransformableColliderMatrix(id, ref colliders);
-				var inverse = math.inverse(matrix);
+				if (!inverses.TryGetValue(header.ItemId, out var inverse)) {
+					inverse = math.inverse(matrix);
+					inverses.Add(header.ItemId, inverse);
+				}
 				point = math.transform(inverse, point);
 				travel = math.rotate(inverse, travel);
 			}
-			if (!SampleLocal(ref colliders, id, ref state, point, travel, ball.Radius)) return false;
+			if (!SampleLocal(ref colliders, id, in header, ref state, point, travel, ball.Radius)) return false;
 			if (local) {
 				Normal = math.normalizesafe(math.rotate(matrix, Normal));
-				if (Bat || colliders.GetHeader(id).Type == ColliderType.Plunger) {
+				if (Bat || header.Type == ColliderType.Plunger) {
 					Pivot = math.transform(matrix, Pivot);
 					Axis = math.normalizesafe(math.rotate(matrix, Axis));
 				}
@@ -144,14 +149,14 @@ namespace VisualPinball.Unity
 			return true;
 		}
 
-		private bool SampleLocal(ref NativeColliders colliders, int id, ref PhysicsState state, float3 p, float3 travel, float radius)
+		private bool SampleLocal(ref NativeColliders colliders, int id, in ColliderHeader header, ref PhysicsState state, float3 p, float3 travel, float radius)
 		{
-			switch (colliders.GetHeader(id).Type) {
+			switch (header.Type) {
 				case ColliderType.Plane: {
 					ref var plane = ref colliders.Plane(id);
 					Normal = plane.Normal;
 					// PlayfieldApi stores glass height as a positive table height.
-					var glass = colliders.GetHeader(id).ItemType == ItemType.Playfield && Normal.z < -0.9f;
+					var glass = header.ItemType == ItemType.Playfield && Normal.z < -0.9f;
 					var distance = glass ? -math.abs(plane.Distance) : plane.Distance;
 					Gap = math.dot(p, Normal) - distance - radius;
 					return Gap >= -radius;
@@ -162,6 +167,7 @@ namespace VisualPinball.Unity
 					if (!Flat(p - a, tri.Normal(), radius)) return false;
 					// Mesh edges and vertices have their own colliders. For an incoming
 					// face test the projection at arrival, not at the start of the sweep.
+					if (!colliders.IsKinematic && header.IsTransformed && Gap > 0.001f && Gap > -math.dot(travel, Normal) + 0.001f) return false;
 					var q = p + travel * Arrival(travel);
 					return math.dot(math.cross(tri.Rgv1 - a, q - a), Normal) <= 0
 						&& math.dot(math.cross(tri.Rgv2 - tri.Rgv1, q - tri.Rgv1), Normal) <= 0
@@ -178,6 +184,7 @@ namespace VisualPinball.Unity
 				case ColliderType.Line: {
 					ref var line = ref colliders.Line(id);
 					if (!Flat(new float3(p.xy - line.V1, 0), new float3(line.Normal, 0), radius)) return false;
+					if (!colliders.IsKinematic && header.IsTransformed && Gap > 0.001f && Gap > -math.dot(travel, Normal) + 0.001f) return false;
 					var q = p + travel * Arrival(travel);
 					var edge = line.V2 - line.V1;
 					var t = math.dot(q.xy - line.V1, edge);

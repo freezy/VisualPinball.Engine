@@ -35,6 +35,7 @@ namespace VisualPinball.Unity
 		internal int BallId;
 		private double _current, _remaining, _startSpeed;
 		private bool _closed;
+		internal bool Closed => _closed;
 		internal bool Active => Position > 0 || _remaining > 0 || _current > 1e-8;
 
 		internal bool Switch(double compression, bool disabled)
