@@ -140,7 +140,7 @@ namespace VisualPinball.Unity
 				ref var first = ref c[head];
 				ref var single = ref b[first.A];
 				if (first.Next < 0 && first.B < 0 && first.Drive < 0 && !first.Rotating && !first.Linear && !first.Skirt
-					&& first.SlingIndex == 0 && first.BandIndex == 0 && math.abs(first.Normal.z) == 1
+					&& first.SlingIndex == 0 && first.BandIndex == 0 && first.MeshGradient == 0 && math.abs(first.Normal.z) == 1
 					&& math.lengthsq(first.Normal.xy) == 0 && math.lengthsq(first.SurfaceVelocity) == 0 && !Iron.Affects(first.A)
 					&& (math.abs(single.StartVelocity.z) < 0.01 || math.lengthsq(single.Velocity.xy) == 0 && math.lengthsq(single.StartSpin) == 0)) {
 					var free = single.Velocity;
@@ -432,7 +432,8 @@ namespace VisualPinball.Unity
 				} else if (c.Linear) {
 					v -= c.Axis * q;
 				}
-				end -= h * math.dot(v, n);
+				if (c.MeshGradient > 0) nEnd *= c.MeshGradient;
+				end -= h * math.dot(v, nEnd);
 				mid = 0.5 * (end + c.Depth);
 			}
 			if (c.BandIndex == 0 && !c.Law.InRange(end)) return false;

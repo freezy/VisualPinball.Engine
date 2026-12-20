@@ -277,6 +277,7 @@ namespace VisualPinball.Unity
 		internal bool Plate;
 		internal double3 Normal, SurfaceVelocity, Lever, Axis;
 		internal double Depth, IncomingSpeed, InverseDriveMass, StartOmega;
+		internal double MeshGradient;
 		private double _zero;
 		internal UnifiedContactLaw Law;
 		internal UnifiedContactLaw.Start Start;
@@ -310,6 +311,10 @@ namespace VisualPinball.Unity
 			double mass, double tangentMass, double radius, double h, ref UnifiedFrictionEdge edge)
 		{
 			var load = Law.Load(in Start, Depth, end, mass, h);
+			if (MeshGradient > 0) {
+				load.Normal *= MeshGradient;
+				load.Slope *= MeshGradient;
+			}
 			var response = new UnifiedResponse();
 			LoadImpulse = h * load.Normal;
 			Patch = Initial;

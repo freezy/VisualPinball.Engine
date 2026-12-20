@@ -52,11 +52,17 @@ namespace VisualPinball.Unity
 		internal NativeList<int> MovingDrops;
 		internal NativeList<int> LoadedBlades;
 		internal UnifiedZones Zones;
+		internal NativeList<UnifiedContact> Mesh;
+		internal NativeList<byte> MeshRims;
+		internal UnifiedDents Dents;
 		internal NativeList<UnifiedContact> Current, Previous;
 
 		internal UnifiedWorkspace(Allocator allocator)
 		{
 			Newton = new UnifiedNewton(allocator);
+			MeshRims = new NativeList<byte>(allocator);
+			Mesh = new NativeList<UnifiedContact>(8, allocator);
+			Dents = new UnifiedDents(allocator);
 			Guesses = new NativeList<Guess>(16, allocator);
 			BroadPhase = new UnifiedBroadPhase(allocator);
 			Bands = new NativeParallelHashMap<int, UnifiedBandGeometry>(32, allocator);
@@ -79,6 +85,9 @@ namespace VisualPinball.Unity
 		public void Dispose()
 		{
 			Newton.Dispose();
+			if (MeshRims.IsCreated) MeshRims.Dispose();
+			if (Mesh.IsCreated) Mesh.Dispose();
+			Dents.Dispose();
 			if (Guesses.IsCreated) Guesses.Dispose();
 			BroadPhase.Dispose();
 			if (BandSegments.IsCreated) BandSegments.Dispose();
@@ -108,7 +117,10 @@ namespace VisualPinball.Unity
 			=> UnifiedDrop.Begin(ref state, ref _unified.MovingDrops, timeMsec);
 
 		internal void BuildZones(ref NativeColliders colliders, ref NativeParallelHashMap<int, KickerState> kickers)
-			=> _unified.Zones.Build(ref colliders, ref kickers);
+		{
+			_unified.Zones.Build(ref colliders, ref kickers);
+			BuildMesh(ref colliders);
+		}
 		internal void BuildMagnets(ref NativeParallelHashMap<int, MagnetState> magnets) => _unified.Newton.Iron.Build(ref magnets);
 		internal UnifiedIron Iron => _unified.Newton.Iron;
 		internal void PopulateUnified(ref NativeColliders colliders, ref NativeOctree<int> octree,
@@ -576,7 +588,8 @@ namespace VisualPinball.Unity
 				} else {
 					if (colliders.IsKinematic && !header.IsTransformed) cache.KinematicDirty = true;
 					ref var inverses = ref (colliders.IsKinematic ? ref cache.KinematicInverses : ref cache.StaticInverses);
-					if (!sample.Sample(ref colliders, id, in header, ref state, in ball, dt, ref inverses, targetOffset, targetSpeed)) {
+					if (!sample.Sample(ref colliders, id, in header, ref state, in ball, dt, ref inverses, targetOffset, targetSpeed,
+						header.Type == ColliderType.Triangle && id < _unified.MeshRims.Length ? _unified.MeshRims[id] : (byte)0)) {
 						// A rejected arrival or edge test can still supply a lower
 						// bound from the supporting plane of a static face.
 						if (!drop && !blade.Ready && !colliders.IsKinematic && header.IsTransformed && sample.Gap > reach
@@ -697,8 +710,15 @@ namespace VisualPinball.Unity
 					_unified.Newton.Bands.Add(band);
 					contact.BandIndex = _unified.Newton.Bands.Length;
 				}
+				if (!colliders.IsKinematic && header.IsTransformed && header.ItemType != ItemType.HitTarget
+					&& header.ItemType != ItemType.Rubber && !contact.Disc && (header.Type == ColliderType.Triangle
+						|| header.Type == ColliderType.Line3D || header.Type == ColliderType.Point)) {
+					_unified.Mesh.Add(contact);
+					continue;
+				}
 				AddContact(ref contact);
 			}
+			if (_unified.Mesh.Length > 0) FlushMesh(ref colliders, in ball);
 			if (_sortedColliders.Length > 0) {
 				PhysicsStaticNarrowPhase.TestCandidates(ref colliders, ref ball, ref _sortedColliders, ref _contacts, ref state, ref Counters);
 			}
