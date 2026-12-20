@@ -21,12 +21,14 @@ namespace VisualPinball.Unity
 		internal readonly int AnimationItemId;
 		internal SpinnerStaticState Static;
 		internal SpinnerMovementState Movement;
+		internal UnifiedHinge Hinge;
 
 		public SpinnerState(int animationItemId, SpinnerStaticState @static, SpinnerMovementState movement)
 		{
 			AnimationItemId = animationItemId;
 			Static = @static;
 			Movement = movement;
+			Hinge = default;
 		}
 	}
 }

@@ -161,6 +161,7 @@ namespace VisualPinball.Unity
 				using (var enumerator = state.GateStates.GetEnumerator()) {
 					while (enumerator.MoveNext()) {
 						ref var gateState = ref enumerator.Current.Value;
+						if (cycle.UseUnifiedPhysics && gateState.Hinge.Ready && !gateState.Movement.IsLifting && !gateState.Movement.ForcedMove) continue;
 						GateVelocityPhysics.UpdateVelocities(ref gateState.Movement, in gateState.Static);
 					}
 				}
@@ -184,6 +185,7 @@ namespace VisualPinball.Unity
 				using (var enumerator = state.SpinnerStates.GetEnumerator()) {
 					while (enumerator.MoveNext()) {
 						ref var spinnerState = ref enumerator.Current.Value;
+						if (cycle.UseUnifiedPhysics && spinnerState.Hinge.Ready) continue;
 						SpinnerVelocityPhysics.UpdateVelocities(ref spinnerState.Movement, in spinnerState.Static);
 					}
 				}
