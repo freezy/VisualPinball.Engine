@@ -353,6 +353,10 @@ namespace VisualPinball.Unity
 				var id = candidate.Id;
 				ref var header = ref colliders.GetHeader(id);
 				if (header.ItemType == ItemType.HitTarget && state.IsInactiveDropTarget(ref colliders, id)) continue;
+				if (!colliders.IsKinematic && header.IsTransformed && (header.Type == ColliderType.Spinner || header.Type == ColliderType.Gate)) {
+					CollectHinge(ref state, ref colliders, in ball, index, id, header.ItemId, header.Type == ColliderType.Spinner, ref dt);
+					continue;
+				}
 				var rod = header.Type == ColliderType.Plunger && UnifiedPlunger.Released(in state.GetPlungerState(id, ref colliders));
 				if (!rod && !UnifiedGeometry.Owns(in header)) {
 					_sortedColliders.Add(id);
@@ -467,6 +471,58 @@ namespace VisualPinball.Unity
 				PhysicsStaticNarrowPhase.TestCandidates(ref colliders, ref ball, ref _sortedColliders, ref _contacts, ref state, ref Counters);
 			}
 			return _sortedColliders.Length > 0;
+		}
+
+		private void CollectHinge(ref PhysicsState state, ref NativeColliders colliders, in BallState ball,
+			int index, int id, int item, bool spinner, ref float dt)
+		{
+			Counters.CountHitTest(spinner ? ColliderType.Spinner : ColliderType.Gate);
+			ref var line = ref (spinner ? ref colliders.Spinner(id).LineSeg0 : ref colliders.Gate(id).LineSeg0);
+			ref var hinge = ref (spinner ? ref state.SpinnerStates.GetValueByRef(item).Hinge : ref state.GateStates.GetValueByRef(item).Hinge);
+			float angle, rate, min, max;
+			var forced = false;
+			if (spinner) {
+				ref var part = ref state.SpinnerStates.GetValueByRef(item);
+				angle = part.Movement.Angle;
+				rate = part.Movement.AngleSpeed;
+				min = part.Static.AngleMin;
+				max = part.Static.AngleMax;
+			} else {
+				ref var part = ref state.GateStates.GetValueByRef(item);
+				angle = part.Movement.Angle;
+				rate = part.Movement.AngleSpeed;
+				min = part.Static.TwoWay ? -part.Static.AngleMax : part.Static.AngleMin;
+				max = part.Static.AngleMax;
+				forced = part.Movement.ForcedMove || part.Movement.IsLifting;
+			}
+			if (!hinge.Ready) {
+				var axis = line.V2 - line.V1;
+				var width = math.length(axis);
+				if (width < 0.001f) return;
+				// The stock one-way blocking line runs from V2 to V1.
+				if (!spinner) axis = -axis;
+				hinge.Build(spinner, new float3(axis / width, 0), width * Length, (line.ZHigh - line.ZLow) * Length);
+			}
+			// The W can touch both sides of one ball simultaneously.
+			for (var side = spinner ? 1 : -1; side <= 1; side += 2) {
+				var sample = new UnifiedGeometry();
+				hinge.Sample(in line, angle, ball.Position, ball.Radius, side, ref sample);
+				var lever = math.cross(sample.Axis, ball.Position - ball.Radius * sample.Normal - sample.Pivot);
+				var torque = -math.dot(lever, sample.Normal);
+				var blocked = min != max && (angle <= min && torque < 0 && rate <= 0 || angle >= max && torque > 0 && rate >= 0);
+				var speed = -math.dot(ball.Velocity - rate * lever, sample.Normal);
+				if (rate != 0) dt = math.min(dt, 0.02f / math.abs(rate));
+				var c = new UnifiedContact {
+					A = index, B = -1, BallId = ball.Id, ColliderId = id, ItemId = item, Hinge = true, Spinner = spinner,
+					Normal = sample.Normal, Axis = sample.Axis, Lever = (double3)lever * Length,
+					StartOmega = rate * 100.0, Depth = -sample.Gap * Length, IncomingSpeed = speed,
+					InverseDriveMass = blocked || forced ? 0 : 1 / hinge.Inertia
+				};
+				if (!Near(ref c, ItemType.Primitive, ref dt)) continue;
+				if (forced) c.SurfaceVelocity = (double3)lever * (rate * Speed);
+				c.Law = UnifiedContactLaw.Hinge(ball.Radius * Length);
+				AddContact(ref c);
+			}
 		}
 
 		// Both tines share a carriage. Use the nominal 25 U ball to locate
@@ -600,7 +656,7 @@ namespace VisualPinball.Unity
 			for (var i = 0; i < _unified.Current.Length; i++) {
 				ref var c = ref _unified.Current.GetElementAsRef(i);
 				c.Drive = -1;
-				if (!(c.Bat || c.Rod || c.SlingIndex > 0)) continue;
+				if (!(c.Rotating || c.Rod || c.SlingIndex > 0)) continue;
 				if (c.SlingIndex > 0) c.PlatePosition = _unified.Slings.GetElementAsRef(c.SlingIndex - 1).Position;
 				if (c.InverseDriveMass == 0 && !c.Rod) continue;
 				for (var j = 0; j < drives.Length; j++) {
@@ -613,9 +669,23 @@ namespace VisualPinball.Unity
 				if (c.Drive >= 0) continue;
 				var d = new UnifiedDrive {
 					ItemId = c.ItemId, SlingIndex = c.SlingIndex, Owner = c.A, Offset = -1, Bat = c.Bat,
-					Start = c.Bat ? c.StartOmega : c.StartLinearSpeed, Reach = 1
+					Start = c.Rotating ? c.StartOmega : c.StartLinearSpeed, Reach = 1
 				};
-				if (c.Bat) {
+				if (c.Hinge) {
+					if (c.Spinner) {
+						ref var part = ref state.SpinnerStates.GetValueByRef(c.ItemId);
+						d.Hinge = part.Hinge;
+						d.Angle = part.Movement.Angle;
+					} else {
+						ref var part = ref state.GateStates.GetValueByRef(c.ItemId);
+						d.Hinge = part.Hinge;
+						d.Angle = part.Movement.Angle;
+					}
+					d.Free = d.Start;
+					d.Mass = d.Hinge.Inertia;
+					d.Reach = math.max(0.001, math.length(c.Lever));
+					d.Gravity = (double3)state.Env.Gravity * (Speed / 0.01);
+				} else if (c.Bat) {
 					var bat = state.FlipperStates.GetValueByRef(c.ItemId);
 					for (var k = 0; k < _unified.Flippers.Length; k++) {
 						ref var model = ref _unified.Flippers.GetElementAsRef(k);
@@ -659,7 +729,10 @@ namespace VisualPinball.Unity
 			var drives = _unified.Newton.Drives;
 			for (var i = 0; i < drives.Length; i++) {
 				ref var d = ref drives.GetElementAsRef(i);
-				if (d.Bat) {
+				if (d.Hinge.Ready) {
+					if (d.Hinge.Spinner) state.SpinnerStates.GetValueByRef(d.ItemId).Hinge.Accept(in d);
+					else state.GateStates.GetValueByRef(d.ItemId).Hinge.Accept(in d);
+				} else if (d.Bat) {
 					d.BatPrediction.Accept(in d.BatTrial, ref state);
 					_unified.Flippers[d.BatIndex] = d.BatPrediction;
 				} else if (d.SlingIndex > 0) {
@@ -724,6 +797,8 @@ namespace VisualPinball.Unity
 				if (c.Continuing || speed <= 0) continue;
 				if (c.SlingIndex > 0) {
 					MagnetPhysics.ReleaseOwnedAttachmentForUnsupportedInteraction(ref state, ref ball, header.ItemId);
+				} else if (c.Hinge) {
+					if (!c.Spinner && c.InverseDriveMass > 0) Collider.FireHitEvent(ref ball, ref state.EventQueue, in header);
 				} else if (c.Rod) {
 					// Both tines can make first contact at once. Count a single
 					// launch for the ball even though both impulses are solved.

@@ -21,12 +21,14 @@ namespace VisualPinball.Unity
 		internal readonly int WireItemId;
 		internal GateStaticState Static;
 		internal GateMovementState Movement;
+		internal UnifiedHinge Hinge;
 
 		public GateState(int wireItemId, GateStaticState @static, GateMovementState movement)
 		{
 			WireItemId = wireItemId;
 			Static = @static;
 			Movement = movement;
+			Hinge = default;
 		}
 	}
 }

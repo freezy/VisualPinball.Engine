@@ -29,6 +29,7 @@ namespace VisualPinball.Unity
 	{
 		// Optional output for the static collider builder, owned by its caller.
 		internal NativeParallelHashMap<int, UnifiedBandGeometry> Bands;
+		internal bool Unified => Bands.IsCreated && !IsKinematic;
 		internal NativeList<UnifiedBandSegment> BandSegments;
 		internal NativeList<CircleCollider> CircleColliders;
 		internal NativeList<FlipperCollider> FlipperColliders;
@@ -348,6 +349,7 @@ namespace VisualPinball.Unity
 
 			collider.Id = Lookups.Length;
 			TrackReference(collider.Header.ItemId, collider.Header.Id);
+			if (Unified && collider.Header.IsTransformed) collider.IncludeSwing();
 			Lookups.Add(new ColliderLookup(ColliderType.Gate, GateColliders.Length));
 			GateColliders.Add(collider);
 		}
@@ -485,6 +487,7 @@ namespace VisualPinball.Unity
 
 			collider.Id = Lookups.Length;
 			TrackReference(collider.Header.ItemId, collider.Header.Id);
+			if (Unified && collider.Header.IsTransformed) collider.IncludeSwing();
 			Lookups.Add(new ColliderLookup(ColliderType.Spinner, SpinnerColliders.Length));
 			SpinnerColliders.Add(collider);
 		}
