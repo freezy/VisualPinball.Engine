@@ -273,6 +273,52 @@ namespace VisualPinball.Unity.Test
 			Assert.That(rig.Ball().Velocity.y, Is.EqualTo(0).Within(1e-4));
 		}
 
+		// Group::Step through separation at 25 µs per step. A sweep of
+		// tangential speeds exercises the transition from slip to grip.
+		[TestCase(0.01, 0.0068898742, 0.4564949993)]
+		[TestCase(0.10, 0.0682573184, 5.1342078367)]
+		[TestCase(0.30, 0.2007328850, 17.1148473883)]
+		[TestCase(0.60, 0.4336908207, 29.4204393912)]
+		[TestCase(1.00, 0.6966790814, 54.7472576405)]
+		[TestCase(2.00, 1.6270501731, 67.6194837572)]
+		public void ObliqueReboundMatchesGroupStep(double incoming, double speed, double spin)
+		{
+			const double r = 25 * UnifiedContactLaw.Length;
+			const double h = 25e-6;
+			var balls = new NativeList<UnifiedBall>(1, Allocator.Temp);
+			var contacts = new NativeList<UnifiedContact>(1, Allocator.Temp);
+			var solver = new UnifiedNewton(Allocator.Temp);
+			try {
+				balls.Add(new UnifiedBall {
+					Radius = r, InvMass = 12.5, InvInertia = 2.5 * 12.5 / (r * r),
+					StartVelocity = new double3(incoming, 0, -1)
+				});
+				contacts.Add(new UnifiedContact {
+					A = 0, B = -1, Drive = -1, Normal = new double3(0, 0, 1),
+					Law = UnifiedContactLaw.Create(ItemType.Playfield, r, 0.23)
+				});
+				for (var i = 0; i < 11; i++) {
+					Assert.That(solver.Solve(ref balls, ref contacts, h), $"step {i}");
+					var b = balls[0];
+					var c = contacts[0];
+					c.Depth -= 0.5 * h * (b.StartVelocity.z + b.Velocity.z);
+					c.Initial = c.Patch;
+					contacts[0] = c;
+					b.StartVelocity = b.Velocity;
+					b.StartSpin = b.Spin;
+					balls[0] = b;
+				}
+				TestContext.WriteLine($"oblique {incoming} {balls[0].Velocity.x} {balls[0].Spin.y}");
+				Assert.That(balls[0].Velocity.z, Is.EqualTo(0.6215209864).Within(1e-6));
+				Assert.That(balls[0].Velocity.x, Is.EqualTo(speed).Within(1e-6));
+				Assert.That(balls[0].Spin.y, Is.EqualTo(spin).Within(1e-4));
+			} finally {
+				solver.Dispose();
+				contacts.Dispose();
+				balls.Dispose();
+			}
+		}
+
 		// Single-step reference from GroupStep::Group::Step at 8606d0735.
 		// Zero gravity, standard 80 g balls just touching. Floor and wall both
 		// use the playfield material (mu .23), pair cases use steel on steel.
