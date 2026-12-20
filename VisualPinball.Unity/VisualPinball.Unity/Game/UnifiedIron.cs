@@ -45,6 +45,7 @@ namespace VisualPinball.Unity
 				ref var m = ref it.Current.Value;
 				if (m.MagnetType != MagnetType.Playfield || m.IsKinematic || m.CoupleToHinge || m.GrabRadius > 0) continue;
 				if (m.IsAirCore) {
+					_pairs.Build(false);
 					if (!AirGrid.IsCreated) {
 						var data = UnityEngine.Resources.Load<UnityEngine.TextAsset>("UnifiedAir").GetData<float>();
 						if (data.Length != UnifiedAir.Size * UnifiedAir.Size * UnifiedAir.Channels)
@@ -57,6 +58,7 @@ namespace VisualPinball.Unity
 					continue;
 				}
 				if (m.Profile != MagnetForceProfile.Physical || m.Strength <= 0) continue;
+				_pairs.Build(true);
 				if (!_grid.IsCreated) {
 					var asset = UnityEngine.Resources.Load<UnityEngine.TextAsset>("UnifiedIron");
 					var data = asset.GetData<double4>();
@@ -72,6 +74,7 @@ namespace VisualPinball.Unity
 		public void Dispose()
 		{
 			if (_poles.IsCreated) _poles.Dispose();
+			_pairs.Dispose();
 			if (_sources.IsCreated) _sources.Dispose();
 			if (_grid.IsCreated) _grid.Dispose();
 			if (Coils.IsCreated) Coils.Dispose();

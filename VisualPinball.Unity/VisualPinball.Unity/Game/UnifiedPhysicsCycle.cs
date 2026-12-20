@@ -198,6 +198,7 @@ namespace VisualPinball.Unity
 			}
 			_unified.Zones.Begin(ref state, ref bodies);
 			_unified.Newton.Iron.Begin(ref state);
+			_unified.Newton.Iron.Interact(ref state, ref bodies);
 			var lastStep = duration;
 			_unified.BroadPhase.Begin(bodies.Length);
 			while (remaining > 0) {
