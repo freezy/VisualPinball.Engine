@@ -15,6 +15,7 @@
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 using System;
+using Unity.Burst;
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
 using Unity.Mathematics;
@@ -26,6 +27,9 @@ namespace VisualPinball.Unity
 	{
 		internal int ItemId, SlingIndex, Owner, Offset;
 		internal bool Bat;
+		internal int BatIndex;
+		internal UnifiedFlipper BatPrediction;
+		internal UnifiedSling PlatePrediction;
 		internal double Start, Free, End, Mass, Reach;
 	}
 
@@ -35,12 +39,14 @@ namespace VisualPinball.Unity
 	internal unsafe struct UnifiedNewton : IDisposable
 	{
 		internal NativeList<UnifiedDrive> Drives;
+		internal NativeList<UnifiedBand> Bands;
 		private NativeList<double> _storage;
 		internal int Rounds, Halvings, Failed, LargestSystem;
 
 		internal UnifiedNewton(Allocator allocator)
 		{
 			this = default;
+			Bands = new NativeList<UnifiedBand>(4, allocator);
 			Drives = new NativeList<UnifiedDrive>(8, allocator);
 			_storage = new NativeList<double>(24 * 30, allocator);
 		}
@@ -48,6 +54,7 @@ namespace VisualPinball.Unity
 		public void Dispose()
 		{
 			if (_storage.IsCreated) _storage.Dispose();
+			if (Bands.IsCreated) Bands.Dispose();
 			if (Drives.IsCreated) Drives.Dispose();
 		}
 
@@ -86,6 +93,7 @@ namespace VisualPinball.Unity
 				if (c[i].Drive >= 0) Join(b, c[i].A, drives[c[i].Drive].Owner);
 			}
 			for (var i = contacts.Length - 1; i >= 0; i--) {
+				if (c[i].BandIndex == 0) c[i].Start = new UnifiedContactLaw.Start(in c[i].Law, c[i].Depth);
 				var root = Root(b, c[i].A);
 				c[i].Next = b[root].Head;
 				b[root].Head = i;
@@ -96,13 +104,19 @@ namespace VisualPinball.Unity
 				ref var first = ref c[head];
 				ref var single = ref b[first.A];
 				if (first.Next < 0 && first.B < 0 && first.Drive < 0 && !first.Bat && !first.Rod
-					&& first.SlingIndex == 0 && first.Band.Span == 0 && math.abs(first.Normal.z) == 1
+					&& first.SlingIndex == 0 && first.BandIndex == 0 && math.abs(first.Normal.z) == 1
 					&& math.lengthsq(first.Normal.xy) == 0 && math.lengthsq(first.SurfaceVelocity) == 0
-					&& math.lengthsq(single.Velocity.xy) == 0 && math.lengthsq(single.StartVelocity.xy) == 0
-					&& math.lengthsq(single.StartSpin) == 0 && math.lengthsq(first.Initial.Shear) == 0
-					&& math.lengthsq(first.Initial.Roll) == 0 && first.Initial.Twist == 0) {
-					if (!SolveNormal(ref single, ref first, h)) return false;
-					continue;
+					&& (h < 0.00099 || math.lengthsq(single.Velocity.xy) == 0 && math.lengthsq(single.StartSpin) == 0)) {
+					var free = single.Velocity;
+					if (SolveNormal(ref single, ref first, h)) {
+						if (first.LoadImpulse == 0 || math.lengthsq(free.xy) == 0 && math.lengthsq(single.StartVelocity.xy) == 0
+							&& math.lengthsq(single.StartSpin) == 0 && math.lengthsq(first.Initial.Shear) == 0
+							&& math.lengthsq(first.Initial.Roll) == 0 && first.Initial.Twist == 0) continue;
+						if (SolveTangent(ref single, ref first, h)) continue;
+					}
+					// At a slip boundary let the full Newton solver decide
+					// whether to shorten the step.
+					single.Velocity = free;
 				}
 				var n = 0;
 				for (var i = head; i >= 0; i = c[i].Next) {
@@ -114,20 +128,34 @@ namespace VisualPinball.Unity
 					if (c[i].Drive >= 0 && drives[c[i].Drive].Offset < 0) drives[c[i].Drive].Offset = n++;
 				}
 				LargestSystem = math.max(LargestSystem, n);
-				_storage.ResizeUninitialized(n * (n + 5));
+				_storage.ResizeUninitialized(n * (n + 6));
 				var matrix = new SystemRows(n, _storage.GetUnsafePtr());
+				var offset = 0;
 				for (var i = head; i >= 0; i = c[i].Next) {
-					matrix.Init(in b[c[i].A]);
-					if (c[i].B >= 0) matrix.Init(in b[c[i].B]);
+					if (b[c[i].A].Offset == offset) {
+						matrix.Init(in b[c[i].A]);
+						offset += 6;
+					}
+					if (c[i].B >= 0 && b[c[i].B].Offset == offset) {
+						matrix.Init(in b[c[i].B]);
+						offset += 6;
+					}
 					if (c[i].Drive >= 0) {
 						ref var d = ref drives[c[i].Drive];
 						matrix.Init(d.Offset, d.Free, d.Mass, d.Reach);
 					}
 				}
 				if (!Iterate(ref matrix, b, c, drives, head, h, ballDofs)) return false;
+				offset = 0;
 				for (var i = head; i >= 0; i = c[i].Next) {
-					matrix.Read(ref b[c[i].A]);
-					if (c[i].B >= 0) matrix.Read(ref b[c[i].B]);
+					if (b[c[i].A].Offset == offset) {
+						matrix.Read(ref b[c[i].A]);
+						offset += 6;
+					}
+					if (c[i].B >= 0 && b[c[i].B].Offset == offset) {
+						matrix.Read(ref b[c[i].B]);
+						offset += 6;
+					}
 					if (c[i].Drive >= 0) {
 						ref var d = ref drives[c[i].Drive];
 						d.End = matrix.X[d.Offset];
@@ -149,7 +177,7 @@ namespace VisualPinball.Unity
 				Rounds++;
 				var end = c.Depth - 0.5 * h * (ball.StartVelocity.z + v) * c.Normal.z;
 				if (!c.Law.InRange(end)) return false;
-				c.LoadImpulse = h * c.Law.NormalLoad(c.Depth, end, mass, h, out var slope);
+				c.LoadImpulse = h * c.Law.NormalLoad(in c.Start, c.Depth, end, mass, h, out var slope);
 				var dv = (mass * (free - v) + c.Normal.z * c.LoadImpulse) / (mass + 0.5 * h * h * slope);
 				if (math.abs(dv) <= 1e-10) {
 					ball.Velocity.z = v;
@@ -157,6 +185,58 @@ namespace VisualPinball.Unity
 					return true;
 				}
 				v += dv;
+			}
+			return false;
+		}
+
+		// On a playfield, gravity can have an in-plane component even
+		// at rest. SolveNormal fixes the depth independently of friction.
+		// The remaining unknowns are in-plane velocity v, rim velocity
+		// u = spin x arm, and one independent twist rate.
+		private bool SolveTangent(ref UnifiedBall ball, ref UnifiedContact c, double h)
+		{
+			var end = c.Depth - 0.5 * h * (ball.StartVelocity.z + ball.Velocity.z) * c.Normal.z;
+			var mass = 1 / ball.InvMass;
+			var load = c.Law.Load(in c.Start, c.Depth, end, mass, h);
+			var radius = ball.Radius;
+			var mt = 1 / (ball.InvMass + radius * radius * ball.InvInertia);
+			var arm = -(radius - 0.25 * math.max(0, end + c.Depth)) * c.Normal.z;
+			if (math.abs(arm) < 1e-9) return false;
+			var v = ball.Velocity.xy;
+			var w = ball.StartSpin;
+			var hv = h * ball.InvMass;
+			var hw = h * ball.InvInertia;
+			for (var i = 0; i < 12; i++) {
+				Rounds++;
+				var omega = 0.5 * (ball.StartSpin + w);
+				var slip = 0.5 * (ball.StartVelocity.xy + v) + arm * new double2(omega.y, -omega.x);
+				var response = new UnifiedResponse();
+				c.Patch = c.Initial;
+				c.Patch.Evaluate(in c.Law, in load, c.Normal, new double3(slip, 0), omega, mass, mt, radius, h, end, ref response);
+				var f = response.Force.xy;
+				var rv = ball.Velocity.xy - v + hv * f;
+				var rw = ball.StartSpin - w + hw * (response.Moment + arm * new double3(-f.y, f.x, 0));
+				if (math.lengthsq(rv) + radius * radius * math.lengthsq(rw) < 1e-18) {
+					ball.Velocity.xy = v;
+					ball.Spin = w;
+					return true;
+				}
+
+				// Both impulse rows depend on the same slip correction d = dv + du.
+				// Eliminate dv, leaving a 2x2 system. Rotate the tilt stiffness
+				// into rim coordinates, so the result is valid during sliding too.
+				var ru = arm * new double2(rw.y, -rw.x);
+				var k = new double2x2(response.SlipSlope.c0.xy, response.SlipSlope.c1.xy);
+				var s = response.SpinSlope;
+				var t = double2x2.identity + (0.5 * hw) * new double2x2(s.c1.y, -s.c0.y, -s.c1.x, s.c0.x);
+				var a = (0.5 * hv) * k;
+				var j = math.mul(t, double2x2.identity + a) + (0.5 * hw * arm * arm) * k;
+				var d = math.mul(math.inverse(j), math.mul(t, rv) + ru);
+				var dv = rv - math.mul(a, d);
+				var du = d - dv;
+				v += dv;
+				w.xy += new double2(-du.y, du.x) / arm;
+				w.z += rw.z / (1 + 0.5 * hw * s.c2.z);
 			}
 			return false;
 		}
@@ -171,7 +251,7 @@ namespace VisualPinball.Unity
 		private struct SystemRows
 		{
 			internal readonly int N;
-			internal readonly double* J, Step, X, Mass, Free, Reach;
+			internal readonly double* J, Step, X, Mass, Free, Reach, Weight;
 
 			internal SystemRows(int n, double* storage)
 			{
@@ -182,6 +262,7 @@ namespace VisualPinball.Unity
 				Mass = X + n;
 				Free = Mass + n;
 				Reach = Free + n;
+				Weight = Reach + n;
 			}
 
 			internal void Init(int index, double free, double mass, double reach)
@@ -189,14 +270,18 @@ namespace VisualPinball.Unity
 				X[index] = Free[index] = free;
 				Mass[index] = mass;
 				Reach[index] = reach;
+				Weight[index] = reach / mass;
 			}
 
 			internal void Init(in UnifiedBall b)
 			{
 				if (b.Offset < 0) return;
+				var mass = 1 / b.InvMass;
+				var inertia = 1 / b.InvInertia;
 				for (var j = 0; j < 3; j++) {
-					Init(b.Offset + j, b.Velocity[j], 1 / b.InvMass, 1);
-					Init(b.Offset + j + 3, b.Spin[j], 1 / b.InvInertia, b.Radius);
+					Init(b.Offset + j, b.Velocity[j], mass, 1);
+					X[b.Offset + j] = b.StartVelocity[j];
+					Init(b.Offset + j + 3, b.Spin[j], inertia, b.Radius);
 				}
 			}
 
@@ -207,11 +292,11 @@ namespace VisualPinball.Unity
 				b.Spin = *(double3*)(X + b.Offset + 3);
 			}
 
-			internal void Reset()
+			internal void Reset(bool jacobian)
 			{
-				UnsafeUtility.MemClear(J, N * N * sizeof(double));
+				if (jacobian) UnsafeUtility.MemClear(J, N * N * sizeof(double));
 				for (var j = 0; j < N; j++) {
-					J[j * N + j] = Mass[j];
+					if (jacobian) J[j * N + j] = Mass[j];
 					Step[j] = Mass[j] * (Free[j] - X[j]);
 				}
 			}
@@ -222,29 +307,36 @@ namespace VisualPinball.Unity
 				: 0.5 * (b.StartSpin + *(double3*)(X + b.Offset + 3));
 		}
 
-		// One column of the map from body rates to relative patch rates.
-		// Its transpose maps a force and moment back to the momentum rows.
-		private struct Column
+		// Columns are derivatives with respect to a body's three rates. Use
+		// contiguous triples in the row-major matrix, including off-diagonal
+		// blocks for a pair. C(arm) maps spin to cross(spin, arm).
+		private static double3x3 Arm(double3 r) => new(
+			new double3(0, -r.z, r.y), new double3(r.z, 0, -r.x), new double3(-r.y, r.x, 0));
+
+		private static void Block(ref SystemRows rows, int row, int col, double3x3 block, double factor)
 		{
-			internal int Index;
-			internal double3 V, W;
-			internal double Plate;
+			var t = math.transpose(block) * factor;
+			var p = rows.J + row * rows.N + col;
+			*(double3*)p += t.c0;
+			*(double3*)(p + rows.N) += t.c1;
+			*(double3*)(p + 2 * rows.N) += t.c2;
 		}
 
-		private static int BallColumns(Column* cols, int count, int offset, double sign, double3 arm)
+		private static void BallRows(ref SystemRows rows, int row, int col, double3x3 arm,
+			double3x3 df, double3x3 dm, double factor)
 		{
-			if (offset < 0) return count;
-			for (var j = 0; j < 3; j++) {
-				var axis = double3.zero;
-				axis[j] = sign;
-				cols[count + j] = new Column { Index = offset + j, V = axis };
-				cols[count + j + 3] = new Column { Index = offset + j + 3, V = math.cross(axis, arm), W = axis };
-			}
-			return count + 6;
+			Block(ref rows, row, col, df, factor);
+			Block(ref rows, row + 3, col, dm - math.mul(arm, df), factor);
+		}
+
+		private static void Impulse(ref SystemRows rows, int offset, double3 arm, in UnifiedResponse result, double h)
+		{
+			*(double3*)(rows.Step + offset) += h * result.Force;
+			*(double3*)(rows.Step + offset + 3) += h * (math.cross(arm, result.Force) + result.Moment);
 		}
 
 		private static bool Assemble(ref SystemRows rows, UnifiedBall* bodies, ref UnifiedContact c,
-			UnifiedDrive* drives, double h, Column* cols)
+			UnifiedDrive* drives, double h, bool jacobian, UnifiedBand* bands)
 		{
 			ref var a = ref bodies[c.A];
 			var pair = c.B >= 0;
@@ -284,40 +376,68 @@ namespace VisualPinball.Unity
 				end -= h * math.dot(v, n);
 				mid = 0.5 * (end + c.Depth);
 			}
-			if (c.Band.Span == 0 && !c.Law.InRange(end)) return false;
-			var half = c.Band.Span > 0 ? 0 : 0.5 * math.max(0, mid);
+			if (c.BandIndex == 0 && !c.Law.InRange(end)) return false;
+			var half = c.BandIndex > 0 ? 0 : 0.5 * math.max(0, mid);
 			var ra = -(a.Radius - half) * n;
 			var rb = pair ? (b.Radius - half) * n : double3.zero;
 			var u = v + math.cross(w, ra) - math.cross(wb, rb);
 			var slip = u - math.dot(u, n) * n;
 			var plateStart = c.Depth - UnifiedSling.Gap + c.BandWeight * c.PlatePosition;
 			var plateEnd = plateStart + (end - c.Depth) + c.BandWeight * q * h;
-			var result = c.Evaluate(end, n, slip, w - wb, 1 / inv, 1 / invT, a.Radius, h, plateEnd, plateStart, v);
+			var result = c.BandIndex > 0
+				? bands[c.BandIndex - 1].Evaluate(c.Depth, end, h, n, v, w - wb, a.Radius, out c.LoadImpulse)
+				: c.Evaluate(end, n, slip, w - wb, 1 / inv, 1 / invT, a.Radius, h, plateEnd, plateStart);
 			if (c.LoadImpulse == 0) return true;
 
-			var count = BallColumns(cols, 0, a.Offset, 1, ra);
-			if (pair) count = BallColumns(cols, count, b.Offset, -1, rb);
+			var ia = a.Offset;
+			var ib = pair ? b.Offset : -1;
+			Impulse(ref rows, ia, ra, in result, h);
+			if (ib >= 0) Impulse(ref rows, ib, rb, in result, -h);
+			var driveV = c.Bat ? -c.Lever : c.Rod ? -c.Axis : double3.zero;
+			var driveW = c.Bat ? -c.Axis : double3.zero;
 			if (drive != null) {
-				cols[count++] = new Column {
-					Index = drive->Offset, V = c.Bat ? -c.Lever : c.Rod ? -c.Axis : double3.zero,
-					W = c.Bat ? -c.Axis : double3.zero, Plate = c.BandWeight
-				};
+				rows.Step[drive->Offset] += h * (math.dot(driveV, result.Force)
+					+ math.dot(driveW, result.Moment) - c.BandWeight * result.PlateForce);
 			}
-			// The same columns apply equal and opposite impulses. All contact
-			// blocks sharing a ball or a part add to the same rows of J.
-			for (var j = 0; j < count; j++) {
-				ref var column = ref cols[j];
-				rows.Step[column.Index] += h * (math.dot(column.V, result.Force)
-					+ math.dot(column.W, result.Moment) - column.Plate * result.PlateForce);
-				var dd = -h * math.dot(column.V, nEnd);
-				var dp = result.PlateSlope * (dd + h * column.Plate);
-				var df = result.ForceSlope * dd + n * dp - math.mul(result.SlipSlope, column.V);
-				var dm = result.MomentSlope * dd - math.mul(result.SpinSlope, column.W);
-				for (var i = 0; i < count; i++) {
-					ref var row = ref cols[i];
-					rows.J[row.Index * rows.N + column.Index] -= 0.5 * h *
-						(math.dot(row.V, df) + math.dot(row.W, dm) - row.Plate * dp);
+			if (!jacobian) return true;
+
+			var factor = -0.5 * h;
+			var depth = -h * nEnd;
+			var df = UnifiedPatch.Outer(result.ForceSlope + n * result.PlateSlope, depth) - result.SlipSlope;
+			var dm = UnifiedPatch.Outer(result.MomentSlope, depth);
+			var ca = Arm(ra);
+			// On a fixed face the angular columns never change normal depth.
+			var dfA = pair ? math.mul(df, ca) : -math.mul(result.SlipSlope, ca);
+			var dmA = pair ? math.mul(dm, ca) - result.SpinSlope : -result.SpinSlope;
+			BallRows(ref rows, ia, ia, ca, df, dm, factor);
+			BallRows(ref rows, ia, ia + 3, ca, dfA, dmA, factor);
+			if (ib >= 0) {
+				var cb = Arm(rb);
+				var dfB = math.mul(df, cb);
+				var dmB = math.mul(dm, cb) - result.SpinSlope;
+				BallRows(ref rows, ib, ib, cb, df, dm, factor);
+				BallRows(ref rows, ib, ib + 3, cb, dfB, dmB, factor);
+				BallRows(ref rows, ia, ib, ca, df, dm, -factor);
+				BallRows(ref rows, ia, ib + 3, ca, dfB, dmB, -factor);
+				BallRows(ref rows, ib, ia, cb, df, dm, -factor);
+				BallRows(ref rows, ib, ia + 3, cb, dfA, dmA, -factor);
+			}
+			if (drive != null) {
+				var j = drive->Offset;
+				var dp = h * result.PlateSlope * c.BandWeight;
+				var force = math.mul(df, driveV) + n * dp;
+				var moment = math.mul(dm, driveV) - math.mul(result.SpinSlope, driveW);
+				var torque = math.cross(ra, force) + moment;
+				for (var k = 0; k < 3; k++) {
+					rows.J[(ia + k) * rows.N + j] += factor * force[k];
+					rows.J[(ia + k + 3) * rows.N + j] += factor * torque[k];
 				}
+				var row = rows.J + j * rows.N;
+				*(double3*)(row + ia) += factor * (math.mul(driveV, df) + math.mul(driveW, dm)
+					- c.BandWeight * result.PlateSlope * depth);
+				*(double3*)(row + ia + 3) += factor * (math.mul(driveV, dfA) + math.mul(driveW, dmA));
+				row[j] += factor * (math.dot(driveV, force) + math.dot(driveW, moment)
+					- c.BandWeight * (dp + result.PlateSlope * math.dot(depth, driveV)));
 			}
 			return true;
 		}
@@ -327,18 +447,24 @@ namespace VisualPinball.Unity
 		{
 			var best = double.MaxValue;
 			var stalled = 0;
-			var cols = stackalloc Column[12];
+			var bands = Bands.GetUnsafePtr();
+			var checkOnly = false;
 			for (var round = 0; round < 60; round++) {
 				Rounds++;
-				rows.Reset();
+				rows.Reset(!checkOnly);
 				for (var i = head; i >= 0; i = contacts[i].Next) {
-					if (!Assemble(ref rows, balls, ref contacts[i], drives, h, cols)) return false;
+					if (!Assemble(ref rows, balls, ref contacts[i], drives, h, !checkOnly, bands)) return false;
 				}
 				var residual = 0.0;
 				for (var i = 0; i < rows.N; i++) {
-					residual = math.max(residual, math.abs(rows.Step[i]) * rows.Reach[i] / rows.Mass[i]);
+					residual = math.max(residual, math.abs(rows.Step[i]) * rows.Weight[i]);
 				}
 				if (residual <= 1e-10) return true;
+				if (checkOnly) {
+					if (residual <= 1e-7) return true;
+					checkOnly = false;
+					continue;
+				}
 				if (!SolveLinear(rows.J, rows.Step, rows.N)) return false;
 
 				var scale = 1.0;
@@ -357,7 +483,9 @@ namespace VisualPinball.Unity
 					if (dv * reach > 1e-7 && (speed - dv) * reach <= 1e-5) energy = double.PositiveInfinity;
 					if (dv > 0) scale = math.min(scale, (reach == 1 ? 0.004 / h : 500) / dv);
 				}
-				if (change <= 1e-11 || energy <= 1e-7 && residual < 1e-5) return true;
+				// Re-evaluate the accepted rates so patch history belongs to
+				// the corrected trajectory. A final residual needs no matrix.
+				checkOnly = change <= 1e-11 || energy <= 1e-7 && residual < 1e-5;
 				if (change <= best * 0.5) {
 					stalled = 0;
 					best = change;
@@ -371,12 +499,17 @@ namespace VisualPinball.Unity
 
 		// Group::SolveLinear. Partial pivoting on the active island only.
 		// Skip zero multipliers, common in the angular and normal rows.
-		internal static bool SolveLinear(double* a, double* b, int n)
+		internal static bool SolveLinear([NoAlias] double* a, [NoAlias] double* b, int n)
 		{
+			var nonzero = stackalloc int[96];
 			for (var col = 0; col < n; col++) {
 				var pivot = col;
+				var big = math.abs(a[col * n + col]);
 				for (var row = col + 1; row < n; row++) {
-					if (math.abs(a[row * n + col]) > math.abs(a[pivot * n + col])) pivot = row;
+					var size = math.abs(a[row * n + col]);
+					if (size <= big) continue;
+					big = size;
+					pivot = row;
 				}
 				var p = a + col * n;
 				if (pivot != col) {
@@ -392,17 +525,31 @@ namespace VisualPinball.Unity
 				}
 				if (math.abs(p[col]) < 1e-300) return false;
 				var reciprocal = 1 / p[col];
+				var count = 0;
+				var sparse = n - col > 12 && n <= 96;
+				if (sparse) {
+					for (var j = col + 1; j < n; j++) if (p[j] != 0) nonzero[count++] = j;
+					sparse = count * 2 < n - col;
+				}
 				for (var row = col + 1; row < n; row++) {
 					var r = a + row * n;
 					if (r[col] == 0) continue;
 					var f = r[col] * reciprocal;
-					for (var j = col + 1; j < n; j++) r[j] -= f * p[j];
+					if (sparse) {
+						for (var k = 0; k < count; k++) {
+							var j = nonzero[k];
+							r[j] -= f * p[j];
+						}
+					} else {
+						for (var j = col + 1; j < n; j++) r[j] -= f * p[j];
+					}
 					b[row] -= f * b[col];
 				}
 			}
 			for (var i = n - 1; i >= 0; i--) {
-				for (var j = i + 1; j < n; j++) b[i] -= a[i * n + j] * b[j];
-				b[i] /= a[i * n + i];
+				var value = b[i];
+				for (var j = i + 1; j < n; j++) value -= a[i * n + j] * b[j];
+				b[i] = value / a[i * n + i];
 			}
 			return true;
 		}

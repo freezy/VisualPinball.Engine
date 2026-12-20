@@ -328,6 +328,11 @@ namespace VisualPinball.Unity
 					BallDisplacementPhysics.UpdateDisplacements(ref enumerator.Current.Value, hitTime); // use static method instead of member
 				}
 			}
+			AdvanceMechanisms(ref state, hitTime);
+		}
+
+		private static void AdvanceMechanisms(ref PhysicsState state, float hitTime)
+		{
 			// flippers
 			if (!state.UseUnifiedPhysics) {
 				using var enumerator = state.FlipperStates.GetEnumerator();

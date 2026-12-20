@@ -23,6 +23,8 @@ namespace VisualPinball.Unity
 	{
 		internal int Id;
 		internal int Parent, Offset, Head;
+		internal int Entry;
+		internal float3 Rotation;
 		internal double Radius, InvMass, InvInertia;
 		internal double3 Velocity, Spin, StartVelocity, StartSpin;
 		internal float3 Acceleration;
@@ -30,6 +32,8 @@ namespace VisualPinball.Unity
 		internal UnifiedBall(in BallState ball, float3 acceleration)
 		{
 			Id = ball.Id;
+			Entry = -1;
+			Rotation = default;
 			Parent = Offset = Head = -1;
 			Radius = ball.Radius * Length;
 			InvMass = ball.IsFrozen ? 0 : 1 / (ball.Mass * Mass);
@@ -113,7 +117,7 @@ namespace VisualPinball.Unity
 			var dp = load.MeanSlope;
 			var axial = Outer(normal, normal);
 			var plane = double3x3.identity - axial;
-			var shearUnit = law.Shear * math.sqrt(law.Radius);
+			var shearUnit = law.ShearUnit;
 			var tiltUnit = law.Hertz * law.Radius;
 			var kt = shearUnit * mean.y;
 			var kr = tiltUnit * mean.w;
@@ -128,16 +132,30 @@ namespace VisualPinball.Unity
 			var dLimit = arm * (load.Slope * load.Rolling + load.Normal * load.RollingSlope);
 			var torque = Spring(ref Roll, TiltStiffness, kr, tiltUnit * dp.w, tiltDrag * mean.z, tiltDrag * dp.z,
 				spin - twistRate * normal, plane, limit, dLimit, h, false, out result.SpinSlope, out var dm);
-			var twist = Twist * normal;
+			// Twist is scalar along the normal. A capped torque has no
+			// derivative with respect to rate in this one-dimensional space.
 			var twDrag = law.ShearLoss * arm * math.sqrt(TwistStiffness * tiltUnit * 0.4 * mass);
-			torque += Spring(ref twist, TiltStiffness * TwistStiffness, kr * TwistStiffness, tiltUnit * TwistStiffness * dp.w,
-				twDrag * mean.z, twDrag * dp.z, twistRate * normal, axial, TwistLimit * grip * load.Radius,
-				TwistLimit * (dg * load.Radius + grip * load.RadiusSlope), h, false, out var twSlope, out var dtw);
-			result.SpinSlope += twSlope;
+			var k = kr * TwistStiffness;
+			var dk = tiltUnit * TwistStiffness * dp.w;
+			if (kr > TiltStiffness) Twist *= TiltStiffness / kr;
+			var dragTwist = 0.5 * k * h + twDrag * mean.z;
+			var trial = k * Twist + dragTwist * twistRate;
+			var cap = TwistLimit * grip * load.Radius;
+			double dtw;
+			if (math.abs(trial) <= cap) {
+				dtw = (0.5 * dk * h + twDrag * dp.z) * twistRate + (kr <= TiltStiffness ? dk * Twist : 0);
+				result.SpinSlope += axial * dragTwist;
+				Twist += h * twistRate;
+			} else {
+				trial = math.sign(trial) * cap;
+				dtw = math.sign(trial) * TwistLimit * (dg * load.Radius + grip * load.RadiusSlope);
+				Twist += (trial - k * Twist) * (h / dragTwist);
+			}
+			torque += normal * trial;
 			result.Force -= force;
 			result.Moment = -torque;
 			result.ForceSlope -= df;
-			result.MomentSlope = -dm - dtw;
+			result.MomentSlope = -dm - normal * dtw;
 
 			if (end <= 0) {
 				this = default;
@@ -149,7 +167,7 @@ namespace VisualPinball.Unity
 			Shear *= math.min(1, kt / Stiffness);
 			var scale = math.min(1, kr / TiltStiffness);
 			Roll *= scale;
-			Twist = math.dot(twist, normal) * scale;
+			Twist *= scale;
 		}
 	}
 
@@ -166,12 +184,13 @@ namespace VisualPinball.Unity
 		internal bool Kinematic, Bat, Rod, Continuing, Used;
 		internal double StartLinearSpeed;
 		internal int SlingIndex;
-		internal UnifiedBand Band;
+		internal int BandIndex; // one-based in the current contact buffer
 		internal double BandWeight, BandSpan, PlatePosition;
 		internal double3 Normal, SurfaceVelocity, Lever, Axis;
 		internal double Depth, IncomingSpeed, InverseDriveMass, StartOmega;
 		private double _zero;
 		internal UnifiedContactLaw Law;
+		internal UnifiedContactLaw.Start Start;
 		internal UnifiedPatch Patch;
 		internal UnifiedPatch Initial;
 		internal int Next, Drive;
@@ -182,7 +201,7 @@ namespace VisualPinball.Unity
 			_zero = previous._zero;
 			Continuing = previous.LoadImpulse > 0;
 			if (!Continuing) return;
-			if ((Band.Span > 0) != (previous.Band.Span > 0)) return;
+			if ((BandIndex > 0) != (previous.BandIndex > 0)) return;
 			Law = previous.Law;
 			Initial = previous.Patch;
 			Initial.Turn(previous.Normal, Normal);
@@ -199,19 +218,16 @@ namespace VisualPinball.Unity
 		// Each Newton evaluation starts from the accepted patch. Writing a
 		// trial here never changes the last accepted contact buffer.
 		internal UnifiedResponse Evaluate(double end, double3 normal, double3 slip, double3 spin,
-			double mass, double tangentMass, double radius, double h, double plateEnd, double plateStart, double3 velocity)
+			double mass, double tangentMass, double radius, double h, double plateEnd, double plateStart)
 		{
-			if (Band.Span > 0) {
-				return Band.Evaluate(Depth, end, h, normal, velocity, spin, tangentMass, radius, out LoadImpulse);
-			}
-			var load = Law.Load(Depth, end, mass, h);
+			var load = Law.Load(in Start, Depth, end, mass, h);
 			var response = new UnifiedResponse();
 			if (SlingIndex > 0) {
-				var plate = Law.Load(plateStart, plateEnd, mass, h);
+				var plate = Law.NormalLoad(new UnifiedContactLaw.Start(in Law, plateStart), plateStart, plateEnd, mass, h, out var plateSlope);
 				UnifiedSling.BandLoad(BandSpan, BandWeight, Depth, end, h, out load.Normal, out load.Slope);
-				response.PlateForce = plate.Normal;
-				response.PlateSlope = plate.Slope;
-				load.Normal += plate.Normal;
+				response.PlateForce = plate;
+				response.PlateSlope = plateSlope;
+				load.Normal += plate;
 			}
 			LoadImpulse = h * load.Normal;
 			Patch = Initial;
@@ -221,9 +237,9 @@ namespace VisualPinball.Unity
 			}
 			response.Force = load.Normal * normal;
 			response.ForceSlope = load.Slope * normal;
-			Patch.Turn(Normal, normal);
+			if (B >= 0) Patch.Turn(Normal, normal);
 			Patch.Evaluate(in Law, in load, normal, slip, spin, mass, tangentMass, radius, h, end, ref response);
-			Patch.Turn(normal, Normal);
+			if (B >= 0) Patch.Turn(normal, Normal);
 			return response;
 		}
 	}

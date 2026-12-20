@@ -117,7 +117,7 @@ namespace VisualPinball.Unity
 	{
 		internal const double HistorySeconds = 0.01;
 		internal const double SeamSeconds = 0.02;
-		// Matches FixedList4096Bytes<RollingCandidate>.Capacity (4092 / 28) so Step 1 preserves exact overflow semantics without allocating.
+		// Matches FixedList4096Bytes<RollingCandidate>.Capacity (4092 / 28).
 		internal const int MaxCandidates = 146;
 
 		internal static bool IsSupport(float3 normal, float3 gravity, float distance, float normalVelocity)
@@ -127,9 +127,12 @@ namespace VisualPinball.Unity
 				&& math.dot(math.normalizesafe(normal), -math.normalizesafe(gravity)) > 0.1f;
 		}
 
-		internal static void Observe(ref PhysicsState state, ref NativeList<ContactBufferElement> contacts, ref NativeList<RollingCandidate> candidates, float step, double time)
+		internal static void Observe(ref PhysicsState state, ref NativeList<ContactBufferElement> contacts, ref NativeList<RollingCandidate> candidates, float step, double time, NativeList<int> owners = default, bool finish = true)
 		{
 			if (!state.Rolling.IsCreated) return;
+			// Unified physics keeps candidates across substeps. Track owners separately
+			// so the per-ball candidate size and limit are identical in both modes.
+			var accumulate = owners.IsCreated;
 			using var balls = state.Balls.GetEnumerator();
 			while (balls.MoveNext()) {
 				ref var ball = ref balls.Current.Value;
@@ -143,7 +146,7 @@ namespace VisualPinball.Unity
 					rolling.Surface = rolling.ReservedSurface = 0; rolling.Speed = 0; rolling.Velocity = default; rolling.History.Clear();
 					continue;
 				}
-				candidates.Clear();
+				if (!accumulate) candidates.Clear();
 				for (var i = 0; i < contacts.Length; i++) {
 					ref var contact = ref contacts.GetElementAsRef(i);
 					if (contact.BallId != ball.Id || contact.IsDuplicate || contact.CollEvent.ColliderId < 0 || !contact.CollEvent.IsContact) continue;
@@ -154,7 +157,7 @@ namespace VisualPinball.Unity
 					var normal = math.normalizesafe(evt.HitNormal);
 					var point = ball.Position - normal * ball.Radius;
 					float3 surfaceVelocity;
-					if (!colliders.IsTransformed(evt.ColliderId)) {
+					if (!header.IsTransformed && (evt.IsKinematic || header.Type == ColliderType.Flipper || header.Type == ColliderType.SpringHinge)) {
 						ref var matrix = ref state.GetNonTransformableColliderMatrix(evt.ColliderId, ref colliders);
 						var localPoint = math.inverse(matrix).MultiplyPoint(point);
 						surfaceVelocity = matrix.MultiplyVector(SurfaceVelocity(ref state, ref colliders, in evt, localPoint));
@@ -173,11 +176,28 @@ namespace VisualPinball.Unity
 					var weight = math.max(0, -math.dot(gravity, normal)) * step;
 					var speed = math.length(velocity - normal * math.dot(velocity, normal));
 					var index = -1;
-					for (var c = 0; c < candidates.Length; c++) if (candidates[c].Surface == header.RollingSurfaceId) { index = c; break; }
-					if (index >= 0) candidates.GetElementAsRef(index).Weight += weight;
-					else if (candidates.Length < MaxCandidates) candidates.Add(new RollingCandidate { Surface = header.RollingSurfaceId, ItemId = header.ItemId, Weight = weight, Speed = speed, Velocity = velocity });
+					var count = 0;
+					for (var c = 0; c < candidates.Length; c++) {
+						ref var candidate = ref candidates.GetElementAsRef(c);
+						if (accumulate && owners[c] != ball.Id) continue;
+						count++;
+						if (candidate.Surface == header.RollingSurfaceId) { index = c; break; }
+					}
+					if (index >= 0) {
+						ref var candidate = ref candidates.GetElementAsRef(index);
+						candidate.Weight += weight;
+						if (accumulate) {
+							candidate.Speed = speed;
+							candidate.Velocity = velocity;
+							candidate.ItemId = header.ItemId;
+						}
+					} else if (count < MaxCandidates) {
+						if (accumulate) owners.Add(ball.Id);
+						candidates.Add(new RollingCandidate { Surface = header.RollingSurfaceId,
+							ItemId = header.ItemId, Weight = weight, Speed = speed, Velocity = velocity });
+					}
 				}
-				Reduce(ref rolling, ref candidates, time, ref state.Rolling.Transitions);
+				if (finish) Reduce(ref rolling, ref candidates, time, ref state.Rolling.Transitions, owners);
 			}
 		}
 
@@ -196,13 +216,14 @@ namespace VisualPinball.Unity
 			return velocity;
 		}
 
-		internal static void Reduce(ref RollingBallState ball, ref NativeList<RollingCandidate> candidates, double time, ref RollingTransitionRing transitions)
+		internal static void Reduce(ref RollingBallState ball, ref NativeList<RollingCandidate> candidates, double time, ref RollingTransitionRing transitions, NativeList<int> owners = default)
 		{
 			// A time window, not an update count: frame rates and substep counts cannot change the boundary behavior.
 			for (var i = ball.History.Length - 1; i >= 0; i--) if (time - ball.History[i].Time >= HistorySeconds) ball.History.RemoveAt(i);
 			var selected = -1;
 			var best = -1f;
 			for (var i = 0; i < candidates.Length; i++) {
+				if (owners.IsCreated && owners[i] != ball.BallId) continue;
 				var candidate = candidates[i];
 				var score = candidate.Weight;
 				for (var h = 0; h < ball.History.Length; h++) if (ball.History[h].Surface == candidate.Surface) score += ball.History[h].Weight;

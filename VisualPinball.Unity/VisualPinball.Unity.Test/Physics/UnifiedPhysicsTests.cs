@@ -36,14 +36,15 @@ namespace VisualPinball.Unity.Test
 			internal readonly PhysicsEngine Engine;
 
 			internal Rig(bool unified = true, float gravity = 1.8f, bool floor = true, int bat = 0, bool target = false,
-				bool rod = false, bool? sling = null, bool guided = false)
+				bool rod = false, bool? sling = null, bool guided = false, float slope = 0, int points = 0, bool curved = false,
+				bool backstop = false)
 			{
 				_root.SetActive(false);
 				var playfield = _root.AddComponent<PlayfieldComponent>();
 				Engine = _root.AddComponent<PhysicsEngine>();
 				Context = (PhysicsEngineContext)typeof(PhysicsEngine).GetField("_ctx",
 					System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(Engine);
-				playfield.AngleTiltMin = playfield.AngleTiltMax = 0;
+				playfield.AngleTiltMin = playfield.AngleTiltMax = slope;
 				var transforms = new NativeParallelHashMap<int, float4x4>(0, Allocator.Temp);
 				var colliders = new ColliderReference(ref transforms, Allocator.Temp);
 				var empty = new ColliderReference(ref transforms, Allocator.Temp, true);
@@ -92,14 +93,25 @@ namespace VisualPinball.Unity.Test
 					}
 					Context.PhysicsCycle = new PhysicsCycle(Allocator.Persistent, unified);
 					var firstBand = colliders.Lookups.Length;
+					if (backstop) {
+						var info = new ColliderInfo { ItemId = 99, ItemType = ItemType.Primitive };
+						colliders.Add(new PointCollider(new float3(-50.3f, 0, 25), info), float4x4.identity);
+					}
+					for (var i = 0; i < points; i++) {
+						// Mesh vertices in the corners of the swept box, clear of the sphere.
+						var info = new ColliderInfo { ItemId = 100 + i, ItemType = ItemType.Primitive };
+						colliders.Add(new PointCollider(new float3(i % 2 == 0 ? -24 : 24,
+							20 + i % 4, 45 + i / 8), info), float4x4.identity);
+					}
 					if (guided) {
 						colliders.Bands = Context.PhysicsCycle.Bands;
+						colliders.BandSegments = Context.PhysicsCycle.BandSegments;
 						var go = new GameObject("Guided band");
 						go.transform.SetParent(_root.transform, false);
 						var rubber = go.AddComponent<RubberComponent>();
 						rubber._thickness = 12;
 						rubber.SetGuideBindings(null);
-						rubber.ApplyGuidedBake(Capsule(), null, Matrix4x4.Translate(new Vector3(-60, 30, 0)), default, 1);
+						rubber.ApplyGuidedBake(Capsule(curved), null, Matrix4x4.Translate(new Vector3(-60, 30, 0)), default, 1);
 						Assert.That(rubber.TryGetUsableGuidedPath(out var error), Is.True, error);
 						var collider = go.AddComponent<RubberColliderComponent>();
 						collider.ZOffset = 2;
@@ -150,6 +162,12 @@ namespace VisualPinball.Unity.Test
 
 			internal void Run(int ticks)
 			{
+				Advance(ticks);
+				Assert.That(Context.PhysicsCycle.UnifiedFailures, Is.Zero, "Newton hit the minimum step");
+			}
+
+			internal void Advance(int ticks)
+			{
 				while (ticks > 0) {
 					var count = math.min(100, ticks);
 					ref var state = ref Context.UpdateState();
@@ -157,7 +175,6 @@ namespace VisualPinball.Unity.Test
 						ref Context.KinematicOctree, ref Context.PhysicsCycle, Context.PhysicsEnv.CurPhysicsFrameTime + (ulong)count * 1000);
 					ticks -= count;
 				}
-				Assert.That(Context.PhysicsCycle.UnifiedFailures, Is.Zero, "Newton hit the minimum step");
 			}
 
 			public void Dispose()
@@ -167,7 +184,7 @@ namespace VisualPinball.Unity.Test
 			}
 		}
 
-		private static RubberPathElement[] Capsule()
+		private static RubberPathElement[] Capsule(bool curved)
 		{
 			RubberPathElement Span(float x, float y) => new RubberPathElement {
 				Type = RubberPathElementType.FreeSpan, Start = new float2(x, y), End = new float2(-x, y),
@@ -182,6 +199,10 @@ namespace VisualPinball.Unity.Test
 			path[1].End = path[2].Start;
 			path[3].Start = path[2].End;
 			path[3].End = path[0].Start;
+			if (curved) {
+				path[0].Control1.y = path[0].Control2.y = 20;
+				path[0].Length = RubberPathMath.FreeSpanLength(path[0]);
+			}
 			for (var i = 1; i < path.Length; i++) path[i].StartDistance = path[i - 1].StartDistance + path[i - 1].Length;
 			return path;
 		}
@@ -396,6 +417,76 @@ namespace VisualPinball.Unity.Test
 			Assert.That(math.length(v), Is.LessThan(160));
 		}
 
+		[TestCase("level", 100, 30)]
+		[TestCase("rolling", 100, 16)]
+		[TestCase("held", 50, 16)]
+		[TestCase("rest", 50, 12)]
+		[TestCase("shot", 50, 8)]
+		[TestCase("band", 25, 12)]
+		[TestCase("curve", 25, 12)]
+		[TestCase("pair", 1, 60)]
+		[TestCase("dense", 1, 60)]
+		[TestCase("stack", 20, 8)]
+		public void MeasureUnifiedWorkloads(string scenario, int ticks, int repeats)
+		{
+			var pair = scenario == "pair" || scenario == "dense";
+			var bat = scenario == "held" || scenario == "shot";
+			var curved = scenario == "curve";
+			var band = scenario == "band" || curved;
+			var four = pair || scenario == "level" || scenario == "rolling";
+			var rest = scenario == "rest";
+			using var rig = new Rig(bat: bat ? 1 : 0, guided: band || rest, floor: !band, curved: curved,
+				gravity: band ? 0 : 1.8f, slope: rest ? -6.5f : four && scenario != "level" ? 6.5f : 0, points: scenario == "dense" ? 32 : 0);
+			if (rest) {
+				rig.Put(new float3(0, 31, 25));
+				rig.Run(500);
+			}
+			for (var id = 1; id <= (four ? 4 : scenario == "stack" ? 3 : 1); id++) rig.Context.Rolling.RegisterBall(id, 1);
+			if (scenario == "held") {
+				Power(rig, true);
+				rig.Run(300);
+			}
+			var samples = new double[7];
+			var clock = new Stopwatch();
+			for (var pass = -1; pass < samples.Length; pass++) {
+				clock.Reset();
+				for (var repeat = 0; repeat < repeats; repeat++) {
+					if (four) {
+						for (var id = 1; id <= 4; id++) rig.Put(new float3(100 * id, 0, 25),
+							new float3(0, scenario == "level" ? 0 : 5, 0), id);
+						if (pair) {
+							rig.Put(new float3(-25, 0, 25), new float3(25, 0, 0));
+							rig.Put(new float3(25, 0, 25), new float3(-25, 0, 0), 2);
+						}
+					} else if (band) {
+						rig.Put(new float3(0, curved ? 46 : 31, 25), new float3(10, -55, 0));
+					} else if (bat) {
+						rig.Put(new float3(scenario == "held" ? 0 : 42, -95, 25));
+						Power(rig, true);
+					} else if (!rest) {
+						for (var id = 1; id <= 3; id++) rig.Put(new float3(0, 0, 50 * id - 25), id: id);
+					}
+					clock.Start();
+					rig.Advance(ticks);
+					clock.Stop();
+					if (scenario == "shot" && (repeat + 1 < repeats || pass + 1 < samples.Length)) {
+						Power(rig, false);
+						rig.Run(100);
+					}
+				}
+				if (pass >= 0) samples[pass] = clock.Elapsed.TotalMilliseconds * 1000 / (ticks * repeats);
+			}
+			ref var cycle = ref rig.Context.PhysicsCycle;
+			Assert.That(cycle.UnifiedFailures, Is.Zero);
+			Array.Sort(samples);
+			var ball = rig.Ball();
+			Assert.That(math.all(math.isfinite(ball.Velocity)));
+			if (pair) Assert.That(ball.Velocity.x, Is.LessThan(-20));
+			if (rest) Assert.That(ball.Position.y, Is.EqualTo(30.9144f).Within(0.001f));
+			if (scenario == "shot") Assert.That(ball.Velocity.x, Is.GreaterThan(25));
+			TestContext.WriteLine($"PERF {scenario} {samples[3]:F3} [{samples[0]:F3},{samples[6]:F3}] steps={cycle.Counters.Iterations} visits={cycle.Counters.BroadPhaseVisits} hits={cycle.Counters.HitTests} rounds={cycle.UnifiedRounds} halvings={cycle.UnifiedHalvings} history={rig.Context.Rolling.Balls[1].History.Length} pos={ball.Position} velocity={ball.Velocity}");
+		}
+
 		[Test]
 		public void MeasureRepeatedShots()
 		{
@@ -586,6 +677,44 @@ namespace VisualPinball.Unity.Test
 			Assert.That(ball.Position.z, Is.EqualTo(25).Within(0.01));
 			Assert.That(math.abs(ball.Velocity.z), Is.LessThan(0.02));
 			Assert.That(ball.AngularMomentum.z, Is.InRange(0f, 49.99f));
+		}
+
+		[Test]
+		public void ReboundFindsPointOutsideOriginalSweep()
+		{
+			using var rig = new Rig(gravity: 0, floor: false, backstop: true);
+			rig.Put(new float3(-25, 0, 25), new float3(25, 0, 0));
+			rig.Put(new float3(25, 0, 25), new float3(-25, 0, 0), 2);
+			rig.Run(1);
+			Assert.That(rig.Context.PhysicsCycle.Counters.Point, Is.Positive);
+			Assert.That(rig.Ball().Velocity.x, Is.GreaterThan(-20));
+		}
+
+		[Test]
+		public void FirstStationaryStepAtPeakCompressionStillResolvesRebound()
+		{
+			using var rig = new Rig(gravity: 0, floor: false, guided: true);
+			// Establish the unloaded contact before placing it at peak compression.
+			// Initial overlap on spawn deliberately stores no elastic energy.
+			rig.Put(new float3(0, 31, 25));
+			rig.Run(1);
+			rig.Put(new float3(0, 30.8f, 25));
+			rig.Run(1);
+			Assert.That(rig.Context.PhysicsCycle.Counters.Iterations, Is.GreaterThan(1));
+			Assert.That(rig.Ball().Velocity.y, Is.Positive);
+		}
+
+		[Test]
+		public void PairImpactRecordsOneFloorSamplePerBallPerTick()
+		{
+			using var rig = new Rig();
+			rig.Context.Rolling.RegisterBall(1, 1);
+			rig.Context.Rolling.RegisterBall(2, 1);
+			rig.Put(new float3(-25, 0, 25), new float3(25, 0, 0));
+			rig.Put(new float3(25, 0, 25), new float3(-25, 0, 0), 2);
+			rig.Run(1);
+			Assert.That(rig.Context.PhysicsCycle.Counters.Iterations, Is.GreaterThan(1));
+			for (var id = 1; id <= 2; id++) Assert.That(rig.Context.Rolling.Balls[id].History.Length, Is.EqualTo(1));
 		}
 
 		[Test]

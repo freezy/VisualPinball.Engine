@@ -31,7 +31,11 @@ namespace VisualPinball.Unity
 	internal struct UnifiedWorkspace : IDisposable
 	{
 		internal NativeList<UnifiedBall> Balls;
+		internal NativeList<int> RollingOwners;
+		internal NativeList<UnifiedBandSegment> BandSegments;
+		internal NativeList<UnifiedBand> PreviousBands;
 		internal UnifiedNewton Newton;
+		internal UnifiedBroadPhase BroadPhase;
 		internal NativeParallelHashMap<int, UnifiedBandGeometry> Bands;
 		internal NativeList<UnifiedFlipper> Flippers;
 		internal NativeList<UnifiedSling> Slings;
@@ -40,8 +44,12 @@ namespace VisualPinball.Unity
 		internal UnifiedWorkspace(Allocator allocator)
 		{
 			Newton = new UnifiedNewton(allocator);
+			BroadPhase = new UnifiedBroadPhase(allocator);
 			Bands = new NativeParallelHashMap<int, UnifiedBandGeometry>(32, allocator);
+			BandSegments = new NativeList<UnifiedBandSegment>(64, allocator);
+			PreviousBands = new NativeList<UnifiedBand>(4, allocator);
 			Balls = new NativeList<UnifiedBall>(16, allocator);
+			RollingOwners = new NativeList<int>(32, allocator);
 			Flippers = new NativeList<UnifiedFlipper>(4, allocator);
 			Slings = new NativeList<UnifiedSling>(4, allocator);
 			Current = new NativeList<UnifiedContact>(64, allocator);
@@ -51,8 +59,12 @@ namespace VisualPinball.Unity
 		public void Dispose()
 		{
 			Newton.Dispose();
+			BroadPhase.Dispose();
+			if (BandSegments.IsCreated) BandSegments.Dispose();
+			if (PreviousBands.IsCreated) PreviousBands.Dispose();
 			if (Bands.IsCreated) Bands.Dispose();
 			if (Balls.IsCreated) Balls.Dispose();
+			if (RollingOwners.IsCreated) RollingOwners.Dispose();
 			if (Flippers.IsCreated) Flippers.Dispose();
 			if (Slings.IsCreated) Slings.Dispose();
 			if (Current.IsCreated) Current.Dispose();
@@ -64,6 +76,7 @@ namespace VisualPinball.Unity
 	{
 		private UnifiedWorkspace _unified;
 		internal NativeParallelHashMap<int, UnifiedBandGeometry> Bands => _unified.Bands;
+		internal NativeList<UnifiedBandSegment> BandSegments => _unified.BandSegments;
 		internal int UnifiedFailures => _unified.Newton.Failed;
 		internal int UnifiedRounds => _unified.Newton.Rounds;
 		internal int UnifiedHalvings => _unified.Newton.Halvings;
@@ -92,13 +105,16 @@ namespace VisualPinball.Unity
 				while (it.MoveNext()) flippers.Add(new UnifiedFlipper(it.Current.Key, in it.Current.Value));
 			}
 			bodies.Clear();
+			_rollingCandidates.Clear();
+			_unified.RollingOwners.Clear();
 			using (var it = state.Balls.GetEnumerator()) {
 				while (it.MoveNext()) {
 					ref var ball = ref it.Current.Value;
 					// Gravity is integrated in the group. Magnet and cabinet deltas
 					// have already been applied by their respective tick owners.
 					var gravity = ball.IsFrozen || ball.ManualControl ? float3.zero : state.Env.Gravity;
-					bodies.Add(new UnifiedBall(in ball, gravity));
+					state.Balls.TryGetEntryIndex(ball.Id, out var entry);
+					bodies.Add(new UnifiedBall(in ball, gravity) { Entry = entry });
 				}
 			}
 			// Give equal-time contacts stable ids independent of hash-map iteration.
@@ -112,32 +128,32 @@ namespace VisualPinball.Unity
 				bodies[j] = b;
 			}
 
+			_unified.BroadPhase.Begin(bodies.Length);
 			while (remaining > 0) {
 				Counters.Iterations++;
 				var dt = releasing ? math.min(0.02f, remaining) : remaining;
 				for (var i = 0; i < slings.Length; i++) {
 					if (slings.GetElementAsRef(i).Active) dt = math.min(dt, 0.02f);
 				}
+				var devices = false;
 				var stop = -1f;
 				ApplySpringHingeTime(ref dt, ref stop, ref state);
 				_contacts.Clear();
 				_unified.Current.Clear();
+				_unified.Newton.Bands.Clear();
 				for (var i = 0; i < bodies.Length; i++) {
 					ref var body = ref bodies.GetElementAsRef(i);
-					ref var ball = ref state.Balls.GetValueByRef(body.Id);
+					ref var ball = ref state.Balls.GetValueByEntryIndex(body.Entry);
 					if (ball.IsFrozen != (body.InvMass == 0)) {
-						body = new UnifiedBall(in ball, ball.IsFrozen || ball.ManualControl ? float3.zero : state.Env.Gravity);
+						body = new UnifiedBall(in ball, ball.IsFrozen || ball.ManualControl ? float3.zero : state.Env.Gravity) { Entry = body.Entry, Rotation = body.Rotation };
 					}
 					if (ball.IsFrozen) continue;
 					body.StartVelocity = body.Velocity = (double3)ball.Velocity * Speed;
 					body.StartSpin = body.Spin = (double3)ball.AngularMomentum * (100.0 / ball.Inertia);
 					ball.CollisionEvent.ClearCollider(dt);
-					PhysicsStaticBroadPhase.FindOverlaps(in state.Octree, in ball, ref overlaps, dt, ref Counters);
-					CollectSurfaces(ref state, ref state.Colliders, ref overlaps, ref ball, i, ref dt);
+					devices |= CollectSurfaces(ref state, ref state.Colliders, in state.Octree, ref overlaps, ref ball, i, remaining, ref dt);
 					if (state.KinematicColliders.Length != 0) {
-						PhysicsStaticBroadPhase.FindOverlaps(in kinematicOctree, in ball, ref overlaps, dt, ref Counters);
-						PhysicsStaticBroadPhase.FindMovingKinematicOverlaps(ref state, in ball, ref overlaps, dt);
-						CollectSurfaces(ref state, ref state.KinematicColliders, ref overlaps, ref ball, i, ref dt);
+						devices |= CollectSurfaces(ref state, ref state.KinematicColliders, in kinematicOctree, ref overlaps, ref ball, i, remaining, ref dt);
 					}
 					var sweepTime = dt;
 					ApplyStaticTime(ref sweepTime, ref staticCounts, in ball);
@@ -145,36 +161,42 @@ namespace VisualPinball.Unity
 					for (var j = 0; j < bodies.Length; j++) {
 						ref var candidate = ref bodies.GetElementAsRef(j);
 						if (i == j || j < i && candidate.InvMass > 0) continue;
-						ref var other = ref state.Balls.GetValueByRef(candidate.Id);
+						ref var other = ref state.Balls.GetValueByEntryIndex(candidate.Entry);
 						AddPair(in ball, in other, i, j, ref dt);
 					}
 				}
 				ClampToMechanismStop(ref dt, stop);
 				dt = math.min(remaining, dt);
 				if (dt > 0 && !StepGroup(ref state, ref dt, releasing)) break;
-				PruneContactsAfterHitTime(ref _contacts, dt);
-				// Only the swept device candidates remain in CollisionEvent.
-				using (var it = state.Balls.GetEnumerator()) {
-					while (it.MoveNext()) {
-						PhysicsStaticCollision.Collide(dt, ref it.Current.Value, ref state);
+				if (devices) {
+					PruneContactsAfterHitTime(ref _contacts, dt);
+					// Only the swept device candidates remain in CollisionEvent.
+					using (var it = state.Balls.GetEnumerator()) {
+						while (it.MoveNext()) {
+							PhysicsStaticCollision.Collide(dt, ref it.Current.Value, ref state);
+						}
 					}
-				}
-				PrepareContacts(ref state);
-				for (var i = 0; i < _contacts.Length; i++) {
-					ref var contact = ref _contacts.GetElementAsRef(i);
-					ref var ball = ref state.Balls.GetValueByRef(contact.BallId);
-					if (contact.IsDuplicate || ball.IsFrozen) continue;
-					ref var colliders = ref (contact.CollEvent.IsKinematic ? ref state.KinematicColliders : ref state.Colliders);
-					ContactPhysics.Update(ref contact, ref ball, ref state, ref colliders, dt);
+					PrepareContacts(ref state);
+					for (var i = 0; i < _contacts.Length; i++) {
+						ref var contact = ref _contacts.GetElementAsRef(i);
+						ref var ball = ref state.Balls.GetValueByRef(contact.BallId);
+						if (contact.IsDuplicate || ball.IsFrozen) continue;
+						ref var colliders = ref (contact.CollEvent.IsKinematic ? ref state.KinematicColliders : ref state.Colliders);
+						ContactPhysics.Update(ref contact, ref ball, ref state, ref colliders, dt);
+					}
 				}
 				if (dt > 0) {
 					PublishContacts(ref state);
 					UpdateSlingSwitches(ref state);
 					time += dt * 0.01;
-					RollingPhysics.Observe(ref state, ref _contacts, ref _rollingCandidates, dt, time);
+					RollingPhysics.Observe(ref state, ref _contacts, ref _rollingCandidates, dt, time,
+						_unified.RollingOwners, finish: remaining - dt < 1e-8f);
 					var previous = _unified.Previous;
 					_unified.Previous = _unified.Current;
 					_unified.Current = previous;
+					var bands = _unified.PreviousBands;
+					_unified.PreviousBands = _unified.Newton.Bands;
+					_unified.Newton.Bands = bands;
 				} else {
 					// A switch changed without advancing time. The next search
 					// must still be able to carry every existing contact patch.
@@ -184,6 +206,15 @@ namespace VisualPinball.Unity
 				}
 				remaining -= dt;
 				if (remaining < 1e-8f) break;
+			}
+			// Spin still changes at contact frequency. Only the visual basis
+			// needs updating once per tick, using the integrated angular motion.
+			for (var i = 0; i < bodies.Length; i++) {
+				ref var body = ref bodies.GetElementAsRef(i);
+				if (math.any(body.Rotation != 0)) {
+					ref var ball = ref state.Balls.GetValueByEntryIndex(body.Entry);
+					BallDisplacementPhysics.UpdateOrientation(ref ball, body.Rotation, 1);
+				}
 			}
 			if (releasing) {
 				using var rods = state.PlungerStates.GetEnumerator();
@@ -220,6 +251,7 @@ namespace VisualPinball.Unity
 			var driveDt = math.min(dt, 0.02f);
 			for (var i = 0; i < flippers.Length; i++) {
 				ref var drive = ref flippers.GetElementAsRef(i);
+				if (Predicted(drive.Id, 0)) continue;
 				ref var bat = ref state.FlipperStates.GetValueByRef(drive.Id);
 				if (!drive.Idle(in bat)) {
 					var left = dt - driveDt;
@@ -236,25 +268,29 @@ namespace VisualPinball.Unity
 				using var rods = state.PlungerStates.GetEnumerator();
 				while (rods.MoveNext()) {
 					ref var rod = ref rods.Current.Value;
-					if (UnifiedPlunger.Released(in rod)) UnifiedPlunger.Drive(ref rod, state.Env.Gravity, dt * 0.01);
+					if (UnifiedPlunger.Released(in rod) && !Predicted(rods.Current.Key, 0)) {
+						UnifiedPlunger.Drive(ref rod, state.Env.Gravity, dt * 0.01);
+					}
 				}
 			}
-			for (var i = 0; i < slings.Length; i++) slings.GetElementAsRef(i).Drive(dt * 0.01);
+			for (var i = 0; i < slings.Length; i++) {
+				if (!Predicted(0, i + 1)) slings.GetElementAsRef(i).Drive(dt * 0.01);
+			}
 			CommitDrives(ref state);
-			SetMidpointRates(ref state);
 			for (var i = 0; i < slings.Length; i++) slings.GetElementAsRef(i).Advance(dt * 0.01);
 			for (var i = 0; i < flippers.Length; i++) flippers.GetElementAsRef(i).Advance(ref state, driveDt);
-			AdvanceBodies(ref state, dt);
-			FinishGroup(ref state);
+			AdvanceBalls(ref state, dt);
+			AdvanceMechanisms(ref state, dt);
 			return true;
 		}
 
-		private int SlingIndex(int id, bool kinematic)
+		private int SlingIndex(int id, bool kinematic, bool create)
 		{
 			for (var i = 0; i < _unified.Slings.Length; i++) {
 				ref var plate = ref _unified.Slings.GetElementAsRef(i);
 				if (plate.ColliderId == id && plate.Kinematic == kinematic) return i;
 			}
+			if (!create) return -1;
 			_unified.Slings.Add(new UnifiedSling { ColliderId = id, Kinematic = kinematic });
 			return _unified.Slings.Length - 1;
 		}
@@ -263,53 +299,68 @@ namespace VisualPinball.Unity
 		{
 			for (var i = 0; i < _unified.Slings.Length; i++) {
 				ref var plate = ref _unified.Slings.GetElementAsRef(i);
+				if (!plate.Active && plate.Compression == 0 && !plate.Closed) continue;
 				ref var colliders = ref (plate.Kinematic ? ref state.KinematicColliders : ref state.Colliders);
 				ref var header = ref colliders.GetHeader(plate.ColliderId);
 				var disabled = state.GetSurfaceState(plate.ColliderId, ref colliders).Slingshot.IsDisabled;
-				if (plate.Switch(plate.Compression, disabled) && header.FireEvents) {
-					state.EventQueue.Enqueue(new EventData(EventId.SurfaceEventsSlingshot, header.ItemId, plate.BallId, true));
+				if (plate.Switch(plate.Compression, disabled)) {
+					_unified.BroadPhase.Version++;
+					if (header.FireEvents) {
+						state.EventQueue.Enqueue(new EventData(EventId.SurfaceEventsSlingshot, header.ItemId, plate.BallId, true));
+					}
 				}
 				plate.Compression = 0;
 			}
 		}
 
-		private void CollectSurfaces(ref PhysicsState state, ref NativeColliders colliders,
-			ref NativeParallelHashSet<int> overlaps, ref BallState ball, int index, ref float dt)
+		private bool CollectSurfaces(ref PhysicsState state, ref NativeColliders colliders, in NativeOctree<int> tree,
+			ref NativeParallelHashSet<int> overlaps, ref BallState ball, int index, float remaining, ref float dt)
 		{
-			// An extended plate can reach beyond the resting line's octree bounds.
-			for (var i = 0; i < _unified.Slings.Length; i++) {
-				ref var plate = ref _unified.Slings.GetElementAsRef(i);
-				if (plate.Kinematic == colliders.IsKinematic && plate.Active) overlaps.Add(plate.ColliderId);
-			}
-			PhysicsStaticNarrowPhase.SortCandidates(ref colliders, ref overlaps, ref _sortedColliders, ref state);
-			var deviceCount = 0;
-			for (var i = 0; i < _sortedColliders.Length; i++) {
-				var id = _sortedColliders[i];
+			ref var cache = ref _unified.BroadPhase;
+			var range = cache.Query(index, in ball, dt, remaining, in tree, ref colliders, ref state, ref overlaps,
+				ref _sortedColliders, ref _unified.Slings, ref Counters);
+			_sortedColliders.Clear();
+			var reach = math.length(ball.Velocity) * dt + 0.001f;
+			for (var i = 0; i < range.Count; i++) {
+				ref var candidate = ref cache.Candidates.GetElementAsRef(range.Start + i);
+				if (candidate.Far(ball.Position, reach)) continue;
+				var id = candidate.Id;
 				ref var header = ref colliders.GetHeader(id);
 				if (header.ItemType == ItemType.HitTarget && state.IsInactiveDropTarget(ref colliders, id)) continue;
 				var rod = header.Type == ColliderType.Plunger && UnifiedPlunger.Released(in state.GetPlungerState(id, ref colliders));
 				if (!rod && !UnifiedGeometry.Owns(in header)) {
-					_sortedColliders[deviceCount++] = id;
+					_sortedColliders.Add(id);
 					continue;
 				}
 				Counters.CountHitTest(header.Type);
 				var sample = new UnifiedGeometry();
 				var band = default(UnifiedBand);
-				if (header.ItemType == ItemType.Rubber && !colliders.IsKinematic && _unified.Bands.TryGetValue(id, out var guide)) {
+				if (header.ItemType == ItemType.Rubber && !colliders.IsKinematic && _unified.Bands.TryGetEntryIndex(id, out var entry)) {
+					ref var guide = ref _unified.Bands.GetValueByEntryIndex(entry);
 					var previous = float3.zero;
 					for (var j = 0; j < _unified.Previous.Length; j++) {
 						ref var last = ref _unified.Previous.GetElementAsRef(j);
-						if (last.BallId == ball.Id && last.ColliderId == id && last.Band.Span > 0 && last.LoadImpulse > 0) {
+						if (last.BallId == ball.Id && last.ColliderId == id && last.BandIndex > 0 && last.LoadImpulse > 0) {
 							previous = (float3)last.Normal;
 							break;
 						}
 					}
-					if (!guide.Sample(in ball, previous, ref sample, out band)) continue;
-				} else if (!sample.Sample(ref colliders, id, ref state, in ball, dt)) continue;
+					if (!guide.Sample(ref _unified.BandSegments, in ball, previous, ref sample, out band)) continue;
+				} else if (!sample.Sample(ref colliders, id, in header, ref state, in ball, dt, ref cache.Inverses)) continue;
+				if (!colliders.IsKinematic && !rod && !sample.Bat && header.Type != ColliderType.LineSlingShot) {
+					// Don't use a radial bound on a deformable span or a
+					// non-rigid local transform.
+					if (band.Span == 0 && header.IsTransformed && sample.Gap > reach) {
+						candidate.Position = ball.Position;
+						candidate.Gap = sample.Gap;
+						continue;
+					}
+					if (!Near(sample.Gap, -math.dot(ball.Velocity, sample.Normal), ref dt)) continue;
+				}
 				var contact = new UnifiedContact {
 					A = index, B = -1, BallId = ball.Id, ColliderId = id, ItemId = header.ItemId,
 					Kinematic = colliders.IsKinematic, Normal = sample.Normal, Bat = sample.Bat,
-					Depth = -sample.Gap * Length, Band = band,
+					Depth = -sample.Gap * Length,
 				};
 				var point = ball.Position - ball.Radius * sample.Normal;
 				var velocity = ball.Velocity;
@@ -327,7 +378,12 @@ namespace VisualPinball.Unity
 				}
 				if (sample.Bat) {
 					ref var bat = ref state.GetFlipperState(id, ref colliders);
-					if (bat.Solenoid.Value || bat.Movement.AngleSpeed != 0 || bat.Movement.Angle != bat.Static.AngleStart) {
+					// Even a powered held bat can settle slightly short of EOS.
+					// Keep local coil integration, but only shorten the table step
+					// when there is motion or a ball can reach the settling bat.
+					var nearEnd = bat.Solenoid.Value && math.abs(bat.Movement.Angle - bat.Static.AngleEnd) < 0.005f
+						&& math.abs(bat.Movement.AngleSpeed) < 0.005f && sample.Gap > reach + 0.02f * bat.Static.FlipperRadius;
+					if (!nearEnd && (bat.Movement.AngleSpeed != 0 || bat.Movement.Angle != (bat.Solenoid.Value ? bat.Static.AngleEnd : bat.Static.AngleStart))) {
 						dt = math.min(dt, 0.02f);
 					}
 					var lever = math.cross(sample.Axis, point - sample.Pivot);
@@ -338,7 +394,8 @@ namespace VisualPinball.Unity
 					var torque = -math.dot(lever, sample.Normal) * (bat.Static.AngleEnd - bat.Static.AngleStart);
 					var blocked = torque < 0 && bat.Movement.Angle == bat.Static.AngleStart
 						|| torque > 0 && bat.Movement.Angle == bat.Static.AngleEnd;
-					if (!blocked) {
+					if (!blocked && sample.Gap <= 0.001f) {
+						dt = math.min(dt, 0.02f);
 						for (var j = 0; j < _unified.Flippers.Length; j++) {
 							ref var drive = ref _unified.Flippers.GetElementAsRef(j);
 							if (drive.Id == header.ItemId) contact.InverseDriveMass = drive.InverseInertia;
@@ -349,7 +406,11 @@ namespace VisualPinball.Unity
 				var type = sample.BatTop ? ItemType.Primitive : sample.Bat ? ItemType.Flipper : header.ItemType;
 				if (type == ItemType.Playfield && header.Type == ColliderType.Line) type = ItemType.Table;
 				if (header.Type == ColliderType.LineSlingShot) {
-					var slot = SlingIndex(id, colliders.IsKinematic);
+					var slot = SlingIndex(id, colliders.IsKinematic, false);
+					if (slot < 0) {
+						if (!Near(sample.Gap, (float)contact.IncomingSpeed, ref dt)) continue;
+						slot = SlingIndex(id, colliders.IsKinematic, true);
+					}
 					ref var plate = ref _unified.Slings.GetElementAsRef(slot);
 					contact.SlingIndex = slot + 1;
 					contact.StartLinearSpeed = plate.Velocity;
@@ -357,23 +418,27 @@ namespace VisualPinball.Unity
 					ref var line = ref colliders.LineSlingShot(id);
 					contact.BandSpan = math.distance(line.V1, line.V2) * Length;
 					contact.InverseDriveMass = plate.Position > 0 ? UnifiedSling.InverseMass : 0;
-					var reach = plate.Position * sample.BandWeight - UnifiedSling.Gap;
-					contact.Depth += math.max(0, reach);
-					if (reach >= 0) contact.IncomingSpeed += plate.Velocity * sample.BandWeight / Speed;
+					var extension = plate.Position * sample.BandWeight - UnifiedSling.Gap;
+					contact.Depth += math.max(0, extension);
+					if (extension >= 0) contact.IncomingSpeed += plate.Velocity * sample.BandWeight / Speed;
 					type = ItemType.Rubber;
 					if (!Near(ref contact, type, ref dt)) continue;
-					contact.Depth -= math.max(0, reach);
+					contact.Depth -= math.max(0, extension);
 				} else if (!Near(ref contact, type, ref dt)) {
 					continue;
 				}
 				contact.Law = UnifiedContactLaw.Create(type, sample.EffectiveRadius * Length,
 					math.max(0, header.Material.Friction), header.Type == ColliderType.Plane && sample.Normal.z < -0.9f);
+				if (band.Span > 0) {
+					_unified.Newton.Bands.Add(band);
+					contact.BandIndex = _unified.Newton.Bands.Length;
+				}
 				AddContact(ref contact);
 			}
-			_sortedColliders.ResizeUninitialized(deviceCount);
-			if (deviceCount > 0) {
+			if (_sortedColliders.Length > 0) {
 				PhysicsStaticNarrowPhase.TestCandidates(ref colliders, ref ball, ref _sortedColliders, ref _contacts, ref state, ref Counters);
 			}
+			return _sortedColliders.Length > 0;
 		}
 
 		private void AddPair(in BallState ball, in BallState other, int i, int j, ref float dt)
@@ -397,21 +462,35 @@ namespace VisualPinball.Unity
 
 		// Free flight goes to first touch. A fast contact needs shorter intervals
 		// than sustained support. Limit the shortest interval to 5 microseconds.
-		private static bool Near(ref UnifiedContact contact, ItemType type, ref float dt)
+		private static bool Near(float gap, float speed, ref float dt)
+		{
+			if (gap <= 0.001f) return true;
+			if (speed > 0 && gap <= speed * dt) dt = math.min(dt, math.max(0.0005f, gap / speed));
+			return false;
+		}
+
+		private bool Near(ref UnifiedContact contact, ItemType type, ref float dt)
 		{
 			var gap = (float)(-contact.Depth / Length);
 			var speed = (float)contact.IncomingSpeed;
-			if (gap > 0.001f) {
-				if (speed > 0 && gap <= speed * dt) {
-					dt = math.min(dt, math.max(0.0005f, gap / speed));
-				}
-				return false;
-			}
-			if (math.abs(speed) > 0.25f || gap < -0.03f) {
-				var soft = type == ItemType.Flipper || type == ItemType.Rubber || type == ItemType.Plunger;
+			if (!Near(gap, speed, ref dt)) return false;
+			var soft = type == ItemType.Flipper || type == ItemType.Rubber || type == ItemType.Plunger;
+			if (math.abs(speed) > 0.25f || gap < -0.03f && !(soft && gap >= -0.25f && math.abs(speed) <= 0.002f && Settled(in contact))) {
 				dt = math.min(dt, soft ? 0.01f : type == ItemType.Ball ? 0.00075f : 0.0025f);
 			}
 			return true;
+		}
+
+		// A single low speed can also mean the turning point of an impact.
+		// Require quiet, loaded support in the preceding accepted step too.
+		private bool Settled(in UnifiedContact contact)
+		{
+			for (var i = 0; i < _unified.Previous.Length; i++) {
+				ref var last = ref _unified.Previous.GetElementAsRef(i);
+				if (last.BallId == contact.BallId && last.ColliderId == contact.ColliderId && last.Kinematic == contact.Kinematic
+					&& last.LoadImpulse > 0 && math.abs(last.IncomingSpeed) <= 0.002 && math.dot(last.Normal, contact.Normal) > 0.9999) return true;
+			}
+			return false;
 		}
 
 		private void AddContact(ref UnifiedContact c)
@@ -441,11 +520,15 @@ namespace VisualPinball.Unity
 				previous.Used = true;
 			}
 			c.SetOrigin(match >= 0);
-			if (c.Band.Span > 0) {
-				var radius = _unified.Balls[c.A].Radius;
-				c.Law = UnifiedContactLaw.Ring(radius, c.Band.Radius - radius);
-				var old = match >= 0 && c.Continuing ? _unified.Previous[match].Band : default;
-				c.Band.Begin(c.Depth, in c.Law, radius, in old);
+			if (c.BandIndex > 0) {
+				ref var body = ref _unified.Balls.GetElementAsRef(c.A);
+				ref var band = ref _unified.Newton.Bands.GetElementAsRef(c.BandIndex - 1);
+				var r = body.Radius;
+				c.Law = UnifiedContactLaw.Ring(r, band.Radius - r);
+				var old = match >= 0 && c.Continuing ? _unified.Previous.GetElementAsRef(match).BandIndex : 0;
+				var mass = 1 / (body.InvMass + r * r * body.InvInertia);
+				if (old > 0) band.Begin(c.Depth, in c.Law, r, mass, in _unified.PreviousBands.GetElementAsRef(old - 1));
+				else band.Begin(c.Depth, in c.Law, r, mass, default);
 			}
 			_unified.Current.Add(c);
 		}
@@ -477,10 +560,12 @@ namespace VisualPinball.Unity
 				if (c.Bat) {
 					var bat = state.FlipperStates.GetValueByRef(c.ItemId);
 					for (var k = 0; k < _unified.Flippers.Length; k++) {
-						var model = _unified.Flippers[k];
+						ref var model = ref _unified.Flippers.GetElementAsRef(k);
 						if (model.Id != c.ItemId) continue;
-						model.Drive(ref bat, h);
-						d.Mass = 1 / model.InverseInertia;
+						d.BatIndex = k;
+						d.BatPrediction = model;
+						d.BatPrediction.Drive(ref bat, h);
+						d.Mass = 1 / d.BatPrediction.InverseInertia;
 						d.Free = bat.Movement.AngleSpeed * 100.0;
 						d.Reach = math.max(0.001, bat.Static.FlipperRadius * Length);
 						break;
@@ -490,14 +575,24 @@ namespace VisualPinball.Unity
 					d.Mass = UnifiedPlunger.Drive(ref rod, state.Env.Gravity, h);
 					d.Free = rod.Movement.Speed * Speed;
 				} else {
-					var plate = _unified.Slings[c.SlingIndex - 1];
-					plate.Drive(h);
+					d.PlatePrediction = _unified.Slings[c.SlingIndex - 1];
+					d.PlatePrediction.Drive(h);
 					d.Mass = 1 / UnifiedSling.InverseMass;
-					d.Free = plate.Velocity;
+					d.Free = d.PlatePrediction.Velocity;
 				}
 				c.Drive = drives.Length;
 				drives.Add(d);
 			}
+		}
+
+		private bool Predicted(int itemId, int sling)
+		{
+			var drives = _unified.Newton.Drives;
+			for (var i = 0; i < drives.Length; i++) {
+				ref var d = ref drives.GetElementAsRef(i);
+				if (d.SlingIndex == sling && (sling != 0 || d.ItemId == itemId)) return true;
+			}
+			return false;
 		}
 
 		private void CommitDrives(ref PhysicsState state)
@@ -506,36 +601,31 @@ namespace VisualPinball.Unity
 			for (var i = 0; i < drives.Length; i++) {
 				ref var d = ref drives.GetElementAsRef(i);
 				if (d.Bat) {
+					_unified.Flippers[d.BatIndex] = d.BatPrediction;
 					ref var bat = ref state.FlipperStates.GetValueByRef(d.ItemId);
 					bat.Movement.AngleSpeed = (float)(d.End * 0.01);
 					bat.Movement.AngularMomentum = bat.Movement.AngleSpeed * bat.Static.Inertia;
 				} else if (d.SlingIndex > 0) {
-					_unified.Slings.GetElementAsRef(d.SlingIndex - 1).Velocity = d.End;
+					d.PlatePrediction.Velocity = d.End;
+					_unified.Slings[d.SlingIndex - 1] = d.PlatePrediction;
 				} else {
-					state.PlungerStates.GetValueByRef(d.ItemId).Movement.Speed = (float)(d.End / Speed);
+					ref var movement = ref state.PlungerStates.GetValueByRef(d.ItemId).Movement;
+					movement.StartSpeed = movement.Speed;
+					movement.Speed = (float)(d.End / Speed);
 				}
 			}
 		}
 
-		private void SetMidpointRates(ref PhysicsState state)
-		{
-			var bodies = _unified.Balls;
-			// VPE displacement and orientation integration use midpoint velocities.
-			for (var i = 0; i < bodies.Length; i++) {
-				ref var body = ref bodies.GetElementAsRef(i);
-				ref var ball = ref state.Balls.GetValueByRef(body.Id);
-				if (ball.IsFrozen) continue;
-				ball.Velocity = (float3)((body.StartVelocity + body.Velocity) * (0.5 / Speed));
-				ball.AngularMomentum = (float3)((body.StartSpin + body.Spin) * (ball.Inertia * 0.005));
-			}
-		}
-
-		private void FinishGroup(ref PhysicsState state)
+		private void AdvanceBalls(ref PhysicsState state, float dt)
 		{
 			for (var i = 0; i < _unified.Balls.Length; i++) {
 				ref var body = ref _unified.Balls.GetElementAsRef(i);
-				ref var ball = ref state.Balls.GetValueByRef(body.Id);
-				if (ball.IsFrozen) continue;
+				if (body.InvMass == 0) continue;
+				ref var ball = ref state.Balls.GetValueByEntryIndex(body.Entry);
+				var ds = (float3)((body.StartVelocity + body.Velocity) * (0.5 / Speed)) * dt;
+				ball.Position += ds;
+				ball.EventSqrDistance += math.lengthsq(ds);
+				body.Rotation += (float3)((body.StartSpin + body.Spin) * (0.005 * dt));
 				ball.Velocity = (float3)(body.Velocity / Speed);
 				ball.AngularMomentum = (float3)(body.Spin * (ball.Inertia * 0.01));
 			}
@@ -547,9 +637,10 @@ namespace VisualPinball.Unity
 				ref var c = ref _unified.Current.GetElementAsRef(i);
 				if (c.LoadImpulse <= 0) continue;
 				Counters.Contacts++;
-				ref var ball = ref state.Balls.GetValueByRef(c.BallId);
+				ref var body = ref _unified.Balls.GetElementAsRef(c.A);
+				ref var ball = ref state.Balls.GetValueByEntryIndex(body.Entry);
 				var normal = (float3)c.Normal;
-				var incoming = (float3)(_unified.Balls[c.A].StartVelocity / Speed);
+				var incoming = (float3)(body.StartVelocity / Speed);
 				var speed = (float)c.IncomingSpeed;
 				if (c.B >= 0) {
 					if (!c.Continuing && speed > 0.25f) {
