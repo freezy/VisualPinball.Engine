@@ -37,7 +37,7 @@ namespace VisualPinball.Unity.Test
 
 			internal Rig(bool unified = true, float gravity = 1.8f, bool floor = true, int bat = 0, bool target = false,
 				bool rod = false, bool? sling = null, bool guided = false, float slope = 0, int points = 0, bool curved = false,
-				bool backstop = false, bool? spinner = null, bool? bumper = null)
+				bool backstop = false, bool? spinner = null, bool? bumper = null, bool mesh = false)
 			{
 				_root.SetActive(false);
 				var playfield = _root.AddComponent<PlayfieldComponent>();
@@ -117,7 +117,21 @@ namespace VisualPinball.Unity.Test
 					}
 					if (backstop) {
 						var info = new ColliderInfo { ItemId = 99, ItemType = ItemType.Primitive };
-						colliders.Add(new PointCollider(new float3(-50.3f, 0, 25), info), float4x4.identity);
+						colliders.Add(new PointCollider(new float3(-50.6f, 0, 25), info), float4x4.identity);
+					}
+					if (mesh) {
+						// Diagonal wall and triangle planes intersect the corners of
+						// the swept boxes but lie outside both spheres.
+						for (var i = 0; i < 16; i++) {
+							var info = new ColliderInfo { ItemId = 200 + i, ItemType = ItemType.Primitive };
+							var x = i < 8 ? -25 : 25;
+							var y = 21 + i % 8 * 0.4f;
+							var a = new float2(x + 20, y);
+							var b = new float2(x + 10, y + 10);
+							colliders.Add(new LineCollider(a, b, 0, 50, info));
+							info.ItemId += 16;
+							colliders.Add(new TriangleCollider(new float3(a, 0), new float3(b, 0), new float3(a, 50), info), float4x4.identity);
+						}
 					}
 					for (var i = 0; i < points; i++) {
 						// Mesh vertices in the corners of the swept box, clear of the sphere.
@@ -527,11 +541,12 @@ namespace VisualPinball.Unity.Test
 		[TestCase("curve", 25, 12)]
 		[TestCase("pair", 1, 60)]
 		[TestCase("dense", 1, 60)]
+		[TestCase("mesh", 1, 60)]
 		[TestCase("stack", 20, 8)]
 		[TestCase("bumper", 65, 4)]
 		public void MeasureUnifiedWorkloads(string scenario, int ticks, int repeats)
 		{
-			var pair = scenario == "pair" || scenario == "dense";
+			var pair = scenario == "pair" || scenario == "dense" || scenario == "mesh";
 			var bat = scenario == "held" || scenario == "shot";
 			var curved = scenario == "curve";
 			var band = scenario == "band" || curved;
@@ -539,7 +554,7 @@ namespace VisualPinball.Unity.Test
 			var rest = scenario == "rest";
 			var bumper = scenario == "bumper";
 			using var rig = new Rig(bat: bat ? 1 : 0, guided: band || rest, bumper: bumper ? true : (bool?)null, floor: !band, curved: curved,
-				gravity: band ? 0 : 1.8f, slope: rest ? -6.5f : four && scenario != "level" ? 6.5f : 0, points: scenario == "dense" ? 32 : 0);
+				gravity: band ? 0 : 1.8f, slope: rest ? -6.5f : four && scenario != "level" ? 6.5f : 0, points: scenario == "dense" ? 32 : 0, mesh: scenario == "mesh");
 			if (rest) {
 				rig.Put(new float3(0, 31, 25));
 				rig.Run(500);
@@ -988,6 +1003,21 @@ namespace VisualPinball.Unity.Test
 			Assert.That(ball.Position.z, Is.EqualTo(25).Within(0.01));
 			Assert.That(math.abs(ball.Velocity.z), Is.LessThan(0.02));
 			Assert.That(ball.AngularMomentum.z, Is.InRange(0f, 49.99f));
+		}
+
+		[Test]
+		public void RetainedSweepRespectsReenabledCollider()
+		{
+			using var rig = new Rig(gravity: 0, floor: false, backstop: true);
+			rig.Context.DisabledCollisionItems.Ref.Add(99);
+			rig.Put(new float3(-25.6f, 0, 25));
+			rig.Run(1);
+			Assert.That(rig.Context.PhysicsCycle.Counters.Point, Is.Zero);
+			rig.Context.DisabledCollisionItems.Ref.Remove(99);
+			rig.Put(new float3(-25.6f, 0, 25), new float3(-2, 0, 0));
+			rig.Run(1);
+			Assert.That(rig.Context.PhysicsCycle.Counters.Point, Is.Positive);
+			Assert.That(rig.Ball().Velocity.x, Is.Positive);
 		}
 
 		[Test]

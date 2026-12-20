@@ -206,7 +206,14 @@ namespace VisualPinball.Unity
 				}
 				ClampToMechanismStop(ref dt, stop);
 				dt = math.min(remaining, dt);
-				if (dt > 0 && !StepGroup(ref state, ref dt, releasing)) break;
+				if (dt > 0 && !StepGroup(ref state, ref dt, releasing)) {
+					// Finalize only the already accepted portion of this tick.
+					if (remaining < duration) {
+						_contacts.Clear();
+						RollingPhysics.Observe(ref state, ref _contacts, ref _rollingCandidates, 0, time, _unified.RollingOwners);
+					}
+					break;
+				}
 				if (devices) {
 					PruneContactsAfterHitTime(ref _contacts, dt);
 					// Only the swept device candidates remain in CollisionEvent.
@@ -369,6 +376,7 @@ namespace VisualPinball.Unity
 				if (candidate.Far(ball.Position, reach)) continue;
 				var id = candidate.Id;
 				ref var header = ref colliders.GetHeader(id);
+				if (!colliders.IsKinematic && state.DisabledCollisionItems.Contains(header.ItemId)) continue;
 				if (header.ItemType == ItemType.HitTarget && state.IsInactiveDropTarget(ref colliders, id)) continue;
 				if (!colliders.IsKinematic && header.IsTransformed && (header.Type == ColliderType.Spinner || header.Type == ColliderType.Gate)) {
 					CollectHinge(ref state, ref colliders, in ball, index, id, header.ItemId, header.Type == ColliderType.Spinner, ref dt);
@@ -401,7 +409,20 @@ namespace VisualPinball.Unity
 						}
 					}
 					if (!guide.Sample(ref _unified.BandSegments, in ball, previous, ref sample, out band)) continue;
-				} else if (!sample.Sample(ref colliders, id, in header, ref state, in ball, dt, ref cache.Inverses)) continue;
+				} else {
+					if (colliders.IsKinematic && !header.IsTransformed) cache.KinematicDirty = true;
+					ref var inverses = ref (colliders.IsKinematic ? ref cache.KinematicInverses : ref cache.StaticInverses);
+					if (!sample.Sample(ref colliders, id, in header, ref state, in ball, dt, ref inverses)) {
+						// A rejected arrival or edge test can still supply a lower
+						// bound from the supporting plane of a static face.
+						if (!colliders.IsKinematic && header.IsTransformed && sample.Gap > reach
+							&& (header.Type == ColliderType.Line || header.Type == ColliderType.Triangle)) {
+							candidate.Position = ball.Position;
+							candidate.Gap = sample.Gap;
+						}
+						continue;
+					}
+				}
 				if (!colliders.IsKinematic && !rod && !sample.Bat && header.Type != ColliderType.LineSlingShot) {
 					// Don't use a radial bound on a deformable span or a
 					// non-rigid local transform.
