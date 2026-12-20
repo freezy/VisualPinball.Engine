@@ -46,6 +46,7 @@ namespace VisualPinball.Unity
 		private NativeList<Node> _nodes;
 		private NativeList<Run> _runs;
 		private NativeList<int> _open;
+		private NativeList<double2> _angles;
 		private double2 _corners;
 		private double _lift, _edge, _span;
 		private int _first, _end;
@@ -57,6 +58,7 @@ namespace VisualPinball.Unity
 			_nodes = new NativeList<Node>(16, allocator);
 			_runs = new NativeList<Run>(64, allocator);
 			_open = new NativeList<int>(16, allocator);
+			_angles = new NativeList<double2>(16, allocator);
 		}
 
 		public void Dispose()
@@ -64,6 +66,7 @@ namespace VisualPinball.Unity
 			if (_nodes.IsCreated) _nodes.Dispose();
 			if (_runs.IsCreated) _runs.Dispose();
 			if (_open.IsCreated) _open.Dispose();
+			if (_angles.IsCreated) _angles.Dispose();
 		}
 
 		internal void Begin(double span, double2 posts, double2 corners, double edge, double lift)
@@ -118,9 +121,9 @@ namespace VisualPinball.Unity
 			for (var i = 0; i < _end; i++) {
 				if (i == ball || i == host) continue;
 				var n = _nodes[i];
-				if (math.distance(n.P, p) < n.Radius - 1e-11) return;
+				if (math.distancesq(n.P, p) < Interior(n.Radius)) return;
 			}
-			if (_edge > 0 && math.distance(p, PlatePoint(p)) < _edge - 1e-11) return;
+			if (_edge > 0 && math.distancesq(p, PlatePoint(p)) < Interior(_edge)) return;
 			var sign = host >= 0 && host < 4 ? _nodes[ball].Sign : 1;
 			_nodes.Add(new Node { Type = Kind.Crossing, Ball = ball, Host = host, P = p, Sign = sign, Normal = normal });
 		}
@@ -128,6 +131,7 @@ namespace VisualPinball.Unity
 		private void Intersections()
 		{
 			_end = _nodes.Length;
+			_angles.ResizeUninitialized(_end * (_end - _first));
 			for (var j = _first; j < _end; j++) {
 				var b = _nodes[j];
 				if (_edge > 0 && math.abs(_lift - b.P.y) < b.Radius) {
@@ -139,26 +143,39 @@ namespace VisualPinball.Unity
 							Crossing(j, -1, new double2(x, _lift), new double2(0, 1));
 					}
 				}
-				for (var i = 1; i < _first; i++) {
+				for (var i = 0; i < _end; i++) {
+					var slot = (j - _first) * _end + i;
+					_angles[slot] = new double2(10);
 					var a = _nodes[i];
-					if (a.Radius == 0) continue;
+					if (i == j || a.Radius == 0) continue;
 					var d = b.P - a.P;
-					var l = math.length(d);
-					if (l >= a.Radius + b.Radius || l <= math.abs(a.Radius - b.Radius)) continue;
+					var l2 = math.lengthsq(d);
+					var sum = a.Radius + b.Radius;
+					var diff = a.Radius - b.Radius;
+					if (l2 >= sum * sum || l2 <= diff * diff) continue;
+					var l = math.sqrt(l2);
 					var x = (l * l + a.Radius * a.Radius - b.Radius * b.Radius) / (2 * l);
 					var y = math.sqrt(math.max(0, a.Radius * a.Radius - x * x));
 					for (var k = -1; k <= 1; k += 2) {
 						var offset = (d * x + k * y * Perp(d)) / l;
-						Crossing(j, i, a.P + offset, offset / a.Radius);
+						var p = offset * a.Sign;
+						_angles.GetElementAsRef(slot)[k > 0 ? 1 : 0] = math.atan2(-p.x, p.y);
+						if (i < _first) Crossing(j, i, a.P + offset, offset / a.Radius);
 					}
 				}
 			}
 		}
 
-		private static double Distance(double2 p, double2 a, double2 b)
+		private static double Interior(double radius)
+		{
+			var r = math.max(0, radius - 1e-11);
+			return r * r;
+		}
+
+		private static double DistanceSquared(double2 p, double2 a, double2 b)
 		{
 			var d = b - a;
-			return math.length(p - a - d * math.saturate(math.dot(p - a, d) / math.max(1e-30, math.lengthsq(d))));
+			return math.lengthsq(p - a - d * math.saturate(math.dot(p - a, d) / math.max(1e-30, math.lengthsq(d))));
 		}
 
 		private bool Clear(double2 a, double2 b)
@@ -166,13 +183,13 @@ namespace VisualPinball.Unity
 			for (var i = 0; i < _end; i++) {
 				var n = _nodes[i];
 				if (n.Radius <= 0) continue;
-				if (Distance(n.P, a, b) < n.Radius - 1e-11) return false;
+				if (DistanceSquared(n.P, a, b) < Interior(n.Radius)) return false;
 				if (i < 4 || (a.x - n.P.x) * (b.x - n.P.x) >= 0) continue;
 				var y = math.lerp(a.y, b.y, (n.P.x - a.x) / (b.x - a.x));
 				if (n.Sign * (y - n.P.y) < -n.Radius) return false;
 			}
 			if (_edge <= 0) return true;
-			if (math.distance(a, PlatePoint(a)) < _edge - 1e-11 || math.distance(b, PlatePoint(b)) < _edge - 1e-11) return false;
+			if (math.distancesq(a, PlatePoint(a)) < Interior(_edge) || math.distancesq(b, PlatePoint(b)) < Interior(_edge)) return false;
 			var h = _lift - _edge;
 			if ((a.y - h) * (b.y - h) >= 0) return true;
 			var x = math.lerp(a.x, b.x, (h - a.y) / (b.y - a.y));
@@ -216,15 +233,12 @@ namespace VisualPinball.Unity
 			for (var j = _first; j < _end; j++) {
 				if (j == i) continue;
 				var b = _nodes[j];
-				if (math.distance(mid, b.P) < b.Radius - 1e-11) return false;
-				var d = b.P - c.P;
-				var l = math.length(d);
-				if (l >= c.Radius + b.Radius || l <= math.abs(c.Radius - b.Radius)) continue;
-				var x = (l * l + c.Radius * c.Radius - b.Radius * b.Radius) / (2 * l);
-				var y = math.sqrt(math.max(0, c.Radius * c.Radius - x * x));
-				for (var k = -1; k <= 1; k += 2) {
-					var p = (x * d + k * y * Perp(d)) * c.Sign;
-					var t = Turn(c.Sign, start, math.atan2(-p.x, p.y));
+				if (math.distancesq(mid, b.P) < Interior(b.Radius)) return false;
+				if (i >= _end) continue;
+				var angles = _angles[(j - _first) * _end + i];
+				if (angles.x > math.PI_DBL) continue;
+				for (var k = 0; k < 2; k++) {
+					var t = Turn(c.Sign, start, angles[k]);
 					if (t > 1e-9 && t < arc - 1e-9) return false;
 				}
 			}

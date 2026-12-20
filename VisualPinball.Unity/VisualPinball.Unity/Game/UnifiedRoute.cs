@@ -346,10 +346,27 @@ namespace VisualPinball.Unity
 		// ordered tangent chain. A pinch, an opposite-side owner or a
 		// second obstruction needs the general visibility graph.
 		private static bool NeedsGraph(int root, UnifiedContact* contacts, UnifiedBand* bands,
-			RouteEntry* entries, double fraction, bool moving)
+			RouteEntry* entries, double fraction, bool moving, double lift)
 		{
 			var next = entries[root].Next;
-			if (next >= 0 && (moving || entries[next].Next >= 0)) return true;
+			if (next >= 0 && entries[next].Next >= 0) return true;
+			if (next >= 0 && moving) {
+				if (entries[next].Side < 0 || entries[root].Stops != null) return true;
+				var a = SliceAt(root, contacts, bands, entries, fraction, out _);
+				var b = SliceAt(next, contacts, bands, entries, fraction, out _);
+				// The entire plate lies below both disks. If they are
+				// separate too, the ordered tangent construction is exact.
+				if (math.min(a.y - a.z, b.y - b.z) <= lift) return true;
+				var sum = a.z + b.z;
+				if (math.distancesq(a.xy, b.xy) <= sum * sum) return true;
+				var posts = bands[root].Posts;
+				var left = a.x < b.x ? a : b;
+				var right = a.x < b.x ? b : a;
+				var l = left.z + posts.x;
+				var r = right.z + posts.y;
+				return math.lengthsq(left.xy + new double2(0, posts.x)) < l * l
+					|| math.lengthsq(right.xy - new double2(bands[root].Span, -posts.y)) < r * r;
+			}
 			if (entries[root].Stops == null) return false;
 			if (bands[root].StopCount != 1 || moving) return true;
 			var stop = entries[root].Stops[0];
@@ -432,7 +449,7 @@ namespace VisualPinball.Unity
 			// Multiple obstacles can require an intersection rather than a
 			// common tangent. Retain the tangent chain if the trial geometry
 			// has no feasible path (for example interpenetrating balls).
-			if (NeedsGraph(root, contacts, bands, entries, fraction, moving)
+			if (NeedsGraph(root, contacts, bands, entries, fraction, moving, lift)
 				&& GraphPath(root, contacts, bands, entries, fraction, lift, lever, out var extra, out plateGradient)) return extra;
 			var count = 1;
 			var constrained = bands[root].StopCount > 0 || lift > 0;
