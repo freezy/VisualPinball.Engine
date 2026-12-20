@@ -52,6 +52,7 @@ namespace VisualPinball.Unity
 		public event EventHandler<NoIdCoilEventArgs> CoilStatusChanged;
 
 		private int _switchColliderId;
+		private bool _unifiedJet;
 
 		public BumperApi(GameObject go, Player player, PhysicsEngine physicsEngine) : base(go, player, physicsEngine)
 		{
@@ -79,6 +80,10 @@ namespace VisualPinball.Unity
 				var physicsMaterialData = ColliderComponent.GetPhysicsMaterialData();
 				PhysicsEngine.MutateState((ref PhysicsState state) => {
 					ref var bumperState = ref state.BumperStates.GetValueByRef(ItemId);
+					if (_unifiedJet) {
+						bumperState.Jet.Fire();
+						return;
+					}
 					bumperState.RingAnimation.IsHit = true;
 
 					var idsOfBallsInColl = state.InsideOfs.GetIdsOfBallsInsideItem(ItemId);
@@ -152,6 +157,7 @@ namespace VisualPinball.Unity
 			var height = MainComponent.Position.z;
 			var switchCollider = new CircleCollider(new float2(0), MainComponent.Radius, height, height + 100f, GetColliderInfo(), ColliderType.Bumper);
 			var rigidCollider = new CircleCollider(new float2(0), MainComponent.Radius * 0.5f, height, height + 100f, GetColliderInfo(), ColliderType.Circle);
+			_unifiedJet = colliders.Unified && CircleCollider.IsTransformable(translateWithinPlayfieldMatrix);
 			_switchColliderId = colliders.Add(switchCollider, translateWithinPlayfieldMatrix);
 			colliders.Add(rigidCollider, translateWithinPlayfieldMatrix);
 		}
@@ -181,7 +187,7 @@ namespace VisualPinball.Unity
 				}
 			} else {
 				Hit?.Invoke(this, new HitEventArgs(ballId));
-				PhysicsEngine.MutateState((ref PhysicsState state) => {
+				if (!_unifiedJet) PhysicsEngine.MutateState((ref PhysicsState state) => {
 					ref var bumperState = ref state.BumperStates.GetValueByRef(ItemId);
 					bumperState.SkirtAnimation.HitEvent = true;
 					bumperState.RingAnimation.IsHit = true;

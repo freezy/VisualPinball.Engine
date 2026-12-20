@@ -66,14 +66,20 @@ namespace VisualPinball.Unity
 		{
 			_startSpeed = Velocity;
 			if (!Active) return;
-			var from = (Travel - Position) / Bobbin + Offset;
 			var dx = math.clamp(Velocity * h, -Position, Travel - Position);
+			var force = Coil(Travel - Position, dx, _remaining > 0, ref _current, h);
+			_remaining = math.max(0, _remaining - h);
+			Velocity += h * InverseMass * (force - 0.3 - 61.9 * Position - 0.001 * Velocity / (Arm * Arm));
+		}
+
+		// AE-23-800 winding, shared with the bumper ring.
+		internal static double Coil(double gap, double dx, bool powered, ref double current, double h)
+		{
+			var from = gap / Bobbin + Offset;
 			var to = from - dx / Bobbin;
 			var inductance = (A + 0.5 * B * (1 / from + 1 / to)) * 0.001;
 			var chord = B / (35.3 * from * to);
-			var force = UnifiedFlipper.OverLoop(3.769, chord, inductance, dx, _remaining > 0 ? 28 : 0, ref _current, h);
-			_remaining = math.max(0, _remaining - h);
-			Velocity += h * InverseMass * (force - 0.3 - 61.9 * Position - 0.001 * Velocity / (Arm * Arm));
+			return UnifiedFlipper.OverLoop(3.769, chord, inductance, dx, powered ? 28 : 0, ref current, h);
 		}
 
 		internal void Advance(double h)

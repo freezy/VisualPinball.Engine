@@ -37,7 +37,7 @@ namespace VisualPinball.Unity.Test
 
 			internal Rig(bool unified = true, float gravity = 1.8f, bool floor = true, int bat = 0, bool target = false,
 				bool rod = false, bool? sling = null, bool guided = false, float slope = 0, int points = 0, bool curved = false,
-				bool backstop = false, bool? spinner = null)
+				bool backstop = false, bool? spinner = null, bool? bumper = null)
 			{
 				_root.SetActive(false);
 				var playfield = _root.AddComponent<PlayfieldComponent>();
@@ -93,6 +93,13 @@ namespace VisualPinball.Unity.Test
 					}
 					Context.PhysicsCycle = new PhysicsCycle(Allocator.Persistent, unified);
 					var firstBand = colliders.Lookups.Length;
+					if (bumper.HasValue) {
+						var info = new ColliderInfo { ItemId = 8, ItemType = ItemType.Bumper, FireEvents = true };
+						var radius = (float)(0.03175 / UnifiedContactLaw.Length);
+						colliders.Add(new CircleCollider(default, radius, 0, 100, info, ColliderType.Bumper), float4x4.identity);
+						colliders.Add(new CircleCollider(default, radius / 2, 0, 100, info), float4x4.identity);
+						Context.BumperStates.Ref[8] = new BumperState { IsSwitchWiredToCoil = bumper.Value };
+					}
 					if (spinner.HasValue) {
 						colliders.Bands = Context.PhysicsCycle.Bands;
 						var info = new ColliderInfo { ItemId = 7, ItemType = spinner.Value ? ItemType.Spinner : ItemType.Gate, FireEvents = true };
@@ -521,6 +528,7 @@ namespace VisualPinball.Unity.Test
 		[TestCase("pair", 1, 60)]
 		[TestCase("dense", 1, 60)]
 		[TestCase("stack", 20, 8)]
+		[TestCase("bumper", 65, 4)]
 		public void MeasureUnifiedWorkloads(string scenario, int ticks, int repeats)
 		{
 			var pair = scenario == "pair" || scenario == "dense";
@@ -529,7 +537,8 @@ namespace VisualPinball.Unity.Test
 			var band = scenario == "band" || curved;
 			var four = pair || scenario == "level" || scenario == "rolling";
 			var rest = scenario == "rest";
-			using var rig = new Rig(bat: bat ? 1 : 0, guided: band || rest, floor: !band, curved: curved,
+			var bumper = scenario == "bumper";
+			using var rig = new Rig(bat: bat ? 1 : 0, guided: band || rest, bumper: bumper ? true : (bool?)null, floor: !band, curved: curved,
 				gravity: band ? 0 : 1.8f, slope: rest ? -6.5f : four && scenario != "level" ? 6.5f : 0, points: scenario == "dense" ? 32 : 0);
 			if (rest) {
 				rig.Put(new float3(0, 31, 25));
@@ -557,6 +566,9 @@ namespace VisualPinball.Unity.Test
 					} else if (bat) {
 						rig.Put(new float3(scenario == "held" ? 0 : 42, -95, 25));
 						Power(rig, true);
+					} else if (bumper) {
+						rig.Context.BumperStates.Ref[8] = new BumperState { IsSwitchWiredToCoil = true };
+						rig.Put(new float3(85, 0, 25), new float3(-18, 0, 0));
 					} else if (!rest) {
 						for (var id = 1; id <= 3; id++) rig.Put(new float3(0, 0, 50 * id - 25), id: id);
 					}
@@ -576,6 +588,7 @@ namespace VisualPinball.Unity.Test
 			var ball = rig.Ball();
 			Assert.That(math.all(math.isfinite(ball.Velocity)));
 			if (pair) Assert.That(ball.Velocity.x, Is.LessThan(-20));
+			if (bumper) Assert.That(ball.Velocity.x, Is.GreaterThan(7f));
 			if (rest) Assert.That(ball.Position.y, Is.EqualTo(30.9144f).Within(0.001f));
 			if (scenario == "shot") Assert.That(ball.Velocity.x, Is.GreaterThan(25));
 			TestContext.WriteLine($"PERF {scenario} {samples[3]:F3} [{samples[0]:F3},{samples[6]:F3}] steps={cycle.Counters.Iterations} visits={cycle.Counters.BroadPhaseVisits} hits={cycle.Counters.HitTests} rounds={cycle.UnifiedRounds} halvings={cycle.UnifiedHalvings} history={rig.Context.Rolling.Balls[1].History.Length} pos={ball.Position} velocity={ball.Velocity}");
@@ -638,6 +651,67 @@ namespace VisualPinball.Unity.Test
 			var plus = UnifiedPlunger.StoredChord(x, dx + 1e-7, out _);
 			var minus = UnifiedPlunger.StoredChord(x, dx - 1e-7, out _);
 			Assert.That(slope, Is.EqualTo((plus - minus) / 2e-7).Within(1e-5));
+		}
+
+		// BumperGroup::Part with a 40 ms pulse, g.z = -9.7155 m/s².
+		[TestCase(5, 0.000222674, 0.150006231)]
+		[TestCase(10, 0.001883928, 0.534627198)]
+		[TestCase(15, 0.005768438, 1.047753056)]
+		[TestCase(20, 0.009516765, -0.097752583)]
+		[TestCase(40, 0.010, 0)]
+		[TestCase(60, 0.009019906, -0.163181907)]
+		[TestCase(90, 0.000216883, 0.158893248)]
+		public void RingPulseMatchesFork(int ms, double drop, double speed)
+		{
+			var jet = new UnifiedBumper();
+			jet.Build(0.03175);
+			jet.Fire();
+			for (var i = 0; i < ms; i++) {
+				var left = 0.1f;
+				while (left > 1e-7f) {
+					var step = left;
+					jet.LimitStep(ref step);
+					jet.FreeRing(step * 0.01, -9.7155);
+					left -= step;
+				}
+			}
+			TestContext.WriteLine($"ring {ms} {jet.Drop} {jet.Rate} {jet.Current}");
+			Assert.That(jet.Drop, Is.EqualTo(drop).Within(0.000001));
+			Assert.That(jet.Rate, Is.EqualTo(speed).Within(0.0005));
+		}
+
+		[TestCase(true)]
+		[TestCase(false)]
+		public void BumperSkirtClosesBeforeRingStrikes(bool wired)
+		{
+			using var rig = new Rig(bumper: wired);
+			rig.Put(new float3(85, 0, 25), new float3(-18, 0, 0));
+			var closed = false;
+			for (var i = 1; i <= 65; i++) {
+				rig.Run(1);
+				var jet = rig.Context.BumperStates.Ref[8].Jet;
+				closed |= jet.Closed;
+
+				if (!wired) Assert.That(jet.Current, Is.Zero);
+			}
+			Assert.That(closed, Is.True);
+			Assert.That(rig.Context.BumperStates.Ref[8].Jet.Closed, Is.False);
+			// C++ Group::Step with a 7.5 µs ceiling and both bumper profiles.
+			Assert.That(rig.Ball().Velocity.x, Is.EqualTo(wired ? 10.56f : 5.5688f).Within(0.5f));
+			Assert.That(rig.Ball().Position.x, Is.EqualTo(wired ? 114.28f : 96.194f).Within(2f));
+		}
+
+		[Test]
+		public void OppositeBallsShareOneSkirt()
+		{
+			using var rig = new Rig(bumper: true);
+			rig.Put(new float3(0, 85, 25), new float3(0, -18, 0));
+			rig.Put(new float3(0, -85, 25), new float3(0, 18, 0), 2);
+			rig.Run(16);
+			var jet = rig.Context.BumperStates.Ref[8].Jet;
+			Assert.That(math.length(jet.Tilt), Is.LessThan(1e-6));
+			Assert.That(jet.Current, Is.Zero);
+			Assert.That(rig.Ball().Velocity.y, Is.EqualTo(-rig.Ball(2).Velocity.y).Within(0.001f));
 		}
 
 		[Test]

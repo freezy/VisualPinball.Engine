@@ -80,6 +80,9 @@ namespace VisualPinball.Unity
 		internal static UnifiedContactLaw Hinge(double radius)
 			=> new(radius, 100e9, 0.3, 0.3, 0.05, 0, 0, 6021252.404);
 
+		internal static UnifiedContactLaw BumperRing(double radius)
+			=> new(radius, 200e9 / (2 * (1 - 0.3 * 0.3)), 0, 0.35, 0.05, 0, 0, 716988.2026);
+
 		// AutoPlunger::Part::Build, steel tine against an 80 g ball.
 		internal static UnifiedContactLaw Fork(double radius)
 			=> new(radius, 200e9 / (2 * (1 - 0.3 * 0.3)), 0, 0.35, 0.05, 0, 0, 4155260.78206);
