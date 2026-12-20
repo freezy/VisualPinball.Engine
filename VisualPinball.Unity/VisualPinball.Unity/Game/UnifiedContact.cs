@@ -261,7 +261,6 @@ namespace VisualPinball.Unity
 	{
 		internal double3 Force, Moment, ForceSlope, MomentSlope;
 		internal double3x3 SlipSlope, SpinSlope;
-		internal double PlateForce, PlateSlope;
 	}
 
 	internal struct UnifiedContact
@@ -269,13 +268,13 @@ namespace VisualPinball.Unity
 		internal int A, B, BallId, OtherId, ColliderId, ItemId;
 		internal bool Kinematic, Bat, Rod, Continuing, Used;
 		internal bool Hinge, Spinner, Ring, Skirt, Disc;
-		internal bool Linear => Rod || Ring;
+		internal bool Linear => Rod || Ring || Plate;
 		internal bool Rotating => Bat || Hinge || Disc;
 		internal double StartLinearSpeed;
 		internal int SlingIndex;
 		internal int BandIndex; // one-based in the current contact buffer
 		internal int Route; // one-based contact leading a shared cord
-		internal double BandWeight, BandSpan, PlatePosition;
+		internal bool Plate;
 		internal double3 Normal, SurfaceVelocity, Lever, Axis;
 		internal double Depth, IncomingSpeed, InverseDriveMass, StartOmega;
 		private double _zero;
@@ -308,17 +307,10 @@ namespace VisualPinball.Unity
 		// Each Newton evaluation starts from the accepted patch. Writing a
 		// trial here never changes the last accepted contact buffer.
 		internal UnifiedResponse Evaluate(double end, double3 normal, double3 slip, double3 spin,
-			double mass, double tangentMass, double radius, double h, double plateEnd, double plateStart, ref UnifiedFrictionEdge edge)
+			double mass, double tangentMass, double radius, double h, ref UnifiedFrictionEdge edge)
 		{
 			var load = Law.Load(in Start, Depth, end, mass, h);
 			var response = new UnifiedResponse();
-			if (SlingIndex > 0) {
-				var plate = Law.NormalLoad(new UnifiedContactLaw.Start(in Law, plateStart), plateStart, plateEnd, mass, h, out var plateSlope);
-				UnifiedSling.BandLoad(BandSpan, BandWeight, Depth, end, h, out load.Normal, out load.Slope);
-				response.PlateForce = plate;
-				response.PlateSlope = plateSlope;
-				load.Normal += plate;
-			}
 			LoadImpulse = h * load.Normal;
 			Patch = Initial;
 			if (LoadImpulse <= 0 && load.Mean.y <= 0) {

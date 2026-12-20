@@ -32,7 +32,7 @@ namespace VisualPinball.Unity
 		internal float EffectiveRadius;
 		internal bool Bat;
 		internal bool BatTop;
-		internal float BandWeight;
+		internal float Station;
 
 		private bool Radial(float3 offset, float radius, float surfaceRadius = 0)
 		{
@@ -141,7 +141,7 @@ namespace VisualPinball.Unity
 			if (!SampleLocal(ref colliders, id, in header, ref state, point, travel, ball.Radius)) return false;
 			if (local) {
 				Normal = math.normalizesafe(math.rotate(matrix, Normal));
-				if (Bat || header.Type == ColliderType.Plunger) {
+				if (Bat || header.Type == ColliderType.Plunger || header.Type == ColliderType.LineSlingShot) {
 					Pivot = math.transform(matrix, Pivot);
 					Axis = math.normalizesafe(math.rotate(matrix, Axis));
 				}
@@ -178,7 +178,8 @@ namespace VisualPinball.Unity
 					if (!Flat(new float3(p.xy - line.V1, 0), new float3(line.Normal, 0), radius)) return false;
 					var edge = line.V2 - line.V1;
 					var t = math.dot(p.xy - line.V1, edge) / math.max(1e-12f, math.lengthsq(edge));
-					BandWeight = 4 * t * (1 - t);
+					Station = t;
+					Axis = new float3(math.normalizesafe(edge), 0);
 					return t >= 0 && t <= 1 && p.z >= line.ZLow - radius * 0.5f && p.z <= line.ZHigh + radius * 0.5f;
 				}
 				case ColliderType.Line: {

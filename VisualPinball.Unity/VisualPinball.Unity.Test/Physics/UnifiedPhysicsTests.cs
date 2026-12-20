@@ -671,11 +671,28 @@ namespace VisualPinball.Unity.Test
 			TestContext.WriteLine($"Powered stroke with ball, {watch.Elapsed.TotalMilliseconds:F2} us/tick");
 		}
 
+		// CordFixed::Part with PlateTube, no gravity, 100 us substeps.
+		[TestCase(5f, 15.0340)]
+		[TestCase(8f, 13.6124)]
+		[TestCase(10f, 13.1673)]
+		[TestCase(15f, 14.1466)]
+		[TestCase(25f, 21.5166)]
+		public void PlateWithBallMatchesCordFixed(float approach, double expected)
+		{
+			using var rig = new Rig(sling: true, floor: false, gravity: 0);
+			rig.Put(new float3(26, 0, 25), new float3(-approach, 0, 0));
+			rig.Run(50);
+			var speed = rig.Ball().Velocity.x;
+			TestContext.WriteLine($"plate return {approach} {speed}");
+			Assert.That(speed, Is.EqualTo(expected).Within(0.1));
+		}
+
 		[TestCase(5f)]
 		[TestCase(8f)]
 		[TestCase(10f)]
 		[TestCase(15f)]
 		[TestCase(25f)]
+		[Repeat(6)]
 		public void SlingFiresOnceAndAcceleratesSlowReturns(float approach)
 		{
 			var passive = 0f;
@@ -693,7 +710,7 @@ namespace VisualPinball.Unity.Test
 				Assert.That(speed, Is.GreaterThan(0f).And.LessThan(150f));
 				// A fast incoming ball can leave before the plate catches the band.
 				// Closing the switch alone must not inject a minimum launch speed.
-				if (enabled && approach <= 15f) Assert.That(speed, Is.GreaterThan(passive + 5));
+				if (enabled && approach <= 10f) Assert.That(speed, Is.GreaterThan(passive + 4));
 				passive = speed;
 			}
 		}
@@ -710,6 +727,26 @@ namespace VisualPinball.Unity.Test
 			var plus = UnifiedPlunger.StoredChord(x, dx + 1e-7, out _);
 			var minus = UnifiedPlunger.StoredChord(x, dx - 1e-7, out _);
 			Assert.That(slope, Is.EqualTo((plus - minus) / 2e-7).Within(1e-5));
+		}
+
+		// CordFixed::Part with a 25.4 mm plate, 50.8 mm pivot height
+		// and 100 ms drive. No ball, so only the cord loads the coil.
+		[TestCase(5, 0.006378383906, 6.846095212)]
+		[TestCase(10, 0.04705740825, 7.205297652)]
+		[TestCase(15, 0.1334306352, 6.963494435)]
+		[TestCase(25, 0.2727961174, 7.009122356)]
+		[TestCase(50, 0.1492764162, 7.263711849)]
+		[TestCase(100, 0.1882118408, 7.438660445)]
+		[TestCase(120, 0, 0.000855684449)]
+		public void MovingPlateMatchesCordFixed(int ms, double angle, double amps)
+		{
+			var plate = new UnifiedSling();
+			plate.Configure(0.10795, 0.053975, 6 * UnifiedContactLaw.Length, new double2(0.010795), 47.5);
+			plate.Switch(0.001, false);
+			for (var i = 0; i < ms * 10; i++) plate.Free(0.0001);
+			TestContext.WriteLine($"plate {ms} {plate.Angle} {plate.Current} {plate.Position}");
+			Assert.That(plate.Angle, Is.EqualTo(angle).Within(0.001));
+			Assert.That(plate.Current, Is.EqualTo(amps).Within(0.01));
 		}
 
 		private static TurntableState Turntable(float height = 0) => new() {

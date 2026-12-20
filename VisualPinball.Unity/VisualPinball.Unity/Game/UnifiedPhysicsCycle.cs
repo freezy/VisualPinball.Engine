@@ -103,6 +103,7 @@ namespace VisualPinball.Unity
 			var bodies = _unified.Balls;
 			var flippers = _unified.Flippers;
 			var slings = _unified.Slings;
+			UpdateSlingSwitches(ref state);
 			var releasing = false;
 			if (!state.BumperStates.IsEmpty) {
 				using var jets = state.BumperStates.GetEnumerator();
@@ -165,9 +166,6 @@ namespace VisualPinball.Unity
 						ref var rod = ref rods.Current.Value;
 						if (UnifiedPlunger.Released(in rod)) UnifiedPlunger.LimitStep(in rod, ref dt);
 					}
-				}
-				for (var i = 0; i < slings.Length; i++) {
-					if (slings.GetElementAsRef(i).Active) dt = math.min(dt, 0.02f);
 				}
 				if (!state.BumperStates.IsEmpty) {
 					using var jets = state.BumperStates.GetEnumerator();
@@ -233,8 +231,8 @@ namespace VisualPinball.Unity
 				}
 				if (dt > 0) {
 					lastStep = dt;
-					PublishContacts(ref state);
-					UpdateSlingSwitches(ref state);
+					for (var i = 0; i < slings.Length; i++) slings.GetElementAsRef(i).Compression = 0;
+					PublishContacts(ref state, dt * 0.01);
 					time += dt * 0.01;
 					RollingPhysics.Observe(ref state, ref _contacts, ref _rollingCandidates, dt, time,
 						_unified.RollingOwners, finish: remaining - dt < 1e-8f);
@@ -283,7 +281,7 @@ namespace VisualPinball.Unity
 		private bool StepGroup(ref PhysicsState state, ref float dt, bool releasing)
 		{
 			ref var solver = ref _unified.Newton;
-			if (solver.Bands.Length > 0) solver.RouteBands(ref _unified.Balls, ref _unified.Current, ref _unified.PreviousBands);
+			if (solver.Bands.Length > 0) solver.RouteBands(ref _unified.Balls, ref _unified.Current, ref _unified.PreviousBands, ref _unified.Slings);
 			while (true) {
 				PrepareDrives(ref state, dt * 0.01);
 				if (solver.Solve(ref _unified.Balls, ref _unified.Current, dt * 0.01)) break;
@@ -318,7 +316,10 @@ namespace VisualPinball.Unity
 				}
 			}
 			for (var i = 0; i < slings.Length; i++) {
-				if (!Predicted(0, i + 1)) slings.GetElementAsRef(i).Drive(dt * 0.01);
+				ref var plate = ref slings.GetElementAsRef(i);
+				if (!plate.Active || Predicted(0, i + 1)) continue;
+				var steps = (int)math.ceil(dt * 50);
+				for (var k = 0; k < steps; k++) plate.Free(dt * 0.01 / steps);
 			}
 			if (!state.TurntableStates.IsEmpty) {
 				using var discs = state.TurntableStates.GetEnumerator();
@@ -329,7 +330,6 @@ namespace VisualPinball.Unity
 			}
 			CommitDrives(ref state, dt * 0.01);
 			if (!state.BumperStates.IsEmpty) AdvanceBumpers(ref state, dt * 0.01);
-			for (var i = 0; i < slings.Length; i++) slings.GetElementAsRef(i).Advance(dt * 0.01);
 			AdvanceBalls(ref state, dt);
 			AdvanceMechanisms(ref state, dt);
 			return true;
@@ -487,18 +487,22 @@ namespace VisualPinball.Unity
 						slot = SlingIndex(id, colliders.IsKinematic, true);
 					}
 					ref var plate = ref _unified.Slings.GetElementAsRef(slot);
-					contact.SlingIndex = slot + 1;
-					contact.StartLinearSpeed = plate.Velocity;
-					contact.BandWeight = sample.BandWeight;
-					ref var line = ref colliders.LineSlingShot(id);
-					contact.BandSpan = math.distance(line.V1, line.V2) * Length;
-					contact.InverseDriveMass = plate.Position > 0 ? UnifiedSling.InverseMass : 0;
-					var extension = plate.Position * sample.BandWeight - UnifiedSling.Gap;
-					contact.Depth += math.max(0, extension);
-					if (extension >= 0) contact.IncomingSpeed += plate.Velocity * sample.BandWeight / Speed;
-					type = ItemType.Rubber;
-					if (!Near(ref contact, type, ref dt)) continue;
-					contact.Depth -= math.max(0, extension);
+					if (plate.Span == 0) {
+						ref var line = ref colliders.LineSlingShot(id);
+						var span = math.distance(line.V1, line.V2) * Length;
+						if (span < 0.001) continue;
+						// A standalone wall defines the outside edge of the rubber.
+						// Without a guide, use the nominal ring section and tension.
+						plate.Configure(span, 0.5 * span, 6 * Length, new double2(20 * Length), 47.5);
+					}
+					var r = ball.Radius * Length + plate.Radius;
+					band = new UnifiedBand {
+						Span = plate.Span, Station = sample.Station * plate.Span, Radius = r, StartSlice = r,
+						Tension = plate.Tension, EA = plate.EA, Posts = plate.Posts, Tangent = sample.Axis,
+						Up = math.cross((double3)sample.Axis, contact.Normal)
+					};
+					CollectPlate(ref contact, ref band, slot, ref dt);
+					continue;
 				} else if (!Near(ref contact, type, ref dt)) {
 					continue;
 				}
@@ -524,6 +528,43 @@ namespace VisualPinball.Unity
 				PhysicsStaticNarrowPhase.TestCandidates(ref colliders, ref ball, ref _sortedColliders, ref _contacts, ref state, ref Counters);
 			}
 			return _sortedColliders.Length > 0;
+		}
+
+		private void CollectPlate(ref UnifiedContact c, ref UnifiedBand band, int slot, ref float dt)
+		{
+			ref var plate = ref _unified.Slings.GetElementAsRef(slot);
+			if (plate.Active && -c.Depth < 0.02 + math.max(c.IncomingSpeed, 0) * dt * Length) dt = math.min(dt, 0.02f);
+			var lift = plate.Lift(plate.Angle, out var lever);
+			var tile = math.clamp(band.Station, plate.Corners.x, plate.Corners.y);
+			var dx = band.Station - tile;
+			var y = band.StartSlice - c.Depth - lift + plate.Edge;
+			var distance = math.sqrt(dx * dx + y * y);
+			var across = distance - plate.Edge;
+			var size = math.sqrt(across * across + band.Height * band.Height);
+			var gap = size - band.Radius;
+			var speed = c.IncomingSpeed + plate.Rate * lever / Speed;
+			// A lifted span can meet a ball beyond the original line.
+			if (!Near((float)((-c.Depth - math.max(0, lift)) / Length), (float)math.max(c.IncomingSpeed, speed), ref dt)) return;
+			dt = math.min(dt, 0.01f);
+			c.SlingIndex = slot + 1;
+			c.InverseDriveMass = plate.Active ? 1 / plate.Inertia : 0;
+			var face = c;
+			c.BandIndex = _unified.Newton.Bands.Length + 1;
+			_unified.Newton.Bands.Add(band);
+			AddContact(ref c);
+
+			// CordFixed::PlateTube, a rubber-backed face with round corners.
+			if (!Near((float)(gap / Length), (float)speed, ref dt)) return;
+			face.Plate = true;
+			face.Axis = c.Normal * lever;
+			face.Depth = -gap;
+			face.StartLinearSpeed = plate.Rate;
+			face.IncomingSpeed = speed;
+			var direction = math.normalizesafe(c.Normal * y + band.Tangent * dx, c.Normal);
+			face.Normal = math.normalizesafe(direction * across + band.Up * band.Height, c.Normal);
+			var radius = band.Radius - plate.Radius;
+			face.Law = UnifiedContactLaw.Ring(radius, plate.Radius);
+			AddContact(ref face);
 		}
 
 		private void CollectRaisedDiscs(ref PhysicsState state, in BallState ball, int index, ref float dt)
@@ -733,7 +774,7 @@ namespace VisualPinball.Unity
 			for (var j = _unified.Current.Length - 1; j >= 0; j--) {
 				ref var other = ref _unified.Current.GetElementAsRef(j);
 				if (other.A != c.A) break;
-				if (other.B == c.B && other.Ring == c.Ring && other.Skirt == c.Skirt && other.ItemId == c.ItemId && other.Kinematic == c.Kinematic && c.SlingIndex == other.SlingIndex
+				if (other.B == c.B && other.Plate == c.Plate && other.Ring == c.Ring && other.Skirt == c.Skirt && other.ItemId == c.ItemId && other.Kinematic == c.Kinematic && c.SlingIndex == other.SlingIndex
 					&& math.dot(c.Normal, other.Normal) > 0.9999 && math.abs(c.Depth - other.Depth) < 1e-5) return;
 			}
 			var match = -1;
@@ -741,7 +782,7 @@ namespace VisualPinball.Unity
 			for (var j = 0; j < _unified.Previous.Length; j++) {
 				ref var last = ref _unified.Previous.GetElementAsRef(j);
 				if (last.BallId != c.BallId || last.OtherId != c.OtherId || last.ItemId != c.ItemId
-					|| last.Ring != c.Ring || last.Skirt != c.Skirt || last.Kinematic != c.Kinematic || last.SlingIndex != c.SlingIndex || last.Used) continue;
+					|| last.Plate != c.Plate || last.Ring != c.Ring || last.Skirt != c.Skirt || last.Kinematic != c.Kinematic || last.SlingIndex != c.SlingIndex || last.Used) continue;
 				var dot = math.dot(last.Normal, c.Normal);
 				if (dot <= alignment) continue;
 				match = j;
@@ -775,7 +816,6 @@ namespace VisualPinball.Unity
 				ref var c = ref _unified.Current.GetElementAsRef(i);
 				c.Drive = -1;
 				if (!(c.Rotating || c.Linear || c.Skirt || c.SlingIndex > 0)) continue;
-				if (c.SlingIndex > 0) c.PlatePosition = _unified.Slings.GetElementAsRef(c.SlingIndex - 1).Position;
 				if (c.InverseDriveMass == 0 && !c.Rod) continue;
 				for (var j = 0; j < drives.Length; j++) {
 					ref var existing = ref drives.GetElementAsRef(j);
@@ -835,9 +875,9 @@ namespace VisualPinball.Unity
 					d.Free = d.Start;
 				} else {
 					d.PlatePrediction = _unified.Slings[c.SlingIndex - 1];
-					d.PlatePrediction.Drive(h);
-					d.Mass = 1 / UnifiedSling.InverseMass;
-					d.Free = d.PlatePrediction.Velocity;
+					d.Mass = d.PlatePrediction.Inertia;
+					d.Reach = UnifiedSling.Arm;
+					d.Start = d.Free = d.PlatePrediction.Rate;
 				}
 				c.Drive = drives.Length;
 				drives.Add(d);
@@ -872,7 +912,7 @@ namespace VisualPinball.Unity
 					d.BatPrediction.Accept(in d.BatTrial, ref state);
 					_unified.Flippers[d.BatIndex] = d.BatPrediction;
 				} else if (d.SlingIndex > 0) {
-					d.PlatePrediction.Velocity = d.End;
+					d.PlatePrediction.Accept(in d.PlateTrial, h);
 					_unified.Slings[d.SlingIndex - 1] = d.PlatePrediction;
 				} else {
 					ref var movement = ref state.PlungerStates.GetValueByRef(d.ItemId).Movement;
@@ -898,7 +938,7 @@ namespace VisualPinball.Unity
 			}
 		}
 
-		private void PublishContacts(ref PhysicsState state)
+		private void PublishContacts(ref PhysicsState state, double h)
 		{
 			for (var i = 0; i < _unified.Current.Length; i++) {
 				ref var c = ref _unified.Current.GetElementAsRef(i);
@@ -927,10 +967,16 @@ namespace VisualPinball.Unity
 				var hit = new CollisionEventData { HitNormal = normal, HitDistance = (float)(-c.Depth / Length), IsContact = true };
 				hit.SetCollider(c.ColliderId, c.Kinematic);
 				_contacts.Add(new ContactBufferElement(c.BallId, hit));
-				if (c.SlingIndex > 0) {
+				if (c.SlingIndex > 0 && !c.Plate) {
+					// CycleBegin samples the last accepted position. Using the
+					// start of this substep can delay the pulse by a full tick.
 					ref var plate = ref _unified.Slings.GetElementAsRef(c.SlingIndex - 1);
-					if (c.Depth * c.BandWeight > plate.Compression) {
-						plate.Compression = c.Depth * c.BandWeight;
+					ref var band = ref _unified.Newton.Bands.GetElementAsRef(c.BandIndex - 1);
+					var d = h * (0.5 * (body.StartVelocity + body.Velocity) - c.SurfaceVelocity);
+					var compression = c.Depth - math.dot(d, c.Normal)
+						+ band.Slice(band.Height + math.dot(d, band.Up)) - band.StartSlice;
+					if (compression > plate.Compression) {
+						plate.Compression = compression;
 						plate.BallId = c.BallId;
 					}
 				}

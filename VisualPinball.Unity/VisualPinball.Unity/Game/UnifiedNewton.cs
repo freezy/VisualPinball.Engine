@@ -41,6 +41,7 @@ namespace VisualPinball.Unity
 		internal double Angle;
 		internal double3 Gravity;
 		internal UnifiedSling PlatePrediction;
+		internal UnifiedSling.Trial PlateTrial;
 		internal double Start, Free, End, Mass, Reach;
 	}
 
@@ -424,18 +425,18 @@ namespace VisualPinball.Unity
 			}
 			if (c.BandIndex == 0 && !c.Law.InRange(end)) return false;
 			var half = c.BandIndex > 0 ? 0 : 0.5 * math.max(0, mid);
+			// The slip reversal search must use the same arm as this
+			// trial. The edge buffer is reused across unrelated contacts.
+			edge.Depth = half;
 			var ra = -(a.Radius - half) * n;
 			var rb = pair ? (b.Radius - half) * n : double3.zero;
 			var u = v + math.cross(w, ra) - math.cross(wb, rb);
 			var slip = u - math.dot(u, n) * n;
-			var plateStart = c.Depth - UnifiedSling.Gap + c.BandWeight * c.PlatePosition;
-			var plateEnd = plateStart + (end - c.Depth) + c.BandWeight * q * h;
-			edge.Depth = half;
 			var result = c.Route > 0
 				? routes[c.BandIndex - 1].Response(ref bands[c.BandIndex - 1], n, v, w, a.Radius, h, out c.LoadImpulse)
 				: c.BandIndex > 0
 				? bands[c.BandIndex - 1].Evaluate(c.Depth, end, h, n, v, w - wb, a.Radius, out c.LoadImpulse)
-				: c.Evaluate(end, n, slip, w - wb, 1 / inv, 1 / invT, a.Radius, h, plateEnd, plateStart, ref edge);
+				: c.Evaluate(end, n, slip, w - wb, 1 / inv, 1 / invT, a.Radius, h, ref edge);
 			if (c.LoadImpulse == 0 && !edge.Active) return true;
 
 			var ia = a.Offset;
@@ -451,13 +452,13 @@ namespace VisualPinball.Unity
 			} else if (drive != null) {
 				if (c.Rod || c.Hinge) drive->Reaction -= result.Force;
 				rows.Step[drive->Offset] += h * (math.dot(driveV, result.Force)
-					+ math.dot(driveW, result.Moment) - c.BandWeight * result.PlateForce);
+					+ math.dot(driveW, result.Moment));
 			}
 			if (!jacobian) return true;
 
 			var factor = -0.5 * h;
 			var depth = -h * nEnd;
-			var df = UnifiedPatch.Outer(result.ForceSlope + n * result.PlateSlope, depth) - result.SlipSlope;
+			var df = UnifiedPatch.Outer(result.ForceSlope, depth) - result.SlipSlope;
 			var dm = UnifiedPatch.Outer(result.MomentSlope, depth);
 			var ca = Arm(ra);
 			// On a fixed face the angular columns never change normal depth.
@@ -500,8 +501,7 @@ namespace VisualPinball.Unity
 				}
 			} else if (drive != null) {
 				var j = drive->Offset;
-				var dp = h * result.PlateSlope * c.BandWeight;
-				var force = math.mul(df, driveV) + n * dp;
+				var force = math.mul(df, driveV);
 				var moment = math.mul(dm, driveV) - math.mul(result.SpinSlope, driveW);
 				var torque = math.cross(ra, force) + moment;
 				for (var k = 0; k < 3; k++) {
@@ -509,11 +509,9 @@ namespace VisualPinball.Unity
 					rows.J[(ia + k + 3) * rows.N + j] += factor * torque[k];
 				}
 				var row = rows.J + j * rows.N;
-				*(double3*)(row + ia) += factor * (math.mul(driveV, df) + math.mul(driveW, dm)
-					- c.BandWeight * result.PlateSlope * depth);
+				*(double3*)(row + ia) += factor * (math.mul(driveV, df) + math.mul(driveW, dm));
 				*(double3*)(row + ia + 3) += factor * (math.mul(driveV, dfA) + math.mul(driveW, dmA));
-				row[j] += factor * (math.dot(driveV, force) + math.dot(driveW, moment)
-					- c.BandWeight * (dp + result.PlateSlope * math.dot(depth, driveV)));
+				row[j] += factor * (math.dot(driveV, force) + math.dot(driveW, moment));
 			}
 			return true;
 		}
@@ -534,7 +532,7 @@ namespace VisualPinball.Unity
 				// Drives are numbered in order of first contact. Evaluate each
 				// linkage once, before summing impulses from all balls on it.
 				var next = ballDofs;
-				var hasBearing = false;
+				var needsReactions = false;
 				for (var i = head; i >= 0 && next < rows.N; i = contacts[i].Next) {
 					if (contacts[i].Drive < 0) continue;
 					ref var d = ref drives[contacts[i].Drive];
@@ -553,6 +551,12 @@ namespace VisualPinball.Unity
 						next++;
 						continue;
 					}
+					if (d.SlingIndex > 0) {
+						needsReactions |= d.PlatePrediction.Seated;
+						rows.Step[j] = d.PlatePrediction.Evaluate(rows.X[j], h, true, out d.PlateTrial, out var slope);
+						if (!checkOnly) rows.J[j * rows.N + j] = slope;
+						continue;
+					}
 					if (d.Disc.Ready) {
 						rows.Step[j] += d.Disc.Evaluate(rows.X[j], h, out d.Bearing, out var slope);
 						if (!checkOnly) rows.J[j * rows.N + j] += slope;
@@ -566,7 +570,7 @@ namespace VisualPinball.Unity
 					if (!d.Bat) {
 						if (d.Rod.Active || d.Hinge.Ready) {
 							d.Reaction = default;
-							hasBearing = true;
+							needsReactions = true;
 						}
 						continue;
 					}
@@ -584,10 +588,10 @@ namespace VisualPinball.Unity
 					}
 				}
 				for (var i = head; i >= 0; i = contacts[i].Next) {
-					if (contacts[i].Route == i + 1) EvaluateRoute(ref rows, balls, contacts, i, bands, routes, nodes, h);
+					if (contacts[i].Route == i + 1) EvaluateRoute(ref rows, balls, contacts, i, bands, routes, nodes, drives, h);
 					if (!Assemble(ref rows, balls, ref contacts[i], routes, drives, h, !checkOnly, bands, ref edges[i])) return false;
 				}
-				if (hasBearing) {
+				if (needsReactions) {
 					next = ballDofs;
 					for (var i = head; i >= 0 && next < rows.N; i = contacts[i].Next) {
 						if (contacts[i].Drive < 0) continue;
@@ -595,6 +599,18 @@ namespace VisualPinball.Unity
 						if (d.Offset < next) continue;
 						var j = d.Offset;
 						next = j + 1;
+						// Keep a seated plate pinned while the total impulse,
+						// including every ball on the face, pushes into the stop.
+						if (d.SlingIndex > 0 && d.PlatePrediction.Seated) {
+							if (d.PlatePrediction.Blocked(rows.Step[j] + rows.Mass[j] * rows.X[j])) {
+								rows.Step[j] = -rows.Mass[j] * rows.X[j];
+								if (!checkOnly) {
+									for (var k = 0; k < rows.N; k++) rows.J[j * rows.N + k] = 0;
+									rows.J[j * rows.N + j] = rows.Mass[j];
+								}
+							}
+							continue;
+						}
 						double tangent;
 						if (d.Rod.Active) rows.Step[j] += d.Rod.Evaluate(rows.X[j], h, d.Reaction, out tangent);
 						else if (d.Hinge.Ready) {
