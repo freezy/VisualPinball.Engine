@@ -161,7 +161,7 @@ namespace VisualPinball.Unity
 				hitTargetAnimationComponent ? UnityObjectId.Get(hitTargetAnimationComponent.gameObject) : 0,
 				staticData,
 				animationData
-			);
+			) { Blade = new UnifiedBlade(Rotation) };
 		}
 
 		#endregion

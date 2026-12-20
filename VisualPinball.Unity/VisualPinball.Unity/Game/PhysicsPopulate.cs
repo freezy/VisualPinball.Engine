@@ -37,7 +37,7 @@ namespace VisualPinball.Unity
 
 		[BurstCompile]
 		internal static void PopulateUnified(ref NativeColliders colliders, ref NativeOctree<int> octree, ref UnifiedZones zones,
-			ref NativeParallelHashMap<int, DropTargetState> drops)
+			ref NativeParallelHashMap<int, DropTargetState> drops, ref NativeParallelHashMap<int, HitTargetState> targets)
 		{
 			// Zone crossings are computed once on the tick chord. Keeping
 			// their polygons in the tree would re-query every edge on impacts.
@@ -46,6 +46,7 @@ namespace VisualPinball.Unity
 				if (zones.Contains(id)) continue;
 				var box = colliders.GetAabb(i);
 				if (drops.TryGetValue(id, out var target)) box.ZLow -= target.Animation.DropDistance;
+				if (targets.TryGetValue(id, out var standup)) standup.Blade.Expand(ref box);
 				octree.Insert(i, box);
 			}
 		}

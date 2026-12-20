@@ -34,7 +34,7 @@ namespace VisualPinball.Unity
 		internal double3 Reaction;
 		internal UnifiedHinge Hinge;
 		internal UnifiedBumper Jet;
-		internal bool Skirt, Cap;
+		internal bool Skirt, Cap, Blade;
 		internal double Current, TiltY;
 		internal UnifiedPin Bearing;
 		internal UnifiedDisc Disc;
@@ -538,6 +538,14 @@ namespace VisualPinball.Unity
 					ref var d = ref drives[contacts[i].Drive];
 					if (d.Offset != next) continue;
 					var j = next++;
+					if (d.Blade) {
+						// No inertia. The blade's midpoint load does exactly
+						// the work stored in the spring over this displacement.
+						var stiffness = h * UnifiedBlade.Spring;
+						rows.Step[j] = -stiffness * (d.Angle + 0.25 * h * rows.X[j]);
+						if (!checkOnly) rows.J[j * rows.N + j] = 0.25 * h * stiffness;
+						continue;
+					}
 					if (d.Cap) {
 						var mid = d.Angle + 0.25 * h * (d.Start + rows.X[j]);
 						rows.Step[j] -= h * (d.Mass * d.Gravity.z + 0.1 + UnifiedCap.Spring * mid);

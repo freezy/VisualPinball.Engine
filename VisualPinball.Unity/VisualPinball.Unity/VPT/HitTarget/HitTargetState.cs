@@ -20,12 +20,14 @@ namespace VisualPinball.Unity
 	{
 		internal readonly int AnimatedItemId;
 		internal HitTargetStaticData Static;
+		internal UnifiedBlade Blade;
 		internal HitTargetAnimationData Animation;
 
 		public HitTargetState(int animatedItemId, HitTargetStaticData @static, HitTargetAnimationData animation)
 		{
 			AnimatedItemId = animatedItemId;
 			Static = @static;
+			Blade = default;
 			Animation = animation;
 		}
 	}
