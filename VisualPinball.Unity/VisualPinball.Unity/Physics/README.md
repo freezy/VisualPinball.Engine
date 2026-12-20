@@ -2,6 +2,27 @@
 
 *How physics work in Visual Pinball.*
 
+## Experimental unified physics
+
+Select **Use Unified Physics** on the table's **Physics Engine** component before starting play. The default is off. The setting is saved in the scene and the exported table. It applies to the whole table in both simulation modes. Restart play to change it.
+
+The implementation ports the contact and drive laws from `vpinball-unified-physics` at `8606d0735` to C# and Burst. The same VPE clock, collider collections, input, event queues and rendering serve both modes. Only opted-in tables allocate the persistent ball, flipper and contact buffers.
+
+- Ball motion and contact use SI units internally. A default ball weighs 80 g. The solver integrates gravity, ball pairs and simultaneous surface contacts with elastic compression, viscous loss and persistent shear, twist and rolling resistance. Each material comes from the fork's default rows. The playfield uses its authored friction. Ordinary solid geometry uses plastic unless identified as a playfield, glass, table boundary or rubber.
+- Flippers keep their authored geometry and angular limits. The two-winding coil, return spring, linkage and rubber layer determine motion and response. Stock strength, ramp-up, return, live catch and exit correction settings do not tune this mode. The two sides use the same drive constants.
+- A regular plunger release uses the main and outer springs, sleeve losses, moving rod mass and rounded rubber tip. The solver integrates the outer spring over the fraction of a step when it touches the housing. Keyboard and sensor input remain with VPE. Auto plungers retain VPE's drive.
+- Static guided rubbers with a valid baked path automatically use that path in place of the collision mesh. The section diameter comes from Thickness. The loop length determines a standard ring size targeting 35 to 60 N of tension. Supported arcs and runs shorter than 20 mm act as backed rubber. On longer free spans the ball stretches the cord, changing the tangency at each post. Longitudinal grip and twisting of the section use separate springs in series with the contact patch. Spline rubbers and kinematic rubbers keep their mesh geometry.
+- Slingshot lines use a compression switch and a single-winding coil. The band is approximated by a moving line with the largest displacement at its centre. Separate scripted slingshot mechanisms continue to use their own animation and control logic.
+- Triggers, captures, bumpers, gates, spinners, spring hinges, magnets and turntables still use VPE device behavior.
+
+The Burst solver builds independent systems for connected groups of contacts. Each moving ball contributes three linear and three angular rates. Contacts sharing a moving bat, plate or rod use the same extra rate. A Newton iteration solves the momentum equations with a pivoted linear solve. Contact history is kept separately from trial states. If a step fails, the solver retries a shorter interval before publishing any motion or events. An isolated ball moving normally to a horizontal face uses the scalar form of the same equation. Scratch buffers grow to the largest group encountered and are reused.
+
+The port is experimental. Drive forces are predicted for each step, and the fork's full linkage, stop and friction transition solvers are incomplete. Guided spans currently solve each ball separately. They do not route a shared cord around multiple balls, intermediate stops or moving plates. Curved free spans use the closest sampled station. The fork's INI overrides and optional part definitions are not read.
+
+EditMode `UnifiedPhysicsTests` includes reference results from the fork's `Group::Step` and `CordFixed::Part` with `bandPath` enabled. Tests cover simultaneous contacts, spin, three balls in line, standard ring sizing, free span rebound, off-centre lift and grip. For timings start the editor with `--burst-force-sync-compilation` to exclude managed fallback while jobs compile.
+
+The following sections describe the default solver.
+
 ## Static Collisions
 
 In terms of physics, all objects but balls are static. This section describes

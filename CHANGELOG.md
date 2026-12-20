@@ -8,6 +8,8 @@ Built with Unity 6.5
 
 ### Added
 
+- Table authors can enable experimental unified physics on the Physics Engine component. The table package saves this choice. A coupled Newton solver models simultaneous ball and surface contacts, rubber grip, flipper coils and mechanical plunger release. Static guided rubbers use their baked post wraps and free spans to compute tension, deflection and rebound.
+
 - A plunger can move a shooter knob along with its rod: link the knob's object, typically the one on the outside of the cabinet, in the plunger's *Knob* field. It follows the keyboard, coils and an analog plunger, and is exported with the table.
 
 - Primary and secondary table authors can each carry a list of roles with titles and optional descriptions, included in `.vpe` exports and ancestry credits.

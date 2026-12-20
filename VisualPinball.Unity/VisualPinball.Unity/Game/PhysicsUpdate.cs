@@ -144,13 +144,15 @@ namespace VisualPinball.Unity
 				env.Plunger.StepOneMillisecond(env.NextPhysicsFrameTime);
 
 				// balls
+				var ballGravity = cycle.UseUnifiedPhysics ? float3.zero : env.Gravity;
 				using (var enumerator = state.Balls.GetEnumerator()) {
 					while (enumerator.MoveNext()) {
-						BallVelocityPhysics.UpdateVelocities(ref enumerator.Current.Value, env.Gravity, cabinetAcceleration);
+						BallVelocityPhysics.UpdateVelocities(ref enumerator.Current.Value, ballGravity, cabinetAcceleration);
 					}
 				}
 				// flippers
-				using (var enumerator = state.FlipperStates.GetEnumerator()) {
+				if (!cycle.UseUnifiedPhysics) {
+					using var enumerator = state.FlipperStates.GetEnumerator();
 					while (enumerator.MoveNext()) {
 						FlipperVelocityPhysics.UpdateVelocities(ref enumerator.Current.Value);
 					}
@@ -166,6 +168,14 @@ namespace VisualPinball.Unity
 				using (var enumerator = state.PlungerStates.GetEnumerator()) {
 					while (enumerator.MoveNext()) {
 						ref var plungerState = ref enumerator.Current.Value;
+						if (cycle.UseUnifiedPhysics && UnifiedPlunger.Released(in plungerState)) {
+							if (plungerState.Movement.FireTimer == PlungerCommands.ReleaseTicks) {
+								plungerState.Movement.Speed = 0;
+								PlungerDisplacementPhysics.UpdateCollider(plungerState.Movement.Position,
+									ref state.Colliders.Plunger(plungerState.Static.ColliderId));
+							}
+							continue;
+						}
 						PlungerVelocityPhysics.UpdateVelocities(ref plungerState.Movement, ref plungerState.Velocity, in plungerState.Static, in env.Plunger);
 					}
 				}

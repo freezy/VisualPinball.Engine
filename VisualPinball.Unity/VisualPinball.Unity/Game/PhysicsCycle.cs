@@ -108,7 +108,7 @@ namespace VisualPinball.Unity
 		}
 	}
 
-	public struct PhysicsCycle : IDisposable
+	public partial struct PhysicsCycle : IDisposable
 	{
 		private NativeList<ContactBufferElement> _contacts;
 		private NativeList<BallBroadPhaseBounds> _ballBounds;
@@ -122,8 +122,11 @@ namespace VisualPinball.Unity
 		internal int DynamicBroadPhasePrepareCount { get; private set; }
 		internal PhysicsCounters Counters;
 
-		public PhysicsCycle(Allocator a)
+		public PhysicsCycle(Allocator a) : this(a, false) { }
+
+		public PhysicsCycle(Allocator a, bool useUnifiedPhysics)
 		{
+			_unified = useUnifiedPhysics ? new UnifiedWorkspace(a) : default;
 			_contacts = new NativeList<ContactBufferElement>(a);
 			_ballBounds = new NativeList<BallBroadPhaseBounds>(0, a);
 			_overlappingBalls = new NativeList<int>(0, a);
@@ -136,6 +139,12 @@ namespace VisualPinball.Unity
 		internal void Simulate(ref PhysicsState state, ref NativeParallelHashSet<int> overlappingColliders, ref NativeOctree<int> kinematicOctree, float dTime, ulong physicsTimeUsec = 0)
 		{
 			PerfMarker.Begin();
+			state.UseUnifiedPhysics = UseUnifiedPhysics;
+			if (state.UseUnifiedPhysics) {
+				SimulateUnified(ref state, ref overlappingColliders, ref kinematicOctree, dTime, physicsTimeUsec);
+				PerfMarker.End();
+				return;
+			}
 			var staticCounts = PhysicsConstants.StaticCnts;
 			var rollingTime = physicsTimeUsec / 1000000.0;
 
@@ -224,53 +233,7 @@ namespace VisualPinball.Unity
 				#region Displacement
 				PerfMarkerDisplacement.Begin();
 
-				// balls
-				using (var enumerator = state.Balls.GetEnumerator()) {
-					while (enumerator.MoveNext()) {
-						BallDisplacementPhysics.UpdateDisplacements(ref enumerator.Current.Value, hitTime); // use static method instead of member
-					}
-				}
-				// flippers
-				using (var enumerator = state.FlipperStates.GetEnumerator()) {
-					while (enumerator.MoveNext()) {
-						ref var flipperState = ref enumerator.Current.Value;
-						FlipperDisplacementPhysics.UpdateDisplacement(enumerator.Current.Key, ref flipperState.Movement,
-							ref flipperState.Tricks, in flipperState.Static, hitTime, ref state.EventQueue);
-					}
-				}
-				// gates
-				using (var enumerator = state.GateStates.GetEnumerator()) {
-					while (enumerator.MoveNext()) {
-						ref var gateState = ref enumerator.Current.Value;
-						GateDisplacementPhysics.UpdateDisplacement(enumerator.Current.Key, ref gateState.Movement, in gateState.Static,
-							hitTime, ref state.EventQueue);
-					}
-				}
-				// plunger
-				using (var enumerator = state.PlungerStates.GetEnumerator()) {
-					while (enumerator.MoveNext()) {
-						ref var plungerState = ref enumerator.Current.Value;
-						ref var plungerCollider = ref state.Colliders.Plunger(plungerState.Static.ColliderId);
-						PlungerDisplacementPhysics.UpdateDisplacement(enumerator.Current.Key, ref plungerState.Movement, ref plungerCollider,
-							in plungerState.Static, hitTime, ref state.EventQueue);
-					}
-				}
-				// spinners
-				using (var enumerator = state.SpinnerStates.GetEnumerator()) {
-					while (enumerator.MoveNext()) {
-						ref var spinnerState = ref enumerator.Current.Value;
-						SpinnerDisplacementPhysics.UpdateDisplacement(enumerator.Current.Key, ref spinnerState.Movement, in spinnerState.Static,
-							hitTime, ref state.EventQueue);
-					}
-				}
-				// spring hinges
-				using (var enumerator = state.SpringHingeStates.GetEnumerator()) {
-					while (enumerator.MoveNext()) {
-						ref var hingeState = ref enumerator.Current.Value;
-						SpringHingeDisplacementPhysics.UpdateDisplacement(ref hingeState, hitTime);
-					}
-				}
-
+				AdvanceBodies(ref state, hitTime);
 				PerfMarkerDisplacement.End();
 				#endregion
 
@@ -355,6 +318,57 @@ namespace VisualPinball.Unity
 			}
 
 			PerfMarker.End();
+		}
+
+		private static void AdvanceBodies(ref PhysicsState state, float hitTime)
+		{
+			// balls
+			using (var enumerator = state.Balls.GetEnumerator()) {
+				while (enumerator.MoveNext()) {
+					BallDisplacementPhysics.UpdateDisplacements(ref enumerator.Current.Value, hitTime); // use static method instead of member
+				}
+			}
+			// flippers
+			if (!state.UseUnifiedPhysics) {
+				using var enumerator = state.FlipperStates.GetEnumerator();
+				while (enumerator.MoveNext()) {
+					ref var flipperState = ref enumerator.Current.Value;
+					FlipperDisplacementPhysics.UpdateDisplacement(enumerator.Current.Key, ref flipperState.Movement,
+						ref flipperState.Tricks, in flipperState.Static, hitTime, ref state.EventQueue);
+				}
+			}
+			// gates
+			using (var enumerator = state.GateStates.GetEnumerator()) {
+				while (enumerator.MoveNext()) {
+					ref var gateState = ref enumerator.Current.Value;
+					GateDisplacementPhysics.UpdateDisplacement(enumerator.Current.Key, ref gateState.Movement, in gateState.Static,
+						hitTime, ref state.EventQueue);
+				}
+			}
+			// plunger
+			using (var enumerator = state.PlungerStates.GetEnumerator()) {
+				while (enumerator.MoveNext()) {
+					ref var plungerState = ref enumerator.Current.Value;
+					ref var plungerCollider = ref state.Colliders.Plunger(plungerState.Static.ColliderId);
+					PlungerDisplacementPhysics.UpdateDisplacement(enumerator.Current.Key, ref plungerState.Movement, ref plungerCollider,
+						in plungerState.Static, hitTime, ref state.EventQueue, state.UseUnifiedPhysics && UnifiedPlunger.Released(in plungerState));
+				}
+			}
+			// spinners
+			using (var enumerator = state.SpinnerStates.GetEnumerator()) {
+				while (enumerator.MoveNext()) {
+					ref var spinnerState = ref enumerator.Current.Value;
+					SpinnerDisplacementPhysics.UpdateDisplacement(enumerator.Current.Key, ref spinnerState.Movement, in spinnerState.Static,
+						hitTime, ref state.EventQueue);
+				}
+			}
+			// spring hinges
+			using (var enumerator = state.SpringHingeStates.GetEnumerator()) {
+				while (enumerator.MoveNext()) {
+					ref var hingeState = ref enumerator.Current.Value;
+					SpringHingeDisplacementPhysics.UpdateDisplacement(ref hingeState, hitTime);
+				}
+			}
 		}
 
 		internal void ResetCounters()
@@ -724,6 +738,7 @@ namespace VisualPinball.Unity
 
 		public void Dispose()
 		{
+			_unified.Dispose();
 			_contacts.Dispose();
 			if (_ballBounds.IsCreated) {
 				_ballBounds.Dispose();

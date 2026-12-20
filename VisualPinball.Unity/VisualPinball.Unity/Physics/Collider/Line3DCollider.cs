@@ -53,6 +53,9 @@ namespace VisualPinball.Unity
 		private float3 _v1;
 		private float3 _v2;
 
+		internal float3 Start => _v1;
+		internal float3 End => _v2;
+
 		public ColliderBounds Bounds { get; private set; }
 
 		public Line3DCollider(float3 v1, float3 v2, ColliderInfo info) : this()

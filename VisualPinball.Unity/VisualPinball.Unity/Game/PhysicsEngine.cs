@@ -118,6 +118,9 @@ namespace VisualPinball.Unity
 
 		#region Configuration
 
+		[Tooltip("Use experimental contact, flipper, slingshot and plunger models. Replaces stock flipper tuning and correction. Read at startup.")]
+		public bool UseUnifiedPhysics;
+
 		[Tooltip("Gravity constant, in VPX units.")]
 		public float GravityStrength = PhysicsConstants.GravityConst * PhysicsConstants.DefaultTableGravity;
 
@@ -1409,6 +1412,9 @@ namespace VisualPinball.Unity
 					_colliderComponents.Length, _colliderComponents.Count(c => c.IsKinematic), _kinematicTransformComponents.Length);
 			}
 			var colliders = new ColliderReference(ref _ctx.NonTransformableColliderTransforms.Ref, Allocator.Temp);
+			if (UseUnifiedPhysics) {
+				colliders.Bands = new NativeParallelHashMap<int, UnifiedBandGeometry>(32, Allocator.Temp);
+			}
 			var kinematicColliders = new ColliderReference(ref _ctx.NonTransformableColliderTransforms.Ref, Allocator.Temp, true);
 			foreach (var colliderItem in _colliderComponents) {
 				if (!colliderItem.IsCollidable) {
@@ -1466,9 +1472,13 @@ namespace VisualPinball.Unity
 			_ctx.KinematicOctree = PhysicsStaticBroadPhase.CreateOctree(_ctx.PlayfieldBounds, Allocator.Persistent,
 				KinematicOctreeObjectsPerNode, KinematicOctreeMaxDepth, initialCapacity: _ctx.KinematicColliders.Length);
 
-			// create persistent physics cycle (holds contacts buffer)
-			_ctx.PhysicsCycle = new PhysicsCycle(Allocator.Persistent);
+			_ctx.PhysicsCycle = new PhysicsCycle(Allocator.Persistent, UseUnifiedPhysics);
 			_ctx.SimulationNativeResourcesCreated = true;
+			if (colliders.Bands.IsCreated) {
+				var bands = _ctx.PhysicsCycle.Bands;
+				foreach (var entry in colliders.Bands) bands.Add(entry.Key, entry.Value);
+				colliders.Bands.Dispose();
+			}
 
 			// get balls
 			var balls = GetComponentsInChildren<BallComponent>();

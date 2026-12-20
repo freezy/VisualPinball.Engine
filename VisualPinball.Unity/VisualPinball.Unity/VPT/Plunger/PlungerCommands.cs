@@ -18,6 +18,7 @@ namespace VisualPinball.Unity
 {
 	internal static class PlungerCommands
 	{
+		internal const int ReleaseTicks = 200;
 
 		public static void PullBack(float speed, ref PlungerVelocityState velocity, ref PlungerMovementState movement)
 		{
@@ -77,7 +78,7 @@ namespace VisualPinball.Unity
 			movement.FireBounce = -bounceDist * staticState.RestPosition;
 
 			// enter Fire mode for long enough for the process to complete
-			movement.FireTimer = 200;
+			movement.FireTimer = ReleaseTicks;
 
 			movement.RetractMotion = false;
 		}
