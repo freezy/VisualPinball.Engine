@@ -29,6 +29,7 @@ namespace VisualPinball.Unity
 		internal bool Bat;
 		internal int BatIndex;
 		internal UnifiedFlipper BatPrediction;
+		internal UnifiedFlipper.Trial BatTrial;
 		internal UnifiedSling PlatePrediction;
 		internal double Start, Free, End, Mass, Reach;
 	}
@@ -125,7 +126,11 @@ namespace VisualPinball.Unity
 				}
 				var ballDofs = n;
 				for (var i = head; i >= 0; i = c[i].Next) {
-					if (c[i].Drive >= 0 && drives[c[i].Drive].Offset < 0) drives[c[i].Drive].Offset = n++;
+					if (c[i].Drive < 0) continue;
+					ref var drive = ref drives[c[i].Drive];
+					if (drive.Offset >= 0) continue;
+					drive.Offset = n++;
+					if (drive.Bat && drive.BatPrediction.FreeSlider) n++;
 				}
 				LargestSystem = math.max(LargestSystem, n);
 				_storage.ResizeUninitialized(n * (n + 6));
@@ -143,6 +148,9 @@ namespace VisualPinball.Unity
 					if (c[i].Drive >= 0) {
 						ref var d = ref drives[c[i].Drive];
 						matrix.Init(d.Offset, d.Free, d.Mass, d.Reach);
+						if (d.Bat && d.BatPrediction.FreeSlider) {
+							matrix.Init(d.Offset + 1, d.BatPrediction.SliderSpeed, UnifiedFlipper.SliderMass, 1);
+						}
 					}
 				}
 				if (!Iterate(ref matrix, b, c, drives, head, h, ballDofs)) return false;
@@ -158,6 +166,7 @@ namespace VisualPinball.Unity
 					}
 					if (c[i].Drive >= 0) {
 						ref var d = ref drives[c[i].Drive];
+						if (d.Bat && h > 1.1e-9 && d.BatPrediction.CrossesStop(in d.BatTrial)) return false;
 						d.End = matrix.X[d.Offset];
 					}
 				}
@@ -452,6 +461,28 @@ namespace VisualPinball.Unity
 			for (var round = 0; round < 60; round++) {
 				Rounds++;
 				rows.Reset(!checkOnly);
+				// Drives are numbered in order of first contact. Evaluate each
+				// linkage once, before summing impulses from all balls on it.
+				var next = ballDofs;
+				for (var i = head; i >= 0 && next < rows.N; i = contacts[i].Next) {
+					if (contacts[i].Drive < 0) continue;
+					ref var d = ref drives[contacts[i].Drive];
+					if (d.Offset != next) continue;
+					var j = next++;
+					if (!d.Bat) continue;
+					var free = d.BatPrediction.FreeSlider;
+					var r = d.BatPrediction.Evaluate(rows.X[j], free ? rows.X[j + 1] : 0, h, out d.BatTrial, out var k);
+					rows.Step[j] = r.x;
+					if (!checkOnly) rows.J[j * rows.N + j] = k.x;
+					if (free) {
+						rows.Step[next] = r.y;
+						if (!checkOnly) {
+							rows.J[j * rows.N + next] = rows.J[next * rows.N + j] = k.y;
+							rows.J[next * rows.N + next] = k.z;
+						}
+						next++;
+					}
+				}
 				for (var i = head; i >= 0; i = contacts[i].Next) {
 					if (!Assemble(ref rows, balls, ref contacts[i], drives, h, !checkOnly, bands)) return false;
 				}
