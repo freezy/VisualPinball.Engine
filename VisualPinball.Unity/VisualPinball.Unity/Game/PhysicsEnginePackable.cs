@@ -28,6 +28,7 @@ namespace VisualPinball.Unity
 	/// </remarks>
 	public struct PhysicsEnginePackable
 	{
+		public bool UseUnifiedPhysics;
 		public float GravityStrength;
 		public bool HasKeyboardNudgeSettings;
 		public KeyboardNudgeMode KeyboardNudgeMode;
@@ -47,6 +48,7 @@ namespace VisualPinball.Unity
 		public static byte[] Pack(PhysicsEngine comp)
 		{
 			return PackageApi.Packer.Pack(new PhysicsEnginePackable {
+				UseUnifiedPhysics = comp.UseUnifiedPhysics,
 				GravityStrength = comp.GravityStrength,
 				HasKeyboardNudgeSettings = true,
 				KeyboardNudgeMode = comp.KeyboardNudgeMode,
@@ -68,6 +70,7 @@ namespace VisualPinball.Unity
 		public static void Unpack(byte[] bytes, PhysicsEngine comp)
 		{
 			var data = PackageApi.Packer.Unpack<PhysicsEnginePackable>(bytes);
+			comp.UseUnifiedPhysics = data.UseUnifiedPhysics;
 			comp.GravityStrength = data.GravityStrength;
 			comp.ConfigureNudge(new CabinetNudgeSettings {
 				keyboardMode = (int)(data.HasKeyboardNudgeSettings ? data.KeyboardNudgeMode : KeyboardNudgeMode.CabModel),

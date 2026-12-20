@@ -30,6 +30,13 @@ namespace VisualPinball.Unity
 		internal PhysicsStepEnv Env;
 		internal RollingPhysicsState Rolling;
 
+		// Keep this structure blittable for Burst direct calls.
+		private byte _unifiedPhysics;
+		internal bool UseUnifiedPhysics {
+			get => _unifiedPhysics != 0;
+			set => _unifiedPhysics = (byte)(value ? 1 : 0);
+		}
+
 		/// <summary>
 		/// Our static octree.
 		/// </summary>
@@ -546,7 +553,7 @@ namespace VisualPinball.Unity
 			return -1f;
 		}
 
-		private bool IsInactiveDropTarget(ref NativeColliders colliders, int colliderId)
+		internal bool IsInactiveDropTarget(ref NativeColliders colliders, int colliderId)
 		{
 			if (colliders.GetItemType(colliderId) == ItemType.HitTarget && HasDropTargetState(colliderId, ref colliders)) {
 				ref var dropTargetState = ref GetDropTargetState(colliderId, ref colliders);

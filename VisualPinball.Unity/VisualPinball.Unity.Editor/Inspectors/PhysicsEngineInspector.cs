@@ -22,6 +22,7 @@ namespace VisualPinball.Unity.Editor
 	[CustomEditor(typeof(PhysicsEngine))]
 	public class PhysicsEngineInspector : UnityEditor.Editor
 	{
+		private SerializedProperty _unifiedPhysicsProperty;
 		private SerializedProperty _gravityProperty;
 		private SerializedProperty _keyboardNudgeModeProperty;
 		private SerializedProperty _keyboardNudgeStrengthProperty;
@@ -30,6 +31,7 @@ namespace VisualPinball.Unity.Editor
 
 		private void OnEnable()
 		{
+			_unifiedPhysicsProperty = serializedObject.FindProperty(nameof(PhysicsEngine.UseUnifiedPhysics));
 			_gravityProperty = serializedObject.FindProperty(nameof(PhysicsEngine.GravityStrength));
 			_keyboardNudgeModeProperty = serializedObject.FindProperty(nameof(PhysicsEngine.KeyboardNudgeMode));
 			_keyboardNudgeStrengthProperty = serializedObject.FindProperty(nameof(PhysicsEngine.KeyboardNudgeStrength));
@@ -43,6 +45,9 @@ namespace VisualPinball.Unity.Editor
 
 			EditorGUI.BeginChangeCheck();
 
+			using (new EditorGUI.DisabledScope(EditorApplication.isPlayingOrWillChangePlaymode)) {
+				EditorGUILayout.PropertyField(_unifiedPhysicsProperty);
+			}
 			EditorGUILayout.PropertyField(_gravityProperty, new GUIContent("Gravity Constant"));
 			EditorGUILayout.Space();
 

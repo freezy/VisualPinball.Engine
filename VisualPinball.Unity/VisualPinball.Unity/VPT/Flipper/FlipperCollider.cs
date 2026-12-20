@@ -44,6 +44,9 @@ namespace VisualPinball.Unity
 		public float3 Position;
 
 		private CircleCollider _hitCircleBase;
+		internal float BaseRadius => _hitCircleBase.Radius;
+		internal float Bottom => _hitCircleBase.ZLow;
+		internal float Top => _hitCircleBase.ZHigh;
 		private readonly float _zLow;
 		private readonly float _zHigh;
 

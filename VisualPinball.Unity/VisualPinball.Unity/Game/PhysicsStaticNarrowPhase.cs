@@ -38,9 +38,17 @@ namespace VisualPinball.Unity
 		{
 			PerfMarkerNarrowPhase.Begin();
 
+			SortCandidates(ref colliders, ref overlappingColliders, ref sortedColliders, ref state);
+			TestCandidates(ref colliders, ref ball, ref sortedColliders, ref contacts, ref state, ref counters);
+			PerfMarkerNarrowPhase.End();
+		}
+
+		internal static void SortCandidates(ref NativeColliders colliders, ref NativeParallelHashSet<int> overlappingColliders,
+			ref NativeList<int> sortedColliders, ref PhysicsState state)
+		{
 			var capacity = overlappingColliders.Capacity;
 			if (capacity == 0) {
-				PerfMarkerNarrowPhase.End();
+				sortedColliders.Clear();
 				return;
 			}
 
@@ -58,10 +66,6 @@ namespace VisualPinball.Unity
 				}
 			}
 			sortedColliders.ResizeUninitialized(activeCount);
-			if (activeCount == 0) {
-				PerfMarkerNarrowPhase.End();
-				return;
-			}
 
 			// Canonicalize candidate evaluation order by ColliderId before hit tests
 			// can shorten CollisionEvent.HitTime, keeping impacts and positive-time
@@ -73,8 +77,13 @@ namespace VisualPinball.Unity
 					sortedColliders.Sort();
 				}
 			}
+		}
 
-			for (var i = 0; i < activeCount; i++) {
+		internal static void TestCandidates(ref NativeColliders colliders, ref BallState ball,
+			ref NativeList<int> sortedColliders, ref NativeList<ContactBufferElement> contacts,
+			ref PhysicsState state, ref PhysicsCounters counters)
+		{
+			for (var i = 0; i < sortedColliders.Length; i++) {
 				var overlappingColliderId = sortedColliders[i];
 				counters.CountHitTest(state.GetColliderType(ref colliders, overlappingColliderId));
 
@@ -111,8 +120,6 @@ namespace VisualPinball.Unity
 
 				SaveCollisions(ref ball, ref newCollEvent, ref contacts, overlappingColliderId, newTime, colliders.IsKinematic, ref state, ref counters);
 			}
-
-			PerfMarkerNarrowPhase.End();
 		}
 
 		internal static bool IsValidHit(ref BallState ball, float newTime, int colliderId, bool isKinematic)

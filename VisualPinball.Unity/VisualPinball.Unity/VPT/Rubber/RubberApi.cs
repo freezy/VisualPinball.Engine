@@ -46,6 +46,13 @@ namespace VisualPinball.Unity
 
 		protected override void CreateColliders(ref ColliderReference colliders, float4x4 translateWithinPlayfieldMatrix, float margin)
 		{
+			if (colliders.Bands.IsCreated && MainComponent.HasUsableGuidedPath) {
+				var offset = float4x4.Translate(new float3(0, 0, ColliderComponent.ZOffset));
+				var frame = math.mul(translateWithinPlayfieldMatrix, math.mul(offset, (float4x4)MainComponent.BakeFrameToLocal));
+				UnifiedBandGeometry.Bake(ref colliders, MainComponent.BakedPath, MainComponent.Thickness * 0.5f,
+					frame, GetColliderInfo());
+				return;
+			}
 			var colliderGenerator = new RubberColliderGenerator(
 				this,
 				new RubberMeshGenerator(MainComponent),
