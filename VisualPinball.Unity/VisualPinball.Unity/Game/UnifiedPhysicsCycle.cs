@@ -132,6 +132,13 @@ namespace VisualPinball.Unity
 			while (remaining > 0) {
 				Counters.Iterations++;
 				var dt = releasing ? math.min(0.02f, remaining) : remaining;
+				if (releasing) {
+					using var rods = state.PlungerStates.GetEnumerator();
+					while (rods.MoveNext()) {
+						ref var rod = ref rods.Current.Value;
+						if (UnifiedPlunger.Released(in rod)) UnifiedPlunger.LimitStep(in rod, ref dt);
+					}
+				}
 				for (var i = 0; i < slings.Length; i++) {
 					if (slings.GetElementAsRef(i).Active) dt = math.min(dt, 0.02f);
 				}
@@ -557,8 +564,9 @@ namespace VisualPinball.Unity
 					}
 				} else if (c.Rod) {
 					var rod = state.PlungerStates.GetValueByRef(c.ItemId);
-					d.Mass = UnifiedPlunger.Drive(ref rod, state.Env.Gravity, h);
-					d.Free = rod.Movement.Speed * Speed;
+					d.Rod = new UnifiedPlunger.Step(in rod, state.Env.Gravity);
+					d.Mass = UnifiedPlunger.RodMass;
+					d.Free = d.Start;
 				} else {
 					d.PlatePrediction = _unified.Slings[c.SlingIndex - 1];
 					d.PlatePrediction.Drive(h);
@@ -594,6 +602,7 @@ namespace VisualPinball.Unity
 				} else {
 					ref var movement = ref state.PlungerStates.GetValueByRef(d.ItemId).Movement;
 					movement.StartSpeed = movement.Speed;
+					movement.Bore = d.Rod.Accepted;
 					movement.Speed = (float)(d.End / Speed);
 				}
 			}
