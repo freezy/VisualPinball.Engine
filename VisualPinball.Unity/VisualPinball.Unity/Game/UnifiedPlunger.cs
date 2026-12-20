@@ -75,15 +75,17 @@ namespace VisualPinball.Unity
 			internal double Stiffness, Stretch;
 			internal bool Sliding;
 
-			internal double Evaluate(double move, double h, double load, out Pin accepted, out double tangent)
+			internal double Evaluate(double move, double h, double load, out Pin accepted, out double tangent,
+				double mass = RodMass, double pivot = 0, double mu = BoreFriction)
 			{
 				accepted = default;
 				tangent = 0;
 				if (load <= 0) return 0;
-				var k = 8 * 23.8e9 * math.pow(3 * load * TipRadius / (4 * 115e9), 1.0 / 3);
+				var k = 8 * 23.8e9 * math.pow(3 * load * (pivot > 0 ? pivot : TipRadius) / (4 * 115e9), 1.0 / 3);
+				if (pivot > 0) k *= pivot * pivot;
 				var start = Stretch * math.min(1, Stiffness / k);
-				var drag = 0.4 * math.sqrt(k * RodMass);
-				var limit = (SleeveRub + BoreFriction * load) * (Sliding ? 0.85 : 1);
+				var drag = 0.4 * math.sqrt(k * mass);
+				var limit = (pivot > 0 ? mu * pivot * load : SleeveRub + mu * load) * (Sliding ? 0.85 : 1);
 				var slope = 0.5 * k + drag / h;
 				var trial = -k * start - slope * move;
 				var force = math.clamp(trial, -limit, limit);
@@ -162,6 +164,13 @@ namespace VisualPinball.Unity
 				0.389037946470, 0.326482603790, 0.268094482078, 0.215470860048
 		};
 
+		internal static double StopRestitution(double speed)
+		{
+			var u = math.clamp(math.log(math.max(1, speed * 1e4)) / math.log(3.0), 0, 11);
+			var i = math.min((int)u, 10);
+			return math.lerp(Restitution[i], Restitution[i + 1], u - i);
+		}
+
 		private static float Stop(in PlungerStaticState rod, float speed)
 		{
 			var rest = rod.FrameEnd + rod.FrameLen * rod.RestPosition;
@@ -192,9 +201,7 @@ namespace VisualPinball.Unity
 				motion.Speed = 0;
 				return;
 			}
-			var u = math.clamp(math.log(math.max(1, math.abs(speed) * Speed * 1e4)) / math.log(3.0), 0, 11);
-			var i = math.min((int)u, 10);
-			var e = (float)math.lerp(Restitution[i], Restitution[i + 1], u - i);
+			var e = (float)StopRestitution(math.abs(speed) * Speed);
 			// Integrate only the unused fraction of this step away from the stop.
 			motion.Position = stop - e * math.clamp(over, -math.abs(speed) * dt, math.abs(speed) * dt);
 			motion.Speed = -e * speed;

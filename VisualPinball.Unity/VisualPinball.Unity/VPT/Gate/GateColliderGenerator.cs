@@ -53,7 +53,8 @@ namespace VisualPinball.Unity
 			var tangent = new float2(math.cos(radAngle), math.sin(radAngle));
 
 			GenerateGateCollider(ref colliders);
-			GenerateLineCollider(ref colliders);
+			// In unified mode the moving wire and its lower stop block reverse travel.
+			if (!colliders.Unified || !GateCollider.IsTransformable(_matrix)) GenerateLineCollider(ref colliders);
 			if (_data.ShowBracket) {
 				GenerateBracketColliders(ref colliders);
 			}

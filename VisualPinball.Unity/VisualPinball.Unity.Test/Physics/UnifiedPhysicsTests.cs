@@ -37,7 +37,7 @@ namespace VisualPinball.Unity.Test
 
 			internal Rig(bool unified = true, float gravity = 1.8f, bool floor = true, int bat = 0, bool target = false,
 				bool rod = false, bool? sling = null, bool guided = false, float slope = 0, int points = 0, bool curved = false,
-				bool backstop = false)
+				bool backstop = false, bool? spinner = null)
 			{
 				_root.SetActive(false);
 				var playfield = _root.AddComponent<PlayfieldComponent>();
@@ -93,6 +93,21 @@ namespace VisualPinball.Unity.Test
 					}
 					Context.PhysicsCycle = new PhysicsCycle(Allocator.Persistent, unified);
 					var firstBand = colliders.Lookups.Length;
+					if (spinner.HasValue) {
+						colliders.Bands = Context.PhysicsCycle.Bands;
+						var info = new ColliderInfo { ItemId = 7, ItemType = spinner.Value ? ItemType.Spinner : ItemType.Gate, FireEvents = true };
+						var left = new float2(-36, 0);
+						var right = new float2(36, 0);
+						var a = new LineCollider(left, right, 10, 60, info);
+						var b = new LineCollider(right, left, 10, 60, info);
+						if (spinner.Value) {
+							colliders.Add(new SpinnerCollider(in a, in b, 60, info), float4x4.identity);
+							Context.SpinnerStates.Ref[7] = default;
+						} else {
+							colliders.Add(new GateCollider(in a, in b, info), float4x4.identity);
+							Context.GateStates.Ref[7] = new GateState { Static = new GateStaticState { AngleMax = math.PI / 2, Height = 60 } };
+						}
+					}
 					if (backstop) {
 						var info = new ColliderInfo { ItemId = 99, ItemType = ItemType.Primitive };
 						colliders.Add(new PointCollider(new float3(-50.3f, 0, 25), info), float4x4.identity);
@@ -623,6 +638,35 @@ namespace VisualPinball.Unity.Test
 			var plus = UnifiedPlunger.StoredChord(x, dx + 1e-7, out _);
 			var minus = UnifiedPlunger.StoredChord(x, dx - 1e-7, out _);
 			Assert.That(slope, Is.EqualTo((plus - minus) / 2e-7).Within(1e-5));
+		}
+
+		[Test]
+		public void OneWayGateBlocksOnlyReverseTravel()
+		{
+			foreach (var direction in new[] { 1, -1 }) {
+				using var rig = new Rig(spinner: false);
+				rig.Put(new float3(0, direction * 35, 25), new float3(0, -direction * 25, 0));
+				rig.Run(12);
+				var motion = rig.Context.GateStates.Ref[7].Movement;
+				TestContext.WriteLine($"gate {direction} {rig.Ball().Velocity} {motion.Angle} {motion.AngleSpeed}");
+				Assert.That(rig.Ball().Velocity.y, Is.Negative);
+				Assert.That(math.abs(rig.Ball().Velocity.x), Is.LessThan(0.01));
+				if (direction == 1) Assert.That(motion.Angle, Is.Positive);
+				else Assert.That(motion.Angle, Is.Zero);
+			}
+		}
+
+		[TestCase(1)]
+		[TestCase(-1)]
+		public void SpinnerTakesMomentumInBothDirections(int direction)
+		{
+			using var rig = new Rig(spinner: true);
+			rig.Put(new float3(0, -direction * 35, 25), new float3(0, direction * 25, 0));
+			rig.Run(12);
+			var motion = rig.Context.SpinnerStates.Ref[7].Movement;
+			TestContext.WriteLine($"spinner {direction} {rig.Ball().Velocity} {motion.Angle} {motion.AngleSpeed}");
+			Assert.That(motion.AngleSpeed * direction, Is.Positive);
+			Assert.That(rig.Ball().Velocity.y * direction, Is.InRange(1f, 24.999f));
 		}
 
 		[Test]

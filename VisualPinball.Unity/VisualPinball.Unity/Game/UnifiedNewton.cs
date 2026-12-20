@@ -32,6 +32,10 @@ namespace VisualPinball.Unity
 		internal UnifiedFlipper.Trial BatTrial;
 		internal UnifiedPlunger.Step Rod;
 		internal double3 Reaction;
+		internal UnifiedHinge Hinge;
+		internal UnifiedPlunger.Pin Bearing;
+		internal double Angle;
+		internal double3 Gravity;
 		internal UnifiedSling PlatePrediction;
 		internal double Start, Free, End, Mass, Reach;
 	}
@@ -113,7 +117,7 @@ namespace VisualPinball.Unity
 				if (head < 0) continue;
 				ref var first = ref c[head];
 				ref var single = ref b[first.A];
-				if (first.Next < 0 && first.B < 0 && first.Drive < 0 && !first.Bat && !first.Rod
+				if (first.Next < 0 && first.B < 0 && first.Drive < 0 && !first.Rotating && !first.Rod
 					&& first.SlingIndex == 0 && first.BandIndex == 0 && math.abs(first.Normal.z) == 1
 					&& math.lengthsq(first.Normal.xy) == 0 && math.lengthsq(first.SurfaceVelocity) == 0
 					&& (h < 0.00099 && math.abs(single.StartVelocity.z) < 0.01 || math.lengthsq(single.Velocity.xy) == 0 && math.lengthsq(single.StartSpin) == 0)) {
@@ -394,7 +398,7 @@ namespace VisualPinball.Unity
 				nEnd = math.normalizesafe(r + move, n);
 				n = math.normalizesafe(r + 0.5 * move, n);
 			} else {
-				if (c.Bat) {
+				if (c.Rotating) {
 					v -= c.Lever * q;
 					wb = c.Axis * q;
 				} else if (c.Rod) {
@@ -421,10 +425,10 @@ namespace VisualPinball.Unity
 			var ib = pair ? b.Offset : -1;
 			Impulse(ref rows, ia, ra, in result, h);
 			if (ib >= 0) Impulse(ref rows, ib, rb, in result, -h);
-			var driveV = c.Bat ? -c.Lever : c.Rod ? -c.Axis : double3.zero;
-			var driveW = c.Bat ? -c.Axis : double3.zero;
+			var driveV = c.Rotating ? -c.Lever : c.Rod ? -c.Axis : double3.zero;
+			var driveW = c.Rotating ? -c.Axis : double3.zero;
 			if (drive != null) {
-				if (c.Rod) drive->Reaction -= result.Force;
+				if (c.Rod || c.Hinge) drive->Reaction -= result.Force;
 				rows.Step[drive->Offset] += h * (math.dot(driveV, result.Force)
 					+ math.dot(driveW, result.Moment) - c.BandWeight * result.PlateForce);
 			}
@@ -485,16 +489,16 @@ namespace VisualPinball.Unity
 				// Drives are numbered in order of first contact. Evaluate each
 				// linkage once, before summing impulses from all balls on it.
 				var next = ballDofs;
-				var hasRod = false;
+				var hasBearing = false;
 				for (var i = head; i >= 0 && next < rows.N; i = contacts[i].Next) {
 					if (contacts[i].Drive < 0) continue;
 					ref var d = ref drives[contacts[i].Drive];
 					if (d.Offset != next) continue;
 					var j = next++;
 					if (!d.Bat) {
-						if (d.Rod.Active) {
+						if (d.Rod.Active || d.Hinge.Ready) {
 							d.Reaction = default;
-							hasRod = true;
+							hasBearing = true;
 						}
 						continue;
 					}
@@ -514,7 +518,7 @@ namespace VisualPinball.Unity
 				for (var i = head; i >= 0; i = contacts[i].Next) {
 					if (!Assemble(ref rows, balls, ref contacts[i], drives, h, !checkOnly, bands, ref edges[i])) return false;
 				}
-				if (hasRod) {
+				if (hasBearing) {
 					next = ballDofs;
 					for (var i = head; i >= 0 && next < rows.N; i = contacts[i].Next) {
 						if (contacts[i].Drive < 0) continue;
@@ -522,8 +526,11 @@ namespace VisualPinball.Unity
 						if (d.Offset < next) continue;
 						var j = d.Offset;
 						next = j + 1;
-						if (!d.Rod.Active) continue;
-						rows.Step[j] += d.Rod.Evaluate(rows.X[j], h, d.Reaction, out var tangent);
+						double tangent;
+						if (d.Rod.Active) rows.Step[j] += d.Rod.Evaluate(rows.X[j], h, d.Reaction, out tangent);
+						else if (d.Hinge.Ready) {
+							rows.Step[j] += d.Hinge.Evaluate(d.Angle, d.Start, rows.X[j], h, d.Gravity, d.Reaction, out d.Bearing, out tangent);
+						} else continue;
 						if (!checkOnly) rows.J[j * rows.N + j] += tangent;
 					}
 				}
@@ -573,7 +580,7 @@ namespace VisualPinball.Unity
 					}
 					if (c.Drive >= 0) {
 						var drive = rows.Step[drives[c.Drive].Offset];
-						if (c.Bat) dv -= drive * c.Lever;
+						if (c.Rotating) dv -= drive * c.Lever;
 						if (c.Rod) dv -= drive * c.Axis;
 					}
 					var dn = math.dot(dv, normal);

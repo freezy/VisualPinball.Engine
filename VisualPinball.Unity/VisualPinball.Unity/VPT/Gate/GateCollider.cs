@@ -47,6 +47,11 @@ namespace VisualPinball.Unity
 
 		public ColliderBounds Bounds { get; private set; }
 
+		internal void IncludeSwing()
+		{
+			Bounds = new ColliderBounds(Header.ItemId, Header.Id, UnifiedHinge.Bounds(in LineSeg0));
+		}
+
 		public GateCollider(in LineCollider lineSeg0, in LineCollider lineSeg1, ColliderInfo info) : this()
 		{
 			Header.Init(info, ColliderType.Gate);
