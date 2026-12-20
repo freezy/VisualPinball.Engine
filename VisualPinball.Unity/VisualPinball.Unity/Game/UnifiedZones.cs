@@ -43,7 +43,7 @@ namespace VisualPinball.Unity
 			internal bool Inside;
 		}
 
-		private NativeParallelHashSet<int> _items;
+		private NativeParallelHashMap<int, int> _items;
 		private NativeList<Zone> _zones;
 		private NativeList<float4> _edges;
 		private NativeList<float3> _start;
@@ -56,7 +56,7 @@ namespace VisualPinball.Unity
 
 		internal UnifiedZones(Allocator allocator)
 		{
-			_items = new NativeParallelHashSet<int>(16, allocator);
+			_items = new NativeParallelHashMap<int, int>(16, allocator);
 			Cups = new NativeList<int>(2, allocator);
 			Faces = default;
 			CupCandidates = default;
@@ -82,7 +82,7 @@ namespace VisualPinball.Unity
 			_crossings.Dispose();
 		}
 
-		internal bool Contains(int item) => _items.Contains(item);
+		internal bool Contains(int item) => _items.ContainsKey(item);
 
 		// Called once on the completed static collider set. Line endpoints
 		// already contain the authored spline subdivisions and transform.
@@ -94,7 +94,7 @@ namespace VisualPinball.Unity
 				var item = header.ItemId;
 				if (header.Type == ColliderType.KickerCircle) {
 					ref var c = ref colliders.Circle(i);
-					if (c.Radius <= 0 || !_items.Add(item)) continue;
+					if (c.Radius <= 0 || !_items.TryAdd(item, _zones.Length)) continue;
 					if (kickers.TryGetEntryIndex(item, out var entry)) {
 						ref var k = ref kickers.GetValueByEntryIndex(entry);
 						if (k.Static.PhysicalCup) {
@@ -103,6 +103,7 @@ namespace VisualPinball.Unity
 								CupCandidates = new NativeList<byte>(Faces.Length, Allocator.Persistent);
 							}
 							k.Cup = new UnifiedCup(new float3(c.Center, c.ZLow), k.Static.Orientation);
+							_items[item] = -1;
 							Cups.Add(item);
 							continue;
 						}
@@ -111,7 +112,7 @@ namespace VisualPinball.Unity
 						Item = item, Centre = c.Center, Radius = c.Radius,
 						Low = new float3(c.Center - c.Radius, c.ZLow), High = new float3(c.Center + c.Radius, c.ZHigh)
 					});
-				} else if (header.ItemType == ItemType.Trigger && header.Type == ColliderType.Line && !_items.Contains(item)) {
+				} else if (header.ItemType == ItemType.Trigger && header.Type == ColliderType.Line && !_items.ContainsKey(item)) {
 					var z = new Zone { Item = item, First = _edges.Length, Low = float.MaxValue, High = float.MinValue };
 					for (var j = i; j < colliders.Length; j++) {
 						ref var h = ref colliders.GetHeader(j);
@@ -125,7 +126,7 @@ namespace VisualPinball.Unity
 						z.Count++;
 					}
 					if (z.Count < 3) continue;
-					_items.Add(item);
+					_items.Add(item, _zones.Length);
 					_zones.Add(z);
 				}
 			}
@@ -231,17 +232,23 @@ namespace VisualPinball.Unity
 				var b = state.Balls.GetValueByEntryIndex(body.Entry).Position;
 				var lo = math.min(a, b);
 				var hi = math.max(a, b);
-				var listed = state.InsideOfs.IsInsideOfAny(body.Id);
+				// Teleports and externally changed kicker memberships can
+				// require an exit even when the entire chord is outside.
+				// Read the authoritative sparse bitset, not a second cache.
+				if (state.InsideOfs.TryGetBitIndex(body.Id, out var bit)) {
+					using var items = state.InsideOfs.OccupiedItems();
+					while (items.MoveNext()) {
+						if (!items.Current.Value.IsSet(bit) || !_items.TryGetValue(items.Current.Key, out var index) || index < 0) continue;
+						ref var zone = ref _zones.GetElementAsRef(index);
+						if (zone.Kicker && body.InvMass == 0 || state.DisabledCollisionItems.Contains(zone.Item)) continue;
+						if (math.any(hi < zone.Low) || math.any(lo > zone.High)) Queue(index, in body, 0, false);
+					}
+				}
 				for (var j = 0; j < _zones.Length; j++) {
 					ref var z = ref _zones.GetElementAsRef(j);
-					var outside = math.any(hi < z.Low) || math.any(lo > z.High);
-					if (outside && !listed) continue;
-					if (state.DisabledCollisionItems.Contains(z.Item)) continue;
-					var held = state.InsideOfs.IsInsideOf(z.Item, body.Id);
-					if (outside && !held) continue;
-					if (z.Kicker && body.InvMass == 0) continue;
-					if (outside) Queue(j, in body, 0, false);
-					else Chord(j, in body, a, b, held);
+					if (math.any(hi < z.Low) || math.any(lo > z.High)) continue;
+					if (z.Kicker && body.InvMass == 0 || state.DisabledCollisionItems.Contains(z.Item)) continue;
+					Chord(j, in body, a, b, state.InsideOfs.IsInsideOf(z.Item, body.Id));
 				}
 			}
 			for (var i = 0; i < _crossings.Length; i++) {

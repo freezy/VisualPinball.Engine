@@ -49,6 +49,8 @@ namespace VisualPinball.Unity
 		internal NativeParallelHashMap<int, UnifiedWire> Wires;
 		internal NativeList<int> MovingWires;
 		internal NativeList<int> MovingCaps;
+		internal NativeList<int> MovingJets;
+		internal NativeList<int2> Discs;
 		internal NativeList<int> MovingDrops;
 		internal NativeList<int> LoadedBlades;
 		internal UnifiedZones Zones;
@@ -74,6 +76,8 @@ namespace VisualPinball.Unity
 			Slings = new NativeList<UnifiedSling>(4, allocator);
 			Wires = new NativeParallelHashMap<int, UnifiedWire>(4, allocator);
 			MovingWires = new NativeList<int>(4, allocator);
+			MovingJets = new NativeList<int>(4, allocator);
+			Discs = new NativeList<int2>(2, allocator);
 			MovingCaps = new NativeList<int>(4, allocator);
 			MovingDrops = new NativeList<int>(4, allocator);
 			LoadedBlades = new NativeList<int>(4, allocator);
@@ -99,6 +103,8 @@ namespace VisualPinball.Unity
 			if (Slings.IsCreated) Slings.Dispose();
 			if (Wires.IsCreated) Wires.Dispose();
 			if (MovingWires.IsCreated) MovingWires.Dispose();
+			if (MovingJets.IsCreated) MovingJets.Dispose();
+			if (Discs.IsCreated) Discs.Dispose();
 			if (MovingCaps.IsCreated) MovingCaps.Dispose();
 			if (MovingDrops.IsCreated) MovingDrops.Dispose();
 			if (LoadedBlades.IsCreated) LoadedBlades.Dispose();
@@ -146,9 +152,24 @@ namespace VisualPinball.Unity
 			var slings = _unified.Slings;
 			UpdateSlingSwitches(ref state);
 			var releasing = false;
+			// Device maps stay structurally stable for the whole tick.
+			_unified.MovingJets.Clear();
 			if (!state.BumperStates.IsEmpty) {
 				using var jets = state.BumperStates.GetEnumerator();
-				while (jets.MoveNext()) jets.Current.Value.Jet.CycleStart();
+				while (jets.MoveNext()) {
+					ref var jet = ref jets.Current.Value.Jet;
+					jet.CycleStart();
+					if (jet.Moving || jet.Closed) _unified.MovingJets.Add(jets.Current.Key);
+				}
+			}
+			_unified.Discs.Clear();
+			if (!state.TurntableStates.IsEmpty) {
+				using var discs = state.TurntableStates.GetEnumerator();
+				while (discs.MoveNext()) {
+					var id = discs.Current.Key;
+					if (discs.Current.Value.Radius > 0 && state.TurntableStates.TryGetEntryIndex(id, out var entry))
+						_unified.Discs.Add(new int2(id, entry));
+				}
 			}
 			using (var rods = state.PlungerStates.GetEnumerator()) {
 				while (rods.MoveNext()) releasing |= UnifiedPlunger.Released(in rods.Current.Value);
@@ -223,10 +244,8 @@ namespace VisualPinball.Unity
 						if (UnifiedPlunger.Released(in rod)) UnifiedPlunger.LimitStep(in rod, ref dt);
 					}
 				}
-				if (!state.BumperStates.IsEmpty) {
-					using var jets = state.BumperStates.GetEnumerator();
-					while (jets.MoveNext()) jets.Current.Value.Jet.LimitStep(ref dt);
-				}
+				for (var j = 0; j < _unified.MovingJets.Length; j++)
+					state.BumperStates.GetValueByRef(_unified.MovingJets[j]).Jet.LimitStep(ref dt);
 				var devices = false;
 				var stop = -1f;
 				ApplySpringHingeTime(ref dt, ref stop, ref state);
@@ -249,7 +268,7 @@ namespace VisualPinball.Unity
 					if (state.KinematicColliders.Length != 0) {
 						devices |= CollectSurfaces(ref state, ref state.KinematicColliders, in kinematicOctree, ref overlaps, ref ball, i, remaining, ref dt);
 					}
-					if (!state.TurntableStates.IsEmpty) CollectRaisedDiscs(ref state, in ball, i, ref dt);
+					if (_unified.Discs.Length > 0) CollectRaisedDiscs(ref state, in ball, i, ref dt);
 					if (cups.Length > 0) CollectCups(ref state, in ball, i, ref dt);
 					var sweepTime = dt;
 					ApplyStaticTime(ref sweepTime, ref staticCounts, in ball);
@@ -383,15 +402,13 @@ namespace VisualPinball.Unity
 				var steps = (int)math.ceil(dt * 50);
 				for (var k = 0; k < steps; k++) plate.Free(dt * 0.01 / steps);
 			}
-			if (!state.TurntableStates.IsEmpty) {
-				using var discs = state.TurntableStates.GetEnumerator();
-				while (discs.MoveNext()) {
-					ref var table = ref discs.Current.Value;
-					if (table.Radius > 0 && !Predicted(discs.Current.Key, 0)) UnifiedDisc.Free(ref table, dt * 0.01);
-				}
+			for (var j = 0; j < _unified.Discs.Length; j++) {
+				var disc = _unified.Discs[j];
+				ref var table = ref state.TurntableStates.GetValueByEntryIndex(disc.y);
+				if (!Predicted(disc.x, 0)) UnifiedDisc.Free(ref table, dt * 0.01);
 			}
 			CommitDrives(ref state, dt * 0.01);
-			if (!state.BumperStates.IsEmpty) AdvanceBumpers(ref state, dt * 0.01);
+			if (_unified.MovingJets.Length > 0) AdvanceBumpers(ref state, dt * 0.01);
 			AdvanceBalls(ref state, dt);
 			var cups = _unified.Zones.Cups;
 			for (var i = 0; i < cups.Length; i++) {
@@ -698,13 +715,13 @@ namespace VisualPinball.Unity
 				}
 				contact.Law = UnifiedContactLaw.Create(type, sample.EffectiveRadius * Length,
 					math.max(0, header.Material.Friction), header.Type == ColliderType.Plane && sample.Normal.z < -0.9f);
-				if (sample.Normal.z > 0.99999f && !state.TurntableStates.IsEmpty && !sample.Bat && !rod && band.Span == 0) {
+				if (sample.Normal.z > 0.99999f && _unified.Discs.Length > 0 && !sample.Bat && !rod && band.Span == 0) {
 					var face = ball.Position - (ball.Radius + sample.Gap) * sample.Normal;
-					using var discs = state.TurntableStates.GetEnumerator();
-					while (discs.MoveNext()) {
-						ref var table = ref discs.Current.Value;
+					for (var j = 0; j < _unified.Discs.Length; j++) {
+						var disc = _unified.Discs[j];
+						ref var table = ref state.TurntableStates.GetValueByEntryIndex(disc.y);
 						if (!UnifiedDisc.OnFace(in table, face)) continue;
-						UnifiedDisc.Attach(in table, discs.Current.Key, face, ball.Radius * Length, ref contact);
+						UnifiedDisc.Attach(in table, disc.x, face, ball.Radius * Length, ref contact);
 						break;
 					}
 				}
@@ -766,11 +783,11 @@ namespace VisualPinball.Unity
 
 		private void CollectRaisedDiscs(ref PhysicsState state, in BallState ball, int index, ref float dt)
 		{
-			using var it = state.TurntableStates.GetEnumerator();
-			while (it.MoveNext()) {
-				ref var table = ref it.Current.Value;
-				if (table.Radius <= 0 || table.Height < 0.01f) continue;
-				var id = it.Current.Key;
+			for (var j = 0; j < _unified.Discs.Length; j++) {
+				var disc = _unified.Discs[j];
+				ref var table = ref state.TurntableStates.GetValueByEntryIndex(disc.y);
+				if (table.Height < 0.01f) continue;
+				var id = disc.x;
 				var onFace = false;
 				for (var i = _unified.Current.Length - 1; i >= 0; i--) {
 					ref var other = ref _unified.Current.GetElementAsRef(i);
@@ -808,12 +825,11 @@ namespace VisualPinball.Unity
 
 		private void AdvanceBumpers(ref PhysicsState state, double h)
 		{
-			using var jets = state.BumperStates.GetEnumerator();
-			while (jets.MoveNext()) {
-				ref var bumper = ref jets.Current.Value;
+			for (var j = 0; j < _unified.MovingJets.Length; j++) {
+				var id = _unified.MovingJets[j];
+				ref var bumper = ref state.BumperStates.GetValueByRef(id);
 				ref var jet = ref bumper.Jet;
 				if (!jet.Moving && !jet.Closed) continue;
-				var id = jets.Current.Key;
 				var owner = 0;
 				var skirt = false;
 				var ring = false;
@@ -1140,6 +1156,7 @@ namespace VisualPinball.Unity
 					ref var jet = ref state.BumperStates.GetValueByRef(d.ItemId).Jet;
 					if (d.Skirt) jet.AcceptTilt(new double2(d.End, d.TiltY), h);
 					else jet.AcceptRing(d.End, d.Current, h, d.Gravity.z);
+					if (!_unified.MovingJets.Contains(d.ItemId)) _unified.MovingJets.Add(d.ItemId);
 				} else if (d.Hinge.Ready) {
 					if (d.Hinge.SwitchWire) {
 						ref var wire = ref _unified.Wires.GetValueByRef(d.ItemId);
