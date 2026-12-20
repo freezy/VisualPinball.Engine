@@ -29,13 +29,15 @@ namespace VisualPinball.Unity
 		private const double A = 15.77 - B / Offset;
 		private const double XRest = Link + Arm * 0.17364817766693033;
 		private const double XStop = 2 * Link - XRest;
-		internal int ColliderId, BallId;
-		internal bool Kinematic, Closed;
+		internal int ColliderId, BallId, Guide; // one-based cord collider, zero for standalone lines
+		internal bool WallProxy;
+		internal bool Kinematic, Closed, Command;
+		internal double Pulse;
 		internal double Compression, Angle, Rate, Current;
 		internal double Span, Radius, Tension, EA, Rest, Height;
 		internal double2 Corners, Posts;
 		private double _remaining;
-		internal bool Active => Angle > 0 || _remaining > 0 || Current > 1e-8;
+		internal bool Active => Angle > 0 || Command || _remaining > 0 || Current > 1e-8;
 		internal bool Seated => Rate == 0 && (Angle == 0 || Angle == Stop);
 		internal bool Blocked(double impulse) => Angle == 0 ? impulse < 0 : impulse > 0;
 		internal double Stiffness => (EA + Tension) / Span;
@@ -47,6 +49,7 @@ namespace VisualPinball.Unity
 			double gap = Gap, double height = Arm)
 		{
 			Span = span;
+			Pulse = 0.1;
 			Radius = radius;
 			Posts = posts;
 			Height = height;
@@ -61,13 +64,26 @@ namespace VisualPinball.Unity
 			Rest = math.atan2(b, height) - math.asin(math.clamp(a / math.sqrt(b * b + height * height), -1, 1));
 		}
 
+		internal void FitTravel(double gap, double travel)
+		{
+			// The authored tip travel refers to the full end-stop stroke.
+			// Fit the contact height without changing the coil linkage.
+			var lo = math.max(0.001, gap * 2);
+			var hi = math.max(lo, 4 * travel);
+			for (var i = 0; i < 32; i++) {
+				Configure(Span, math.csum(Corners) * 0.5, Radius, Posts, Tension, gap, (lo + hi) * 0.5);
+				if (Lift(Stop, out _) + gap < travel) lo = Height;
+				else hi = Height;
+			}
+		}
+
 		internal bool Switch(double compression, bool disabled)
 		{
 			if (disabled) _remaining = 0;
 			var closed = compression >= 0.00079375;
 			var fire = !disabled && closed && !Closed && _remaining <= 0;
 			Closed = closed;
-			if (fire) _remaining = 0.1;
+			if (fire) _remaining = Pulse;
 			return fire;
 		}
 
@@ -135,7 +151,7 @@ namespace VisualPinball.Unity
 			var p1 = mean * (Rate + end) - p0;
 			var dx = x0 - x1;
 			trial = new Trial { Angle = q1, Rate = p1 / i1, Current = Current };
-			var coil = Coil(math.max(0, x0 - XStop), math.min(dx, x0 - XStop), _remaining > 0, ref trial.Current, h);
+			var coil = Coil(math.max(0, x0 - XStop), math.min(dx, x0 - XStop), Command || _remaining > 0, ref trial.Current, h);
 			var moment = (coil - 0.3 - 61.9 * (XRest - 0.5 * (x0 + x1))) * (math.abs(dq) > 1e-10 ? dx / dq : lever);
 			if (math.abs(dq) > 1e-10) moment -= 0.25 * (p0 * p0 + p1 * p1) * (1 / i1 - 1 / i0) / dq;
 			if (!routed) {

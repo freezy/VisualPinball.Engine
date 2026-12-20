@@ -1481,6 +1481,13 @@ namespace VisualPinball.Unity
 				colliders.Bands.Dispose();
 				_ctx.PhysicsCycle.BandSegments.AddRange(colliders.BandSegments.AsArray());
 				colliders.BandSegments.Dispose();
+				foreach (var sling in GetComponentsInChildren<RubberSlingshotComponent>()) {
+					if (!sling.isActiveAndEnabled || !sling.SlingshotWall || !sling.TryResolveSpan(out var span, out _)) continue;
+					_ctx.PhysicsCycle.BindSling(ref _ctx.Colliders, UnityObjectId.Get(sling.gameObject),
+						UnityObjectId.Get(sling.SlingshotWall.gameObject), span.PathElementIndex,
+						span.ToPathCoordinate(sling.ArmContactPosition01), sling.ArmRestClearance,
+						sling.ArmTipTravel, sling.SelfWired ? sling.SelfWirePulseMs * 0.001 : 0);
+				}
 			}
 
 			// get balls

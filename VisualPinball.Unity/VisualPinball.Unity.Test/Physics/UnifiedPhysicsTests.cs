@@ -37,7 +37,7 @@ namespace VisualPinball.Unity.Test
 
 			internal Rig(bool unified = true, float gravity = 1.8f, bool floor = true, int bat = 0, bool target = false,
 				bool rod = false, bool? sling = null, bool guided = false, float slope = 0, int points = 0, bool curved = false,
-				bool backstop = false, bool? spinner = null, bool? bumper = null, bool mesh = false)
+				bool backstop = false, bool? spinner = null, bool? bumper = null, bool mesh = false, bool selfWired = true)
 			{
 				_root.SetActive(false);
 				var playfield = _root.AddComponent<PlayfieldComponent>();
@@ -88,7 +88,16 @@ namespace VisualPinball.Unity.Test
 					if (sling.HasValue) {
 						var info = new ColliderInfo { ItemId = 6, ItemType = ItemType.Surface, FireEvents = true };
 						slingId = colliders.Lookups.Length;
-						colliders.Add(new LineSlingshotCollider(80, new float2(0, 100), new float2(0, -100), 0, 50, info), float4x4.identity);
+						var a = guided ? new float2(-100, 6) : new float2(0, 100);
+						var b = guided ? new float2(100, 6) : new float2(0, -100);
+						colliders.Add(new LineSlingshotCollider(80, a, b, 0, 50, info), float4x4.identity);
+						if (guided) {
+							var back = new float2(0, -12);
+							colliders.Add(new LineCollider(b, b + back, 0, 31, info), float4x4.identity);
+							colliders.Add(new LineCollider(b + back, a + back, 0, 31, info), float4x4.identity);
+							colliders.Add(new LineCollider(a + back, a, 0, 31, info), float4x4.identity);
+							colliders.Add(new Line3DCollider(new float3(a, 31), new float3(b, 31), info), float4x4.identity);
+						}
 						Context.SurfaceStates.Ref[6] = new SurfaceState(new LineSlingshotState { IsDisabled = !sling.Value });
 					}
 					Context.PhysicsCycle = new PhysicsCycle(Allocator.Persistent, unified);
@@ -158,6 +167,11 @@ namespace VisualPinball.Unity.Test
 					Context.InsideOfs = new InsideOfs(Allocator.Persistent);
 					Context.Rolling = new RollingPhysicsState(8, 64, Allocator.Persistent);
 					Context.Colliders = new NativeColliders(ref colliders, Allocator.Persistent);
+					if (guided && sling.HasValue) {
+						var id = Context.Colliders.GetItemId(firstBand);
+						Assert.That(Context.PhysicsCycle.BindSling(ref Context.Colliders, id, 6, 0, 0.5f, 2, 18,
+							selfWired ? 0.020 : 0), Is.True);
+					}
 					Context.KinematicColliders = new NativeColliders(ref empty, Allocator.Persistent);
 					Context.KinematicCollidersAtIdentity = new NativeColliders(ref empty, Allocator.Persistent);
 					Context.KinematicColliderLookups = new NativeParallelHashMap<int, NativeColliderIds>(0, Allocator.Persistent);
@@ -172,7 +186,9 @@ namespace VisualPinball.Unity.Test
 					if (batId >= 0) Context.Octree.Insert(batId, bounds);
 					if (targetId >= 0) Context.Octree.Insert(targetId, bounds);
 					if (rodId >= 0) Context.Octree.Insert(rodId, bounds);
-					if (slingId >= 0) Context.Octree.Insert(slingId, bounds);
+					if (slingId >= 0) {
+						for (var id = slingId; id < firstBand; id++) Context.Octree.Insert(id, bounds);
+					}
 					if (floor) {
 						Context.Octree.Insert(0, bounds);
 						Context.Octree.Insert(1, bounds);
@@ -571,6 +587,7 @@ namespace VisualPinball.Unity.Test
 		[TestCase("shot", 50, 8)]
 		[TestCase("shared", 25, 12)]
 		[TestCase("sling", 50, 6)]
+		[TestCase("guidedSling", 50, 6)]
 		[TestCase("band", 25, 12)]
 		[TestCase("curve", 25, 12)]
 		[TestCase("pair", 1, 60)]
@@ -584,12 +601,13 @@ namespace VisualPinball.Unity.Test
 			var bat = scenario == "held" || scenario == "shot";
 			var curved = scenario == "curve";
 			var shared = scenario == "shared";
-			var sling = scenario == "sling";
+			var guidedSling = scenario == "guidedSling";
+			var sling = scenario == "sling" || guidedSling;
 			var band = scenario == "band" || shared || curved;
 			var four = pair || scenario == "level" || scenario == "rolling";
 			var rest = scenario == "rest";
 			var bumper = scenario == "bumper";
-			using var rig = new Rig(bat: bat ? 1 : 0, guided: band || rest, sling: sling ? true : (bool?)null, bumper: bumper ? true : (bool?)null, floor: !band, curved: curved,
+			using var rig = new Rig(bat: bat ? 1 : 0, guided: band || rest || guidedSling, sling: sling ? true : (bool?)null, bumper: bumper ? true : (bool?)null, floor: !band, curved: curved,
 				gravity: band ? 0 : 1.8f, slope: rest ? -6.5f : four && scenario != "level" ? 6.5f : 0, points: scenario == "dense" ? 32 : 0, mesh: scenario == "mesh");
 			if (rest) {
 				rig.Put(new float3(0, 31, 25));
@@ -614,6 +632,8 @@ namespace VisualPinball.Unity.Test
 						}
 					} else if (shared) {
 						SharedPair(rig, 2, 1);
+					} else if (guidedSling) {
+						rig.Put(new float3(0, 32, 25), new float3(0, -10, 0));
 					} else if (sling) {
 						rig.Put(new float3(26, 0, 25), new float3(-10, 0, 0));
 					} else if (band) {
@@ -669,6 +689,79 @@ namespace VisualPinball.Unity.Test
 				rig.Run(100);
 			}
 			TestContext.WriteLine($"Powered stroke with ball, {watch.Elapsed.TotalMilliseconds:F2} us/tick");
+		}
+
+		[Test]
+		public void GuidedPlateUsesAuthoredClearanceAndTravel()
+		{
+			var plate = new UnifiedSling();
+			plate.Configure(0.11, 0.071, 0.003, new double2(0.01), 48);
+			var unit = UnifiedContactLaw.Length;
+			plate.FitTravel(2 * unit, 18 * unit);
+			Assert.That(plate.Position / unit, Is.EqualTo(-2).Within(1e-6));
+			Assert.That(plate.Lift(math.PI / 9, out _) / unit, Is.EqualTo(16).Within(1e-6));
+			Assert.That(math.csum(plate.Corners) / 2, Is.EqualTo(0.071).Within(1e-9));
+		}
+
+		[Test]
+		public void GuidedPlateHasOneSwitchAndObeysWiring()
+		{
+			float Rebound(bool enabled, bool wired, bool command)
+			{
+				using var rig = new Rig(gravity: 0, floor: false, sling: enabled, guided: true, selfWired: wired);
+				rig.Put(new float3(0, 32, 25), new float3(0, -6, 0));
+				rig.Run(5);
+				var state = rig.Context.SurfaceStates.Ref[6];
+				state.Slingshot.Actuator = command;
+				rig.Context.SurfaceStates.Ref[6] = state;
+				rig.Run(45);
+				var hits = 0;
+				while (rig.Context.EventQueue.Ref.TryDequeue(out var e)) {
+					if (e.ItemId == 6 && e.EventId == EventId.SurfaceEventsSlingshot) hits++;
+				}
+				var v = rig.Ball().Velocity.y;
+				TestContext.WriteLine($"guide launch {enabled} {wired} {command} {v} hits={hits}");
+				Assert.That(hits, Is.EqualTo(enabled ? 1 : 0));
+				return v;
+			}
+			var passive = Rebound(false, true, false);
+			Assert.That(Rebound(true, false, false), Is.EqualTo(passive).Within(0.001));
+			Assert.That(Rebound(true, true, false), Is.GreaterThan(passive + 1));
+			Assert.That(Rebound(true, false, true), Is.GreaterThan(passive + 1));
+		}
+
+		[TestCase(0f)]
+		[TestCase(12f)]
+		[TestCase(18f)]
+		[TestCase(22f)]
+		[TestCase(25f)]
+		[TestCase(30f)]
+		[TestCase(40f)]
+		[TestCase(60f)]
+		public void GuidedPlateOffCentre(float offset)
+		{
+			using var rig = new Rig(gravity: 0, floor: false, sling: true, guided: true);
+			rig.Put(new float3(offset, 32, 25), new float3(0, -15, 0));
+			rig.Run(60);
+			var v = rig.Ball().Velocity;
+			TestContext.WriteLine($"off centre {offset} {v} halvings {rig.Context.PhysicsCycle.UnifiedHalvings}");
+			Assert.That(v.y, Is.GreaterThan(0));
+			Assert.That(math.length(v), Is.LessThan(40));
+		}
+
+		[Test]
+		public void TwoBallsShareOneSlingPlate()
+		{
+			using var rig = new Rig(gravity: 0, floor: false, sling: true, guided: true);
+			rig.Put(new float3(-32, 32, 25), new float3(0, -12, 0));
+			rig.Put(new float3(32, 32, 25), new float3(0, -12, 0), 2);
+			rig.Run(60);
+			var a = rig.Ball().Velocity;
+			var b = rig.Ball(2).Velocity;
+			TestContext.WriteLine($"shared plate {a} {b}");
+			Assert.That(a.y, Is.GreaterThan(0));
+			Assert.That(b.y, Is.EqualTo(a.y).Within(0.01));
+			Assert.That(b.x, Is.EqualTo(-a.x).Within(0.01));
 		}
 
 		// CordFixed::Part with PlateTube, no gravity, 100 us substeps.

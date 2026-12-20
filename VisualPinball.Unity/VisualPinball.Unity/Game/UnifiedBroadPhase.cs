@@ -122,9 +122,22 @@ namespace VisualPinball.Unity
 			if (moving) PhysicsStaticBroadPhase.FindMovingKinematicOverlaps(ref state, in ball, ref overlaps, horizon);
 			for (var i = 0; i < slings.Length; i++) {
 				ref var plate = ref slings.GetElementAsRef(i);
-				if (plate.Kinematic == colliders.IsKinematic && plate.Active) overlaps.Add(plate.ColliderId);
+				if (plate.Kinematic == colliders.IsKinematic && plate.Active)
+					overlaps.Add(plate.Guide > 0 ? plate.Guide - 1 : plate.ColliderId);
 			}
 			PhysicsStaticNarrowPhase.SortCandidates(ref colliders, ref overlaps, ref sorted, ref state, includeDisabled: !colliders.IsKinematic);
+			if (!colliders.IsKinematic) {
+				for (var i = 0; i < slings.Length; i++) {
+					ref var plate = ref slings.GetElementAsRef(i);
+					if (!plate.WallProxy) continue;
+					var item = colliders.GetItemId(plate.ColliderId);
+					var keep = 0;
+					for (var j = 0; j < sorted.Length; j++) {
+						if (colliders.GetItemId(sorted[j]) != item) sorted[keep++] = sorted[j];
+					}
+					sorted.ResizeUninitialized(keep);
+				}
+			}
 
 			var end = ball.Position + ball.Velocity * horizon;
 			// GetSweptAabb includes 0.05 units beyond the ball. Keep 0.01
