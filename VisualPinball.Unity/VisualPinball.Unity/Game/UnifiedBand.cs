@@ -42,6 +42,7 @@ namespace VisualPinball.Unity
 		private float _distance;
 		private float3 _up;
 		private double _tension, _ea;
+		internal int ElementIndex, Sling;
 
 		// ContactSurfaceHost::CordRing. Prefer the standard ring nearest
 		// 47.5 N. Outside the 35..60 N interval choose the closest endpoint.
@@ -77,6 +78,7 @@ namespace VisualPinball.Unity
 				var e = path[i];
 				if (e.Length <= 0) continue;
 				geometry._element = e;
+				geometry.ElementIndex = i;
 				var arc = e.Type == RubberPathElementType.SupportedArc;
 				geometry._pieces = arc ? 0 : RubberPathMath.FreeSpanSubdivisionCount(e, 0.02f);
 				geometry._posts = default;
@@ -117,6 +119,26 @@ namespace VisualPinball.Unity
 		}
 
 		private float3 World(float2 p) => _origin + _x * p.x + _y * p.y;
+
+		internal bool MakePlate(ref NativeList<UnifiedBandSegment> segments, float coordinate, out UnifiedSling plate, out float3 point)
+		{
+			var p = RubberPathMath.PointAt(_element, math.saturate(coordinate));
+			point = World(p);
+			plate = default;
+			if (_pieces == 0 || _distance * Length < 0.020 || Sling > 0) return false;
+			var best = float.MaxValue;
+			var station = 0f;
+			for (var i = 0; i < _pieces; i++) {
+				var s = segments[_first + i];
+				var t = math.clamp(math.dot(p - s.Start, s.Direction), 0, s.Length);
+				var d = math.distancesq(p, s.Start + t * s.Direction);
+				if (d >= best) continue;
+				best = d;
+				station = s.Station + t;
+			}
+			plate.Configure(_distance * Length, station * Length, _radius * Length, (double2)_posts * Length, _tension);
+			return true;
+		}
 
 		internal bool Sample(ref NativeList<UnifiedBandSegment> segments, in BallState ball, float3 previous, ref UnifiedGeometry sample, out UnifiedBand band)
 		{
@@ -169,7 +191,10 @@ namespace VisualPinball.Unity
 					band.Up = up;
 					band.Height = height * Length;
 					band.StartSlice = band.Slice(band.Height);
-					if (math.dot(side, _outward) > 0) band.Posts = (double2)_posts * Length;
+					if (math.dot(side, _outward) > 0) {
+						band.Posts = (double2)_posts * Length;
+						band.Sling = Sling;
+					}
 					sample.Normal = side;
 					sample.Gap = math.dot(delta, side) - (float)(band.StartSlice / Length);
 					sample.EffectiveRadius = ball.Radius * _radius / (ball.Radius + _radius);
@@ -193,7 +218,7 @@ namespace VisualPinball.Unity
 	internal struct UnifiedBand
 	{
 		internal double Span, Station, Radius, Tension, EA;
-		internal int PreviousIndex;
+		internal int PreviousIndex, Sling;
 		internal double3 Tangent, Up;
 		internal double Height, StartSlice;
 		internal double Slice(double z) => math.sqrt(math.max(0, Radius * Radius - z * z));

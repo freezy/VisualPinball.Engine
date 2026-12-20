@@ -67,7 +67,7 @@ namespace VisualPinball.Unity
 				entries[root] = new RouteEntry { Contact = i, Side = 1, Next = -1 };
 				for (var j = i + 1; j < contacts.Length; j++) {
 					ref var c = ref contacts.GetElementAsRef(j);
-					if (c.BandIndex == 0 || c.ColliderId != first.ColliderId) continue;
+					if (c.BandIndex == 0 || c.ColliderId != first.ColliderId || c.Kinematic != first.Kinematic || c.SlingIndex != first.SlingIndex) continue;
 					c.Route = first.Route = i + 1;
 					var slot = c.BandIndex - 1;
 					entries[tail].Next = slot;
