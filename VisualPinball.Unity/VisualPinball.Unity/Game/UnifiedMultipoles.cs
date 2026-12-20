@@ -29,6 +29,8 @@ namespace VisualPinball.Unity
 		private const double R = 25 * 0.5397e-3, Mu = 4e-7 * math.PI_DBL;
 		private const int K = 80, Low = 24, Stride = 7 * K, RotationSize = 968;
 		private NativeArray<float> _data;
+		private NativeArray<double2> _scratch;
+		private NativeArray<double> _flat;
 		private NativeList<double2> _work, _warm;
 		private NativeList<Body> _previous;
 		private NativeList<Frame> _pairs;
@@ -82,11 +84,18 @@ namespace VisualPinball.Unity
 			_size = (int)_data[End(_gaps)];
 			_ops = End(_gaps) + 1;
 			if (_ops + (int)_data[_gaps] * _size != _data.Length) throw new InvalidOperationException("Invalid magnetic pair operators.");
+			_scratch = new NativeArray<double2>(9 * K, Allocator.Persistent);
+			_pairs.ResizeUninitialized(1);
+			_rotation.ResizeUninitialized(RotationSize);
+			MakeFrame(0, new double3(0.028, 0, 0));
+			_flat = new NativeArray<double>(_rotation.AsArray(), Allocator.Persistent);
 		}
 
 		public void Dispose()
 		{
 			if (Balls.IsCreated) Balls.Dispose();
+			if (_scratch.IsCreated) _scratch.Dispose();
+			if (_flat.IsCreated) _flat.Dispose();
 			if (_data.IsCreated) _data.Dispose();
 			if (_previous.IsCreated) _previous.Dispose();
 			if (_warm.IsCreated) _warm.Dispose();
@@ -229,7 +238,7 @@ namespace VisualPinball.Unity
 
 		private static int Pair(int i, int j) => math.max(i, j) * (math.max(i, j) - 1) / 2 + math.min(i, j);
 
-		private void MakeFrame(int index, double3 d)
+		private void MakeFrame(int index, double3 d, bool fieldOnly = false)
 		{
 			ref var frame = ref _pairs.GetElementAsRef(index);
 			var length = math.max(1e-10, math.length(d));
@@ -239,7 +248,7 @@ namespace VisualPinball.Unity
 			math.sincos(angle, out var sn, out var cs);
 			frame.Basis = new double3x3(cs * ct, -sn, cs * st, sn * ct, cs, sn * st, -st, 0, ct);
 			frame.Gap = length - 2 * R;
-			frame.Near = frame.Gap < 0.012;
+			frame.Near = !fieldOnly && frame.Gap < 0.012;
 			frame.Start = index * RotationSize;
 			frame.Saturation = 1;
 			if (frame.Near) frame.Block = _ops + _size * Cell(_gaps, frame.Gap, true, out frame.Weight);
@@ -257,6 +266,10 @@ namespace VisualPinball.Unity
 				}
 				for (var m = -order; m <= order; m++) ((double2*)phase)[8 + m] = Phase(-m * angle);
 			}
+			if (ct == 0 && _flat.IsCreated) {
+				frame.Start = -1;
+				return;
+			}
 			var count = frame.Near ? RotationSize : 164;
 			for (var k = 0; k < count; k++) {
 				var end = (int)_data[_series + k + 2];
@@ -272,7 +285,7 @@ namespace VisualPinball.Unity
 		private void Rotate(ref Frame f, int order, double2* src, double2* dst, bool back)
 		{
 			var temp = stackalloc double2[17];
-			var matrix = (double*)_rotation.GetUnsafeReadOnlyPtr() + f.Start;
+			var matrix = f.Start < 0 ? (double*)_flat.GetUnsafeReadOnlyPtr() : (double*)_rotation.GetUnsafeReadOnlyPtr() + f.Start;
 			fixed (double* ph = f.Phases) {
 				for (var n = 1; n <= order; n++) {
 					var w = 2 * n + 1;
@@ -293,8 +306,8 @@ namespace VisualPinball.Unity
 		private void Translate(int i, int j, int order, double2* src, double2* sum)
 		{
 			ref var f = ref _pairs.GetElementAsRef(Pair(i, j));
-			var local = stackalloc double2[K];
-			var result = stackalloc double2[K];
+			var local = (double2*)_scratch.GetUnsafePtr() + 5 * K;
+			var result = local + K;
 			Rotate(ref f, order, src, local, false);
 			fixed (double* powers = f.Powers) {
 				for (var n = 1; n <= order; n++) {
@@ -389,7 +402,7 @@ namespace VisualPinball.Unity
 			var w = f.Weight;
 			// The four operators reuse the same rows. Gather them once in
 			// azimuthal order so the inner product reads consecutive values.
-			var packed = stackalloc double2[2 * K];
+			var packed = (double2*)_scratch.GetUnsafePtr() + 7 * K;
 			var offsets = stackalloc int[19];
 			offsets[0] = 0;
 			var used = 0;
@@ -399,7 +412,15 @@ namespace VisualPinball.Unity
 			}
 			offsets[18] = used;
 			double3 force = 0;
-			for (var m = -8; m <= 8; m++) {
+			// A real field has b(n,-m) = (-1)^m conjugate(b(n,m)).
+			// The two transverse forms swap under conjugation, so each
+			// positive m contributes twice to the real force.
+			for (var m = -8; m < 0; m++) {
+				var skip = Width(m) * (2 * Width(m) + Width(m - 1) + Width(m + 1));
+				low += skip;
+				high += skip;
+			}
+			for (var m = 0; m <= 8; m++) {
 				var count = Width(m);
 				for (var block = 0; block < 4; block++) {
 					var u = block < 2 ? 0 : block == 2 ? -1 : 1;
@@ -415,9 +436,12 @@ namespace VisualPinball.Unity
 						double2 row = 0;
 						for (var col = 0; col < width; col++)
 							row += math.lerp((double)*low++, *high++, w) * input[col];
-						if (block == 0) result[Row(m, r)] = row;
-						else sum += Mul(Conj(packed[offsets[m + 9] + r]), row);
+						if (block == 0) {
+							result[Row(m, r)] = row;
+							if (m > 0) result[Row(-m, r)] = (m % 2 == 0 ? 1 : -1) * Conj(row);
+						} else sum += Mul(Conj(packed[offsets[m + 9] + r]), row);
 					}
+					if (m != 0) sum *= 2;
 					if (block == 1) force.z += sum.x;
 					if (block >= 2) { force.x += 0.5 * sum.x; force.y -= 0.5 * u * sum.y; }
 				}
@@ -445,7 +469,7 @@ namespace VisualPinball.Unity
 			for (var j = 0; j < _previous.Length; j++) {
 				var d = p - _previous[j].Position;
 				if (_previous[j].Id == id || math.length(d) < 1.998 * R) continue;
-				MakeFrame(0, d);
+				MakeFrame(0, d, true);
 				Translate(0, 1, 4, _warm.GetUnsafePtr() + j * Stride + 5 * K, acc);
 			}
 			return Mu * math.sqrt(3 / (4 * math.PI_DBL)) / R * new double3(
@@ -576,9 +600,9 @@ namespace VisualPinball.Unity
 
 		private void Feedback(double2* data, bool final)
 		{
-			var x = stackalloc double2[2 * K];
-			var y = stackalloc double2[2 * K];
-			var tmp = stackalloc double2[K];
+			var x = (double2*)_scratch.GetUnsafePtr();
+			var y = x + 2 * K;
+			var tmp = y + 2 * K;
 			for (var i = 0; i < Balls.Length; i++) {
 				var src = data + Stride * i;
 				UnsafeUtility.MemCpy(src + 6 * K, src + 4 * K, K * sizeof(double2));

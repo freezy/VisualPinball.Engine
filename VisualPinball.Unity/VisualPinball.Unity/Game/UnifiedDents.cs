@@ -112,7 +112,7 @@ namespace VisualPinball.Unity
 
 		// Exact integrals over a circular segment, normalised to the
 		// uncut Hertz patch. The first moment is in unit disk coordinates.
-		private static void Segment(Scalar q, out Scalar energy, out Scalar load, out Scalar volume, out Scalar moment)
+		private static void Segment(Scalar q, bool geometry, out Scalar energy, out Scalar load, out Scalar volume, out Scalar moment)
 		{
 			if (math.abs(q.Value) >= 1) {
 				energy = load = volume = q.Value > 0 ? 1 : 0;
@@ -121,9 +121,13 @@ namespace VisualPinball.Unity
 			}
 			var x = q.Value;
 			var y = 1 - x * x;
-			var s = math.sqrt(y);
 			energy = new Scalar(0.5 + x * (8 + 4 * y + 3 * y * y) / 16, 0.9375 * y * y * q.Gradient);
 			load = new Scalar(0.5 + x * (2 + y) / 4, 0.75 * y * q.Gradient);
+			if (!geometry) {
+				volume = moment = 0;
+				return;
+			}
+			var s = math.sqrt(y);
 			volume = new Scalar(0.5 + (math.asin(x) + x * s * (3 + 2 * y) / 3) / math.PI_DBL,
 				8 * s * y / (3 * math.PI_DBL) * q.Gradient);
 			moment = new Scalar(8 * y * y * s / (15 * math.PI_DBL), -8 * x * s * y / (3 * math.PI_DBL) * q.Gradient);
@@ -132,7 +136,7 @@ namespace VisualPinball.Unity
 		// A vertex may constrain the disk from several directions. Integrate
 		// its clipped chords by the divergence theorem. Only a chord's own
 		// displacement contributes to the first variation of its area.
-		private void Polygon(in Dent f, Scalar rho, out Scalar energy, out Scalar load, out Scalar volume,
+		private void Polygon(in Dent f, Scalar rho, bool geometry, out Scalar energy, out Scalar load, out Scalar volume,
 			out double3 m, out double3x3 dm)
 		{
 			energy = load = volume = 0;
@@ -192,12 +196,13 @@ namespace VisualPinball.Unity
 					var s = math.sqrt(g);
 					var dl = half * weight / (2 * math.PI_DBL);
 					var v = dl * q.Gradient;
-					volume.Value += dl * x * (1 + g);
-					volume.Gradient += 4 * g * v;
 					load.Value += dl * x * (s + 1 / (1 + s));
 					load.Gradient += 3 * s * v;
 					energy.Value += dl * x * (s + 1 / (1 + s) + g * s);
 					energy.Gradient += 5 * g * s * v;
+					if (!geometry) continue;
+					volume.Value += dl * x * (1 + g);
+					volume.Gradient += 4 * g * v;
 					m += dl * g * g * t;
 					dm += UnifiedPatch.Outer(-x * t + y * axis, 4 * g * v);
 				}
@@ -222,11 +227,13 @@ namespace VisualPinball.Unity
 			var dm = default(double3x3);
 			if (f.Count == 1) {
 				var cut = _cuts[f.First];
-				Segment(cut.Offset / rho, out energy, out load, out volume, out var moment);
-				m = moment.Value * cut.Inward;
-				dm = UnifiedPatch.Outer(cut.Inward, moment.Gradient);
+				Segment(cut.Offset / rho, geometry, out energy, out load, out volume, out var moment);
+				if (geometry) {
+					m = moment.Value * cut.Inward;
+					dm = UnifiedPatch.Outer(cut.Inward, moment.Gradient);
+				}
 			} else if (f.Count > 1) {
-				Polygon(in f, rho, out energy, out load, out volume, out m, out dm);
+				Polygon(in f, rho, geometry, out energy, out load, out volume, out m, out dm);
 			}
 			f.Energy = 0.4 * e * e * root * energy;
 			f.Load = e * root * load;
@@ -303,12 +310,13 @@ namespace VisualPinball.Unity
 			if (count < 2) return true;
 			for (var i = 0; i < count; i++) {
 				for (var j = i + 1; j < count; j++) {
-					var a = Faces[i];
-					var b = Faces[j];
+					ref var a = ref Faces.GetElementAsRef(i);
+					ref var b = ref Faces.GetElementAsRef(j);
 					if (a.Component == b.Component || !Linked(in a, in b)) continue;
+					var previous = b.Component;
 					for (var k = 0; k < count; k++) {
 						ref var face = ref Faces.GetElementAsRef(k);
-						if (face.Component == b.Component) face.Component = a.Component;
+						if (face.Component == previous) face.Component = a.Component;
 					}
 				}
 			}
