@@ -33,7 +33,20 @@ namespace VisualPinball.Unity
 		private const double ForwardStop = -(0.01905 - 0.0085 - OuterRest);
 		private const double Drag = 1, SleeveRub = 1.5, BoreFriction = 0.2;
 
-		internal static bool Released(in PlungerState rod) => !rod.Static.IsAutoPlunger && rod.Movement.FireTimer > 0;
+		private const double AutoStroke = 0.027, AutoMass = 0.08, AutoReturnRate = 100;
+		internal static bool Released(in PlungerState rod) => rod.Movement.FireTimer > 0;
+
+		internal static void Release(ref PlungerState rod)
+		{
+			ref var motion = ref rod.Movement;
+			motion.Speed = 0;
+			motion.Bore = default;
+			if (!rod.Static.IsAutoPlunger) return;
+			// A fire command arrives with VP's pull-back position. The automatic
+			// carriage starts at the authored cradle, with no spring pull-back.
+			motion.Position = rod.Static.FrameEnd + rod.Static.FrameLen * rod.Static.RestPosition;
+			motion.AutoPowered = true;
+		}
 
 		// PlungerRod::StoredChord. Integrate the outer spring only over
 		// the part of the step where it touches the housing.
@@ -84,7 +97,9 @@ namespace VisualPinball.Unity
 
 		internal struct Step
 		{
-			internal bool Active;
+			internal double Mass;
+			internal bool Active => Mass > 0;
+			private bool _powered;
 			private double _x, _v;
 			private double3 _weight;
 			private Pin _pin;
@@ -92,11 +107,12 @@ namespace VisualPinball.Unity
 
 			internal Step(in PlungerState rod, float3 gravity)
 			{
-				Active = true;
+				Mass = rod.Static.IsAutoPlunger ? AutoMass : RodMass;
+				_powered = rod.Movement.AutoPowered;
 				var rest = rod.Static.FrameEnd + rod.Static.FrameLen * rod.Static.RestPosition;
 				_x = (rod.Movement.Position - rest) * Length;
 				_v = rod.Movement.Speed * Speed;
-				_weight = (double3)gravity * (RodMass * Speed / 0.01);
+				_weight = (double3)gravity * (Mass * Speed / 0.01);
 				_pin = rod.Movement.Bore;
 				Accepted = default;
 			}
@@ -107,6 +123,12 @@ namespace VisualPinball.Unity
 			{
 				var mid = 0.5 * (_v + next);
 				var dx = mid * h;
+				if (Mass == AutoMass) {
+					// AutoPlunger::Part. The local y axis points away from the ball.
+					// A constant force supplies 1 J over the nominal 27 mm.
+					tangent = 0.25 * h * h * AutoReturnRate;
+					return h * (_weight.y + 1 - AutoReturnRate * (_x + 0.5 * dx) - (_powered ? 1 / AutoStroke : 0));
+				}
 				var chord = StoredChord(_x, dx, out var slope);
 				var load = math.length((_weight + reaction).xz);
 				var friction = _pin.Evaluate(dx, h, load, out Accepted, out var pinSlope);
@@ -124,9 +146,9 @@ namespace VisualPinball.Unity
 			var next = start;
 			for (var i = 0; i < 8; i++) {
 				var impulse = step.Evaluate(next, h, default, out var tangent);
-				var residual = RodMass * (start - next) + impulse;
+				var residual = step.Mass * (start - next) + impulse;
 				if (math.abs(residual) < 1e-12) break;
-				next += residual / (RodMass + tangent);
+				next += residual / (step.Mass + tangent);
 			}
 			m.Bore = step.Accepted;
 			m.Speed = (float)(next / Speed);
@@ -140,27 +162,36 @@ namespace VisualPinball.Unity
 				0.389037946470, 0.326482603790, 0.268094482078, 0.215470860048
 		};
 
+		private static float Stop(in PlungerStaticState rod, float speed)
+		{
+			var rest = rod.FrameEnd + rod.FrameLen * rod.RestPosition;
+			if (rod.IsAutoPlunger) return speed < 0 ? math.max(rod.FrameEnd, rest - (float)(AutoStroke / Length)) : rest;
+			return speed < 0 ? math.max(rod.FrameEnd, rest + (float)(ForwardStop / Length))
+				: math.min(rod.FrameStart, rest + (float)((0.0933 - (Coils + 8) * Wire) / Length));
+		}
+
 		internal static void LimitStep(in PlungerState rod, ref float dt)
 		{
 			var speed = rod.Movement.Speed;
 			if (speed == 0) return;
-			var rest = rod.Static.FrameEnd + rod.Static.FrameLen * rod.Static.RestPosition;
-			var stop = speed < 0 ? math.max(rod.Static.FrameEnd, rest + (float)(ForwardStop / Length))
-				: math.min(rod.Static.FrameStart, rest + (float)((0.0933 - (Coils + 8) * Wire) / Length));
+			var stop = Stop(in rod.Static, speed);
 			var arrival = (stop - rod.Movement.Position) / speed;
 			if (arrival > 0) dt = math.min(dt, math.max(0.000001f, arrival));
 		}
 
 		internal static void ApplyStops(ref PlungerMovementState motion, in PlungerStaticState rod, float dt)
 		{
-			var rest = rod.FrameEnd + rod.FrameLen * rod.RestPosition;
-			var lower = math.max(rod.FrameEnd, rest + (float)(ForwardStop / Length));
-			var upper = math.min(rod.FrameStart, rest + (float)((0.0933 - (Coils + 8) * Wire) / Length));
 			var speed = motion.Speed;
 			if (speed == 0 || dt <= 0) return;
-			var stop = speed < 0 ? lower : upper;
+			var stop = Stop(in rod, speed);
 			var over = motion.Position - stop;
 			if (over * speed < 0) return;
+			if (rod.IsAutoPlunger && speed < 0) motion.AutoPowered = false;
+			if (rod.IsAutoPlunger && speed > 0 && speed * Speed < 0.01) {
+				motion.Position = stop;
+				motion.Speed = 0;
+				return;
+			}
 			var u = math.clamp(math.log(math.max(1, math.abs(speed) * Speed * 1e4)) / math.log(3.0), 0, 11);
 			var i = math.min((int)u, 10);
 			var e = (float)math.lerp(Restitution[i], Restitution[i + 1], u - i);
