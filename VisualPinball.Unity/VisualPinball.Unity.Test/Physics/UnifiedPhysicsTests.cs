@@ -1,0 +1,661 @@
+// Visual Pinball Engine
+// Copyright (C) 2026 freezy and VPE Team
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+using System;
+using System.Diagnostics;
+using NativeTrees;
+using NUnit.Framework;
+using Unity.Collections;
+using Unity.Mathematics;
+using UnityEngine;
+using VisualPinball.Engine.Game;
+using VisualPinball.Engine.VPT;
+using Object = UnityEngine.Object;
+
+namespace VisualPinball.Unity.Test
+{
+	public class UnifiedPhysicsTests
+	{
+		private sealed class Rig : IDisposable
+		{
+			private readonly GameObject _root = new GameObject("Unified solver test");
+			internal readonly PhysicsEngineContext Context;
+			internal readonly PhysicsEngine Engine;
+
+			internal Rig(bool unified = true, float gravity = 1.8f, bool floor = true, int bat = 0, bool target = false,
+				bool rod = false, bool? sling = null, bool guided = false)
+			{
+				_root.SetActive(false);
+				var playfield = _root.AddComponent<PlayfieldComponent>();
+				Engine = _root.AddComponent<PhysicsEngine>();
+				Context = (PhysicsEngineContext)typeof(PhysicsEngine).GetField("_ctx",
+					System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(Engine);
+				playfield.AngleTiltMin = playfield.AngleTiltMax = 0;
+				var transforms = new NativeParallelHashMap<int, float4x4>(0, Allocator.Temp);
+				var colliders = new ColliderReference(ref transforms, Allocator.Temp);
+				var empty = new ColliderReference(ref transforms, Allocator.Temp, true);
+				try {
+					if (floor) {
+						var info = new ColliderInfo { ItemId = 1, ItemType = ItemType.Playfield, Material = new PhysicsMaterialData { Friction = 0.23f } };
+						colliders.Add(new PlaneCollider(new float3(0, 0, 1), 0, info));
+						colliders.Add(new PlaneCollider(new float3(0, 0, -1), 500, info));
+					}
+					var batId = -1;
+					if (bat != 0) {
+						var end = bat * math.radians(41.5f);
+						var info = new ColliderInfo { ItemId = 3, ItemType = ItemType.Flipper };
+						batId = colliders.Add(new FlipperCollider(50, 135, 20, 12, 0, end, info), float4x4.identity);
+						Context.FlipperStates.Ref[3] = new FlipperState {
+							Static = new FlipperStaticData { AngleEnd = end, EndRadius = 12, FlipperRadius = 135, Inertia = 2500 },
+							Tricks = new FlipperTricksData { AngleEnd = end, OriginalAngleEnd = end },
+						};
+					}
+					var targetId = -1;
+					if (target) {
+						var info = new ColliderInfo { ItemId = 4, ItemType = ItemType.HitTarget, FireEvents = true };
+						targetId = colliders.Add(new TriangleCollider(new float3(0, -100, 0), new float3(0, 0, 100),
+							new float3(0, 100, 0), info), float4x4.identity);
+						Context.HitTargetStates.Ref[4] = default;
+					}
+					var rodId = -1;
+					if (rod) {
+						var plunger = _root.AddComponent<PlungerComponent>();
+						var collider = _root.AddComponent<PlungerColliderComponent>();
+						collider.Stroke = 120;
+						collider.ParkPosition = 0.2f;
+						var info = new ColliderInfo { ItemId = 5, ItemType = ItemType.Plunger };
+						rodId = colliders.Add(new PlungerCollider(plunger, collider, info), float4x4.identity);
+						Context.PlungerStates.Ref[5] = new PlungerState {
+							Static = new PlungerStaticState { FrameEnd = -120, FrameLen = 120, RestPosition = 0.2f, ColliderId = rodId, NumFrames = 32 },
+							Movement = new PlungerMovementState { TravelLimit = -120, Position = -96 }
+						};
+					}
+					var slingId = -1;
+					if (sling.HasValue) {
+						var info = new ColliderInfo { ItemId = 6, ItemType = ItemType.Surface, FireEvents = true };
+						slingId = colliders.Lookups.Length;
+						colliders.Add(new LineSlingshotCollider(80, new float2(0, 100), new float2(0, -100), 0, 50, info), float4x4.identity);
+						Context.SurfaceStates.Ref[6] = new SurfaceState(new LineSlingshotState { IsDisabled = !sling.Value });
+					}
+					Context.PhysicsCycle = new PhysicsCycle(Allocator.Persistent, unified);
+					var firstBand = colliders.Lookups.Length;
+					if (guided) {
+						colliders.Bands = Context.PhysicsCycle.Bands;
+						var go = new GameObject("Guided band");
+						go.transform.SetParent(_root.transform, false);
+						var rubber = go.AddComponent<RubberComponent>();
+						rubber._thickness = 12;
+						rubber.SetGuideBindings(null);
+						rubber.ApplyGuidedBake(Capsule(), null, Matrix4x4.Translate(new Vector3(-60, 30, 0)), default, 1);
+						Assert.That(rubber.TryGetUsableGuidedPath(out var error), Is.True, error);
+						var collider = go.AddComponent<RubberColliderComponent>();
+						collider.ZOffset = 2;
+						((ICollidableComponent)collider).GetColliders(null, null, ref colliders,
+							float4x4.Translate(new float3(60, -30, 23)), 0);
+					}
+					Context.PhysicsEnv = new PhysicsEnv(0, playfield, gravity);
+					Context.InsideOfs = new InsideOfs(Allocator.Persistent);
+					Context.Rolling = new RollingPhysicsState(8, 64, Allocator.Persistent);
+					Context.Colliders = new NativeColliders(ref colliders, Allocator.Persistent);
+					Context.KinematicColliders = new NativeColliders(ref empty, Allocator.Persistent);
+					Context.KinematicCollidersAtIdentity = new NativeColliders(ref empty, Allocator.Persistent);
+					Context.KinematicColliderLookups = new NativeParallelHashMap<int, NativeColliderIds>(0, Allocator.Persistent);
+					Context.ElasticityOverVelocityLUTs = new NativeParallelHashMap<int, FixedList512Bytes<float>>(0, Allocator.Persistent);
+					Context.FrictionOverVelocityLUTs = new NativeParallelHashMap<int, FixedList512Bytes<float>>(0, Allocator.Persistent);
+					var bounds = new AABB(new float3(-1000), new float3(1000));
+					Context.Octree = new NativeOctree<int>(bounds, 16, 8, Allocator.Persistent);
+					Context.KinematicOctree = new NativeOctree<int>(bounds, 16, 8, Allocator.Persistent);
+					for (var id = firstBand; id < colliders.Lookups.Length; id++) {
+						Context.Octree.Insert(id, Context.Colliders.GetAabb(id));
+					}
+					if (batId >= 0) Context.Octree.Insert(batId, bounds);
+					if (targetId >= 0) Context.Octree.Insert(targetId, bounds);
+					if (rodId >= 0) Context.Octree.Insert(rodId, bounds);
+					if (slingId >= 0) Context.Octree.Insert(slingId, bounds);
+					if (floor) {
+						Context.Octree.Insert(0, bounds);
+						Context.Octree.Insert(1, bounds);
+					}
+					Context.SimulationNativeResourcesCreated = true;
+				} finally {
+					empty.Dispose();
+					colliders.Dispose();
+					transforms.Dispose();
+				}
+			}
+
+			internal BallState Ball(int id = 1) => Context.BallStates.Ref[id];
+
+			internal void Put(float3 position, float3 velocity = default, int id = 1, float spin = 0)
+			{
+				Context.BallStates.Ref[id] = new BallState {
+					Id = id, Position = position, Radius = 25, Mass = 1, Velocity = velocity,
+					AngularMomentum = new float3(0, 0, spin), CollisionEvent = CollisionEventData.None,
+					BallOrientation = float3x3.identity, BallOrientationForUnity = float3x3.identity
+				};
+			}
+
+			internal void Run(int ticks)
+			{
+				while (ticks > 0) {
+					var count = math.min(100, ticks);
+					ref var state = ref Context.UpdateState();
+					PhysicsUpdate.Execute(ref state, ref Context.PhysicsEnv, ref Context.OverlappingColliders,
+						ref Context.KinematicOctree, ref Context.PhysicsCycle, Context.PhysicsEnv.CurPhysicsFrameTime + (ulong)count * 1000);
+					ticks -= count;
+				}
+				Assert.That(Context.PhysicsCycle.UnifiedFailures, Is.Zero, "Newton hit the minimum step");
+			}
+
+			public void Dispose()
+			{
+				Context.Dispose();
+				Object.DestroyImmediate(_root);
+			}
+		}
+
+		private static RubberPathElement[] Capsule()
+		{
+			RubberPathElement Span(float x, float y) => new RubberPathElement {
+				Type = RubberPathElementType.FreeSpan, Start = new float2(x, y), End = new float2(-x, y),
+				Control1 = new float2(x / 3, y), Control2 = new float2(-x / 3, y), Length = 200
+			};
+			RubberPathElement Post(float x, float angle) => new RubberPathElement {
+				Type = RubberPathElementType.SupportedArc, Center = new float2(x, -20), Radius = 20,
+				StartAngleRad = angle, SweepAngleRad = math.PI, Length = 20 * math.PI
+			};
+			var path = new[] { Span(100, 0), Post(-100, math.PI / 2), Span(-100, -40), Post(100, -math.PI / 2) };
+			path[1].Start = path[0].End;
+			path[1].End = path[2].Start;
+			path[3].Start = path[2].End;
+			path[3].End = path[0].Start;
+			for (var i = 1; i < path.Length; i++) path[i].StartDistance = path[i - 1].StartDistance + path[i - 1].Length;
+			return path;
+		}
+
+		// CordFixed::Part with two 107.95 mm free spans, tan delta .05,
+		// alpha .09, 100 us steps and 10.795 mm post wraps (bandPath=true).
+		[TestCase(1, .006159761, .916733366)]
+		[TestCase(2, .011670496, 1.690044102)]
+		[TestCase(3, .016616475, 2.347979143)]
+		[TestCase(4, .021084631, 2.911943944)]
+		public void GuidedSpanMatchesCordFixed(double speed, double dent, double rebound)
+		{
+			using var rig = new Rig(gravity: 0, floor: false, guided: true);
+			Assert.That(rig.Context.Colliders.Length, Is.EqualTo(4));
+			rig.Put(new float3(0, 31, 25), new float3(0, (float)(-speed / UnifiedContactLaw.Speed), 0));
+			var deepest = 0.0;
+			for (var i = 0; i < 25; i++) {
+				rig.Run(1);
+				deepest = math.max(deepest, (31 - rig.Ball().Position.y) * UnifiedContactLaw.Length);
+			}
+			var vy = rig.Ball().Velocity.y * UnifiedContactLaw.Speed;
+			TestContext.WriteLine($"dent={deepest}, rebound={vy}");
+			Assert.That(deepest, Is.EqualTo(dent).Within(0.0001));
+			Assert.That(vy, Is.EqualTo(rebound).Within(0.002));
+			Assert.That(rig.Ball().Position.y, Is.GreaterThan(31));
+		}
+
+		[TestCase(1, .2755455351, .9233874395, -56.8200272)]
+		[TestCase(2, .2514397154, 1.700539651, -52.7073582)]
+		[TestCase(3, .2129983172, 2.360170846, -47.8641087)]
+		[TestCase(4, .1669458554, 2.924231518, -42.7513266)]
+		public void GuidedGripMatchesCordFixed(double speed, double vx, double vy, double spin)
+		{
+			using var rig = new Rig(gravity: 0, floor: false, guided: true);
+			rig.Put(new float3(0, 31, 25), (float3)(new double3(0.6, -speed, 0) / UnifiedContactLaw.Speed));
+			rig.Run(25);
+			var ball = rig.Ball();
+			var velocity = (double3)ball.Velocity * UnifiedContactLaw.Speed;
+			var omega = ball.AngularMomentum.z * 100 / ball.Inertia;
+			TestContext.WriteLine($"cord velocity={velocity} spin={omega}");
+			Assert.That(math.distance(velocity, new double3(vx, vy, 0)), Is.LessThan(.002));
+			Assert.That(omega, Is.EqualTo(spin).Within(.1));
+		}
+
+		[TestCase(1, .137557216, .875355010, .238910462)]
+		[TestCase(2, .123919511, 1.559109543, .568252007)]
+		[TestCase(3, .102246787, 2.054743279, .981208228)]
+		[TestCase(4, .076000133, 2.357200510, 1.449284102)]
+		public void GuidedSpanLiftsAnOffsetBall(double speed, double vx, double vy, double vz)
+		{
+			using var rig = new Rig(gravity: 0, floor: false, guided: true);
+			var z = (float)(0.002 / UnifiedContactLaw.Length);
+			rig.Put(new float3(0, math.sqrt(31 * 31 - z * z), 25 + z),
+				(float3)(new double3(0.3, -speed, 0) / UnifiedContactLaw.Speed));
+			rig.Run(25);
+			var velocity = (double3)rig.Ball().Velocity * UnifiedContactLaw.Speed;
+			TestContext.WriteLine($"lift velocity={velocity}");
+			Assert.That(math.distance(velocity, new double3(vx, vy, vz)), Is.LessThan(.002));
+		}
+
+		[Test]
+		public void GuidedRubberOnAPostIsBacked()
+		{
+			using var rig = new Rig(gravity: 0, floor: false, guided: true);
+			rig.Put(new float3(151, -20, 25), new float3(-20, 0, 0));
+			rig.Run(10);
+			Assert.That(rig.Ball().Velocity.x, Is.GreaterThan(0));
+			Assert.That(rig.Ball().Velocity.y, Is.EqualTo(0).Within(1e-4));
+		}
+
+		// Single-step reference from GroupStep::Group::Step at 8606d0735.
+		// Zero gravity, standard 80 g balls just touching. Floor and wall both
+		// use the playfield material (mu .23), pair cases use steel on steel.
+		[TestCase(0, 0, -1, 0, 0, -.9458873943, 0, 0, 0)]
+		[TestCase(.3, .04, -1, .2876632774, .0383551036, -.9458873943, -.3035151256, 2.276363442, 0)]
+		[TestCase(-.6, .15, -1, -.5654532194, .1462087725, -.9410036223, -.5565805542, -1.268482208, .1419740661)]
+		[TestCase(1, 0, 0, .9901884123, 0, 0, 0, 0, 0)]
+		[TestCase(1, .3, 0, .9901885418, .2985286995, 0, 0, 0, -.2726275345)]
+		[TestCase(1, 0, 0, .9901879345, 0, 0, 0, 0, 0, 3)]
+		public void MatchesGroupStep(double x, double y, double z, double vx, double vy, double vz,
+			double wx, double wy, double wz, int count = 2)
+		{
+			const double r = 25 * UnifiedContactLaw.Length;
+			var balls = new NativeList<UnifiedBall>(3, Allocator.Temp);
+			var contacts = new NativeList<UnifiedContact>(2, Allocator.Temp);
+			var solver = new UnifiedNewton(Allocator.Temp);
+			try {
+				if (z < 0) count = 1;
+				for (var i = 0; i < count; i++) {
+					balls.Add(new UnifiedBall {
+						Radius = r, InvMass = 12.5, InvInertia = 2.5 * 12.5 / (r * r),
+						StartVelocity = i == 0 ? new double3(x, y, z) : double3.zero
+					});
+				}
+				for (var i = 0; i < (count > 1 ? count - 1 : x < 0 ? 2 : 1); i++) {
+					contacts.Add(new UnifiedContact {
+						A = count > 1 ? i : 0, B = count > 1 ? i + 1 : -1, Drive = -1,
+						Normal = count > 1 ? new double3(-1, 0, 0) : i == 0 ? new double3(0, 0, 1) : new double3(1, 0, 0),
+						Law = count > 1 ? UnifiedContactLaw.Create(ItemType.Ball, r / 2)
+							: UnifiedContactLaw.Create(ItemType.Playfield, r, .23)
+					});
+				}
+				Assert.That(solver.Solve(ref balls, ref contacts, count == 1 ? 25e-6 : 7.5e-6));
+				if (count > 1) Assert.That(solver.LargestSystem, Is.EqualTo(count * 6));
+				Assert.That(math.distance(balls[0].Velocity, new double3(vx, vy, vz)), Is.LessThan(1e-6), balls[0].Velocity.ToString());
+				Assert.That(math.distance(balls[0].Spin, new double3(wx, wy, wz)) * r, Is.LessThan(1e-6), balls[0].Spin.ToString());
+				if (count > 1) {
+					var total = double3.zero;
+					for (var i = 0; i < count; i++) total += balls[i].Velocity;
+					Assert.That(math.distance(total, new double3(x, y, z)), Is.LessThan(1e-12));
+					Assert.That(math.distance(balls[0].Spin, balls[1].Spin), Is.LessThan(1e-9));
+				}
+				if (count == 3) Assert.That(balls[2].Velocity.x, Is.EqualTo(3.183495645e-6).Within(1e-9));
+			} finally {
+				solver.Dispose();
+				contacts.Dispose();
+				balls.Dispose();
+			}
+		}
+
+		[Test]
+		public void FailedTrialDoesNotChangeTheSharedDriveOrAcceptedPatch()
+		{
+			var balls = new NativeList<UnifiedBall>(2, Allocator.Temp);
+			var contacts = new NativeList<UnifiedContact>(2, Allocator.Temp);
+			var solver = new UnifiedNewton(Allocator.Temp);
+			try {
+				const double r = 25 * UnifiedContactLaw.Length;
+				var axis = new double3(1, 0, 0);
+				solver.Drives.Add(new UnifiedDrive { Owner = 0, Mass = 0.13, Reach = 1 });
+				for (var i = 0; i < 2; i++) {
+					balls.Add(new UnifiedBall {
+						Radius = r, InvMass = 12.5, InvInertia = 2.5 * 12.5 / (r * r), StartVelocity = -(1 + i) * axis
+					});
+					contacts.Add(new UnifiedContact {
+						A = i, B = -1, Rod = true, Drive = 0, Axis = axis, Normal = axis,
+						Law = UnifiedContactLaw.Create(ItemType.Plunger, r)
+					});
+				}
+				Assert.That(solver.Solve(ref balls, ref contacts, 0.1), Is.False);
+				Assert.That(solver.Drives[0].End, Is.Zero);
+				Assert.That(contacts[0].Initial.Stiffness, Is.Zero);
+				Assert.That(solver.Solve(ref balls, ref contacts, 0.0001), Is.True);
+				Assert.That(solver.LargestSystem, Is.EqualTo(13));
+				var rod = solver.Drives[0];
+				Assert.That(rod.End, Is.LessThan(0));
+				var momentum = 0.08 * (balls[0].Velocity.x + balls[1].Velocity.x) + rod.Mass * rod.End;
+				Assert.That(momentum, Is.EqualTo(-0.24).Within(1e-13));
+			} finally {
+				solver.Dispose();
+				contacts.Dispose();
+				balls.Dispose();
+			}
+		}
+
+		[Test]
+		public void TableMustOptInAndThePackageKeepsTheChoice()
+		{
+			using var rig = new Rig();
+			var engine = rig.Engine;
+			Assert.That(engine.UseUnifiedPhysics, Is.False);
+			foreach (var enabled in new[] { true, false }) {
+				engine.UseUnifiedPhysics = enabled;
+				var bytes = engine.Pack();
+				engine.UseUnifiedPhysics = !enabled;
+				engine.Unpack(bytes);
+				Assert.That(engine.UseUnifiedPhysics, Is.EqualTo(enabled));
+			}
+		}
+
+		private static void Power(Rig rig, bool on)
+		{
+			var bat = rig.Context.FlipperStates.Ref[3];
+			bat.Solenoid.Value = on;
+			bat.Movement.EnableRotateEvent = (sbyte)(on ? 1 : -1);
+			rig.Context.FlipperStates.Ref[3] = bat;
+		}
+
+		[TestCase(1)]
+		[TestCase(-1)]
+		public void FlipperDrivesHoldsAndReturns(int side)
+		{
+			using var rig = new Rig(bat: side);
+			Power(rig, true);
+			rig.Run(10);
+			var partial = rig.Context.FlipperStates.Ref[3].Movement;
+			TestContext.WriteLine($"angle after 10 ms={math.degrees(partial.Angle)}");
+			Assert.That(side * partial.Angle, Is.InRange(0.001f, 0.7f));
+			rig.Run(190);
+			var held = rig.Context.FlipperStates.Ref[3].Movement;
+			TestContext.WriteLine($"held={math.degrees(held.Angle)}");
+			Assert.That(side * math.degrees(held.Angle), Is.EqualTo(41.5).Within(1));
+			Assert.That(held.EnableRotateEvent, Is.Zero);
+			Power(rig, false);
+			rig.Run(80);
+			var rest = rig.Context.FlipperStates.Ref[3].Movement;
+			Assert.That(rest.Angle, Is.Zero);
+			Assert.That(rest.EnableRotateEvent, Is.Zero);
+		}
+
+		[TestCase(1)]
+		[TestCase(-1)]
+		public void PoweredBatLaunchesBall(int side)
+		{
+			using var rig = new Rig(bat: side);
+			rig.Put(new float3(side * 42, -95, 25));
+			Power(rig, true);
+			rig.Run(50);
+			var v = rig.Ball().Velocity;
+			TestContext.WriteLine($"shot={v}");
+			Assert.That(side * v.x, Is.InRange(5f, 130f));
+			Assert.That(math.length(v), Is.LessThan(160));
+		}
+
+		[Test]
+		public void MeasureRepeatedShots()
+		{
+			using var rig = new Rig(bat: 1);
+			var watch = new Stopwatch();
+			for (var i = 0; i <= 20; i++) {
+				rig.Put(new float3(42, -95, 25));
+				Power(rig, true);
+				if (i > 0) watch.Start();
+				rig.Run(50);
+				watch.Stop();
+				Assert.That(rig.Ball().Velocity.x, Is.InRange(5f, 130f));
+				Power(rig, false);
+				rig.Run(100);
+			}
+			TestContext.WriteLine($"Powered stroke with ball, {watch.Elapsed.TotalMilliseconds:F2} us/tick");
+		}
+
+		[TestCase(5f)]
+		[TestCase(8f)]
+		[TestCase(10f)]
+		[TestCase(15f)]
+		[TestCase(25f)]
+		public void SlingFiresOnceAndAcceleratesSlowReturns(float approach)
+		{
+			var passive = 0f;
+			foreach (var enabled in new[] { false, true }) {
+				using var rig = new Rig(sling: enabled);
+				rig.Put(new float3(26, 0, 25), new float3(-approach, 0, 0));
+				rig.Run(50);
+				var hits = 0;
+				while (rig.Context.EventQueue.Ref.TryDequeue(out var e)) {
+					if (e.ItemId == 6 && e.EventId == EventId.SurfaceEventsSlingshot) hits++;
+				}
+				var speed = rig.Ball().Velocity.x;
+				TestContext.WriteLine($"sling={enabled} speed={speed} hits={hits}");
+				Assert.That(hits, Is.EqualTo(enabled ? 1 : 0));
+				Assert.That(speed, Is.GreaterThan(0f).And.LessThan(150f));
+				// A fast incoming ball can leave before the plate catches the band.
+				// Closing the switch alone must not inject a minimum launch speed.
+				if (enabled && approach <= 15f) Assert.That(speed, Is.GreaterThan(passive + 5));
+				passive = speed;
+			}
+		}
+
+		[Test]
+		public void RodSpringWorkIsIndependentOfTheOuterSpringCrossing()
+		{
+			const double x = -0.003, dx = 0.026;
+			var chord = UnifiedPlunger.StoredChord(x, dx, out var slope);
+			var left = UnifiedPlunger.StoredChord(x, 0.004, out _);
+			var right = UnifiedPlunger.StoredChord(x + 0.004, dx - 0.004, out _);
+			Assert.That(chord * dx, Is.EqualTo(left * 0.004 + right * (dx - 0.004)).Within(1e-12));
+			Assert.That(UnifiedPlunger.StoredChord(x + dx, -dx, out _), Is.EqualTo(chord).Within(1e-10));
+			var plus = UnifiedPlunger.StoredChord(x, dx + 1e-7, out _);
+			var minus = UnifiedPlunger.StoredChord(x, dx - 1e-7, out _);
+			Assert.That(slope, Is.EqualTo((plus - minus) / 2e-7).Within(1e-5));
+		}
+
+		[Test]
+		public void RodSpringTransfersMoreMomentumAtFullPull()
+		{
+			var last = 0f;
+			foreach (var pull in new[] { 0.5f, 1f }) {
+				using var rig = new Rig(rod: true);
+				rig.Put(new float3(0, -121, 25));
+				var rod = rig.Context.PlungerStates.Ref[5];
+				PlungerCommands.Fire(pull, ref rod.Velocity, ref rod.Movement, in rod.Static);
+				rig.Context.PlungerStates.Ref[5] = rod;
+				rig.Run(50);
+				var speed = -rig.Ball().Velocity.y;
+				var motion = rig.Context.PlungerStates.Ref[5].Movement;
+				TestContext.WriteLine($"pull={pull} speed={speed} hits={motion.BallContactCount}");
+				Assert.That(motion.BallContactCount, Is.EqualTo(1));
+				Assert.That(speed, Is.GreaterThan(last + 5f).And.LessThan(120f));
+				last = speed;
+			}
+		}
+
+		[Test]
+		public void FastTriangleHitAlsoTripsTarget()
+		{
+			using var rig = new Rig(gravity: 0, target: true);
+			rig.Put(new float3(29, 0, 25), new float3(-100, 0, 0));
+			rig.Run(3);
+			var hits = 0;
+			while (rig.Context.EventQueue.Ref.TryDequeue(out var e)) {
+				if (e.ItemId == 4 && e.EventId == EventId.HitEventsHit) hits++;
+			}
+			Assert.That(hits, Is.EqualTo(1));
+			Assert.That(rig.Ball().Velocity.x, Is.InRange(1f, 99.99f));
+			Assert.That(rig.Ball().Position.x, Is.GreaterThan(25));
+		}
+
+		[Test]
+		public void BallLandsOnPlasticTop()
+		{
+			using var rig = new Rig(gravity: 0, bat: 1);
+			rig.Put(new float3(0, -90, 76), new float3(0, 0, -20));
+			rig.Run(3);
+			Assert.That(rig.Ball().Velocity.z, Is.InRange(1f, 19.99f));
+			Assert.That(rig.Ball().Position.z, Is.GreaterThan(75));
+		}
+
+		[Test]
+		public void GlassIsAtTheAuthoredHeight()
+		{
+			using var rig = new Rig(gravity: 0);
+			rig.Put(new float3(0, 0, 471), new float3(0, 0, 80));
+			rig.Run(3);
+			Assert.That(rig.Ball().Velocity.z, Is.InRange(-80f, -1f));
+		}
+
+		[Test]
+		public void StackSharesLoadWithPlayfield()
+		{
+			using var rig = new Rig();
+			rig.Put(new float3(0, 0, 25));
+			rig.Put(new float3(0, 0, 75), id: 2);
+			rig.Run(1000);
+			for (int id = 1; id <= 2; id++) {
+				var ball = rig.Ball(id);
+				Assert.That(ball.Position.z, Is.EqualTo(id * 50 - 25).Within(0.05));
+				Assert.That(math.length(ball.Velocity), Is.LessThan(0.05));
+			}
+		}
+
+		[Test]
+		public void SpawnOverlapDoesNotCreateEnergy()
+		{
+			using var rig = new Rig(gravity: 0);
+			rig.Put(new float3(0, 0, 18));
+			rig.Run(10);
+			Assert.That(math.length(rig.Ball().Velocity), Is.Zero);
+		}
+
+		[TestCase(false, 99.01f)]
+		[TestCase(true, 99.10f)]
+		public void FreeFallUsesExactlyOneGravityStep(bool unified, float expected)
+		{
+			using var rig = new Rig(unified, floor: false);
+			rig.Put(new float3(0, 0, 100));
+			rig.Run(10);
+			Assert.That(rig.Ball().Velocity.z, Is.EqualTo(-1.8f).Within(0.0001));
+			Assert.That(rig.Ball().Position.z, Is.EqualTo(expected).Within(0.001));
+		}
+
+		[Test]
+		public void SlidingBallRollsWithoutGainingEnergy()
+		{
+			using var rig = new Rig();
+			rig.Put(new float3(0, 0, 25), new float3(8, 0, 0));
+			rig.Run(350);
+			var ball = rig.Ball();
+			var spin = ball.AngularMomentum / ball.Inertia;
+			var energy = math.lengthsq(ball.Velocity) + ball.Inertia * math.lengthsq(spin);
+			Assert.That(energy, Is.LessThan(64));
+			Assert.That(ball.Velocity.x, Is.InRange(4f, 6f));
+			Assert.That(math.abs(ball.Velocity.x - spin.y * ball.Radius), Is.LessThan(0.1f));
+		}
+
+		[Test]
+		public void TouchingBallsAreIndependentOfInsertionOrder()
+		{
+			using var first = new Rig();
+			using var second = new Rig();
+			for (var i = 1; i <= 3; i++) {
+				first.Put(new float3(50 * i, 0, 25), new float3(i == 1 ? 20 : 0, 0, 0), i);
+				second.Put(new float3(50 * (4 - i), 0, 25), new float3(i == 3 ? 20 : 0, 0, 0), 4 - i);
+			}
+			first.Run(10);
+			second.Run(10);
+			for (var i = 1; i <= 3; i++) {
+				Assert.That(first.Ball(i).Position, Is.EqualTo(second.Ball(i).Position));
+				Assert.That(first.Ball(i).Velocity, Is.EqualTo(second.Ball(i).Velocity));
+			}
+			Assert.That(first.Ball(3).Velocity.x, Is.InRange(10f, 20f));
+		}
+
+		[Test]
+		public void SupportAndTwist()
+		{
+			using var rig = new Rig();
+			rig.Put(new float3(0, 0, 25), spin: 50);
+			rig.Run(1000);
+			var ball = rig.Ball();
+			TestContext.WriteLine($"z={ball.Position.z}, vz={ball.Velocity.z}, momentum={ball.AngularMomentum.z}");
+			Assert.That(ball.Position.z, Is.EqualTo(25).Within(0.01));
+			Assert.That(math.abs(ball.Velocity.z), Is.LessThan(0.02));
+			Assert.That(ball.AngularMomentum.z, Is.InRange(0f, 49.99f));
+		}
+
+		[Test]
+		public void PairExchangesMomentumOnce()
+		{
+			using var rig = new Rig(gravity: 0, floor: false);
+			rig.Put(new float3(-26, 0, 25), new float3(20, 0, 0));
+			rig.Put(new float3(26, 0, 25), id: 2);
+			rig.Run(5);
+			var a = rig.Ball().Velocity.x;
+			var b = rig.Ball(2).Velocity.x;
+			TestContext.WriteLine($"v1={a}, v2={b}");
+			Assert.That(a + b, Is.EqualTo(20).Within(0.001));
+			Assert.That(b, Is.InRange(18f, 20f));
+		}
+
+		[Test]
+		public void FallingBallReboundsWithLoss()
+		{
+			using var rig = new Rig(gravity: 0);
+			rig.Put(new float3(0, 0, 30), new float3(0, 0, -20));
+			rig.Run(6);
+			TestContext.WriteLine($"v={rig.Ball().Velocity.z}");
+			Assert.That(rig.Ball().Velocity.z, Is.InRange(7f, 17f));
+		}
+
+		// Reference points from CoilModel::OverLoop and ContactLaw::Law in
+		// vpinball-unified-physics 8606d0735, compiled with the default material rows.
+		[Test]
+		public void WindingMatchesReferenceOverMove()
+		{
+			var current = 6.0;
+			var force = UnifiedFlipper.OverLoop(1.25, 0.05, 0.0012, 0.00015, 28, ref current, 0.0002);
+			Assert.That(current, Is.EqualTo(9.0412095423952).Within(1e-10));
+			Assert.That(force, Is.EqualTo(1.4357046073933).Within(1e-10));
+		}
+
+		[TestCase(0.00001, 5.2260106014456e-08, 0.0130675022286695)]
+		[TestCase(0.0008, 0.00431354713320793, 17.2583025862472)]
+		[TestCase(0.001, 0.0091862998341526, 33.1249747745292)]
+		[TestCase(0.0025, 2.11142505819125, 9783.86387581659)]
+		public void BatRubberMatchesReference(double depth, double energy, double force)
+		{
+			var law = UnifiedContactLaw.Create(ItemType.Flipper, 25 * UnifiedContactLaw.Length);
+			Assert.That(law.Energy(depth), Is.EqualTo(energy).Within(energy * 1e-10));
+			Assert.That(law.Force(depth), Is.EqualTo(force).Within(force * 1e-10));
+		}
+
+		[Test]
+		public void BackedRubberEnergyMatchesForce()
+		{
+			var law = UnifiedContactLaw.Create(ItemType.Flipper, 25 * UnifiedContactLaw.Length);
+			foreach (var d in new[] { 1e-5, 0.0008, 0.001, 0.0025 }) {
+				Assert.That(law.Chord(d - 1e-9, d + 1e-9), Is.EqualTo(law.Force(d)).Within(1e-5));
+			}
+		}
+
+		[TestCase(false)]
+		[TestCase(true)]
+		public void MeasureSupportedBalls(bool unified)
+		{
+			using var rig = new Rig(unified);
+			for (var i = 1; i <= 4; i++) rig.Put(new float3(i * 80, 0, 25), id: i);
+			rig.Run(100);
+			var watch = Stopwatch.StartNew();
+			rig.Run(5000);
+			watch.Stop();
+			TestContext.WriteLine($"Rounds={rig.Context.PhysicsCycle.UnifiedRounds}, halvings={rig.Context.PhysicsCycle.UnifiedHalvings}");
+			TestContext.WriteLine($"Unified={unified}, four balls, {watch.Elapsed.TotalMilliseconds / 5:F2} us/tick");
+			Assert.That(rig.Ball().Position.z, Is.EqualTo(25).Within(0.1));
+		}
+	}
+}

@@ -190,7 +190,7 @@ namespace VisualPinball.Unity
 			ball.CollisionEvent.ClearCollider();
 		}
 
-		private static void QueueImpact(in ColliderHeader header, in BallState ball, float3 incoming,
+		internal static void QueueImpact(in ColliderHeader header, in BallState ball, float3 incoming,
 			float3 normal, float3 position, float speed, ref PhysicsState state)
 		{
 			// Triggers, captures, resting contact, and receding candidates are not impacts.
@@ -254,7 +254,7 @@ namespace VisualPinball.Unity
 			TriggerCollider.Collide(ref ball, ref state.EventQueue, ref ball.CollisionEvent, ref state.InsideOfs, ref triggerState.Animation, in collHeader);
 			var exitedTrigger = wasInside && !state.InsideOfs.IsInsideOf(collHeader.ItemId, ball.Id);
 
-			if (triggerState.FlipperCorrection.IsEnabled && exitedTrigger) {
+			if (!state.UseUnifiedPhysics && triggerState.FlipperCorrection.IsEnabled && exitedTrigger) {
 				ref var flipperCorrectionState = ref triggerState.FlipperCorrection;
 				ref var fs = ref state.FlipperStates.GetValueByRef(flipperCorrectionState.FlipperItemId);
 				ref var flipperPos = ref state.Colliders.Flipper(flipperCorrectionState.FlipperColliderId).Position;

@@ -22,6 +22,7 @@ namespace VisualPinball.Unity
 		/// Current rod speed, in table distance units per second(?)
 		/// </summary>
 		public float Speed;
+		internal float StartSpeed;
 		public bool RetractMotion;
 
 		/// <summary>

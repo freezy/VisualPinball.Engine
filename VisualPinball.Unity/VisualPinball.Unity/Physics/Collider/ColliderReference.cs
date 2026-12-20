@@ -27,6 +27,8 @@ namespace VisualPinball.Unity
 	/// </summary>
 	public struct ColliderReference : IDisposable
 	{
+		// Optional output for the static collider builder, owned by its caller.
+		internal NativeParallelHashMap<int, UnifiedBandGeometry> Bands;
 		internal NativeList<CircleCollider> CircleColliders;
 		internal NativeList<FlipperCollider> FlipperColliders;
 		internal NativeList<GateCollider> GateColliders;
@@ -53,6 +55,7 @@ namespace VisualPinball.Unity
 
 		public ColliderReference(ref NativeParallelHashMap<int, float4x4> nonTransformableColliderTransforms, Allocator allocator, bool isKinematic = false)
 		{
+			Bands = default;
 			CircleColliders = new NativeList<CircleCollider>(allocator);
 			FlipperColliders = new NativeList<FlipperCollider>(allocator);
 			GateColliders = new NativeList<GateCollider>(allocator);

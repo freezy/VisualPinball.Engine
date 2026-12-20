@@ -1,0 +1,322 @@
+// Visual Pinball Engine
+// Copyright (C) 2026 freezy and VPE Team
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+using System.Collections.Generic;
+using Unity.Mathematics;
+using static VisualPinball.Unity.UnifiedContactLaw;
+
+namespace VisualPinball.Unity
+{
+	// Static guide geometry. The line is only a broad-phase proxy: its
+	// diagonal encloses the entire element, including the cord thickness.
+	// In the narrow phase we probe the actual centreline, never the diagonal.
+	internal struct UnifiedBandGeometry
+	{
+		private float3 _origin, _x, _y;
+		private float _radius;
+		private float2 _posts;
+		private float3 _outward;
+		private RubberPathElement _element;
+		private int _pieces;
+		private double _tension, _ea;
+
+		// ContactSurfaceHost::CordRing. Prefer the standard ring nearest
+		// 47.5 N. Outside the 35..60 N interval choose the closest endpoint.
+		internal static double Tension(double loop, double radius, double ea)
+		{
+			var closest = double.MaxValue;
+			var result = 0.0;
+			for (var quarter = 3; quarter <= 80; quarter++) {
+				var rest = math.PI * (quarter * 0.00635 + 2 * radius);
+				var t = ea * (loop / rest - 1);
+				var distance = math.abs(t - 47.5);
+				if (distance >= closest) continue;
+				closest = distance;
+				result = t;
+			}
+			return result > 0 ? result : 0.001 * ea;
+		}
+
+		internal static void Bake(ref ColliderReference colliders, IReadOnlyList<RubberPathElement> path,
+			float radius, float4x4 matrix, ColliderInfo info)
+		{
+			var loop = 0.0;
+			for (var i = 0; i < path.Count; i++) loop += path[i].Length * Length;
+			var r = radius * Length;
+			var ea = 2e6 * math.PI * r * r;
+			var geometry = new UnifiedBandGeometry {
+				_origin = matrix.c3.xyz,
+				_x = math.normalize(matrix.c0.xyz), _y = math.normalize(matrix.c1.xyz), _radius = radius,
+				_ea = ea, _tension = Tension(loop, r, ea)
+			};
+			for (var i = 0; i < path.Count; i++) {
+				var e = path[i];
+				if (e.Length <= 0) continue;
+				geometry._element = e;
+				var arc = e.Type == RubberPathElementType.SupportedArc;
+				geometry._pieces = arc ? 0 : RubberPathMath.FreeSpanSubdivisionCount(e, 0.02f);
+				geometry._posts = default;
+				if (!arc) {
+					var before = path[(i + path.Count - 1) % path.Count];
+					var after = path[(i + 1) % path.Count];
+					if (before.Type == RubberPathElementType.SupportedArc) geometry._posts.x = before.Radius;
+					if (after.Type == RubberPathElementType.SupportedArc) geometry._posts.y = after.Radius;
+					var outward = geometry._posts.x > 0 ? e.Start - before.Center : e.End - after.Center;
+					geometry._outward = geometry._x * outward.x + geometry._y * outward.y;
+				}
+				var low = arc ? e.Center - e.Radius : math.min(math.min(e.Start, e.End), math.min(e.Control1, e.Control2));
+				var high = arc ? e.Center + e.Radius : math.max(math.max(e.Start, e.End), math.max(e.Control1, e.Control2));
+				var center = geometry.World((low + high) * 0.5f);
+				var half = (high - low) * 0.5f;
+				var extent = math.abs(geometry._x) * half.x + math.abs(geometry._y) * half.y + radius;
+				var id = colliders.Lookups.Length;
+				colliders.Add(new Line3DCollider(center - extent, center + extent, info), float4x4.identity);
+				colliders.Bands.Add(id, geometry);
+			}
+		}
+
+		private float3 World(float2 p) => _origin + _x * p.x + _y * p.y;
+
+		internal bool Sample(in BallState ball, float3 previous, ref UnifiedGeometry sample, out UnifiedBand band)
+		{
+			band = default;
+			var d = ball.Position - _origin;
+			var p = new float2(math.dot(d, _x), math.dot(d, _y));
+			var e = _element;
+			float2 point;
+			if (_pieces == 0) {
+				var offset = p - e.Center;
+				var angle = (math.atan2(offset.y, offset.x) - e.StartAngleRad) * math.sign(e.SweepAngleRad);
+				angle -= 2 * math.PI * math.floor(angle / (2 * math.PI));
+				if (angle > math.abs(e.SweepAngleRad) + 1e-5f && angle < 2 * math.PI - 1e-5f) return false;
+				point = e.Center + math.normalizesafe(offset, new float2(1, 0)) * e.Radius;
+			} else {
+				var closest = float.MaxValue;
+				var start = e.Start;
+				point = start;
+				var distance = 0f;
+				var station = 0f;
+				var tangent = float2.zero;
+				for (var i = 1; i <= _pieces; i++) {
+					var end = i == _pieces ? e.End : RubberPathMath.PointAt(e, i / (float)_pieces);
+					var axis = end - start;
+					var len = math.length(axis);
+					if (len > 1e-6f) {
+						axis /= len;
+						var t = math.dot(p - start, axis);
+						var foot = start + axis * math.clamp(t, 0, len);
+						var sq = math.distancesq(p, foot);
+						if (sq < closest) {
+							closest = sq;
+							point = foot;
+							station = distance + t;
+							tangent = axis;
+						}
+						distance += len;
+					}
+					start = end;
+				}
+				if (distance == 0 || station < 0 || station >= distance) return false;
+				if (distance * Length >= 0.020) {
+					band = new UnifiedBand {
+						Span = distance * Length, Station = station * Length, Radius = (ball.Radius + _radius) * Length,
+						Tension = _tension, EA = _ea, Tangent = _x * tangent.x + _y * tangent.y
+					};
+				}
+			}
+			var delta = ball.Position - World(point);
+			if (band.Span > 0) {
+				// CordFixed::DentFill uses the slice of the ball in the guide
+				// plane. Preserve the incoming side even past the rest line.
+				var up = math.normalizesafe(math.cross(_x, _y));
+				var height = math.dot(delta, up);
+				var side = math.normalizesafe(math.cross(up, (float3)band.Tangent));
+				var incoming = math.lengthsq(previous) > 0 ? previous : delta;
+				if (math.dot(side, incoming) < 0) side = -side;
+				if (math.abs(height) < ball.Radius + _radius && math.lengthsq(side) > 0) {
+					band.Up = up;
+					band.Height = height * Length;
+					if (math.dot(side, _outward) > 0) band.Posts = (double2)_posts * Length;
+					sample.Normal = side;
+					sample.Gap = math.dot(delta, side) - (float)(band.Slice(band.Height) / Length);
+					sample.EffectiveRadius = ball.Radius * _radius / (ball.Radius + _radius);
+					return true;
+				}
+				// Outside the slice, retain the radial gap for approaching
+				// balls so an overhead crossing can still shorten the step.
+				band = default;
+			}
+			var size = math.length(delta);
+			if (size < 1e-6f) return false;
+			sample.Normal = delta / size;
+			sample.Gap = size - ball.Radius - _radius;
+			sample.EffectiveRadius = ball.Radius * _radius / (ball.Radius + _radius);
+			return true;
+		}
+	}
+
+	// CordFixed::Span and SideLen, one ball between two guide tangencies.
+	// The taut path consists of the straight runs plus the wrap on the ball.
+	internal struct UnifiedBand
+	{
+		internal double Span, Station, Radius, Tension, EA;
+		internal double3 Tangent, Up;
+		internal double Height;
+		internal double Slice(double z) => math.sqrt(math.max(0, Radius * Radius - z * z));
+		internal double2 Posts;
+		private double _length0;
+		private double2 _grip, _stretch;
+		private double Stiffness => (EA + Tension) / Span;
+
+		// BandPath: the tangent walks around each post under load. For a
+		// single outside ball this is the internal common tangent of two
+		// circles. The change of wrap at both ends is (R + post) * beta.
+		private static double Side(double a, double y, double slice, double post, out double slope, out double curvature, out double along, out double beta)
+		{
+			y += post;
+			var radius = slice + post;
+			var d2 = math.max(a * a + y * y, 1e-18);
+			var s = math.sqrt(math.max(0, d2 - radius * radius));
+			beta = math.atan2(radius, s) - math.atan2(y, a);
+			slope = (radius * a - s * y) / d2;
+			along = (s * a + radius * y) / d2;
+			curvature = s > 1e-9 ? along * along / s : 0;
+			return s + radius * beta;
+		}
+
+		private double Extension(double depth, double station, double z, out double slope, out double curvature, out double along, out double lift)
+		{
+			slope = curvature = along = lift = 0;
+			var slice = Slice(z);
+			if (depth <= 0 || slice <= 0) return 0;
+			var y = slice - depth;
+			var left = Side(station, y, slice, Posts.x, out var l, out var dl, out var a, out var alpha);
+			var right = Side(Span - station, y, slice, Posts.y, out var r, out var dr, out var b, out var beta);
+			lift = (alpha + beta) * z / slice;
+			slope = l + r;
+			curvature = dl + dr;
+			along = a - b;
+			return math.max(0, left + right - Span);
+		}
+
+		// CordFixed::BeginSpan. Put the patch in series with the free
+		// lengths on either side. The twist spring is one sixth as stiff.
+		internal void Begin(double depth, in UnifiedContactLaw law, double ballRadius, in UnifiedBand previous)
+		{
+			_length0 = Extension(depth, Station, Height, out var g, out _, out var lateral, out var lift);
+			var pull = Tension + Stiffness * _length0;
+			var patch = law.PatchStiffness(pull * math.sqrt(g * g + lateral * lateral + lift * lift));
+			if (patch <= 0) return;
+			var w = (Radius - ballRadius) * 0.5 * math.sqrt(EA / Tension);
+			var stiffness = (EA + Tension) * (1 / math.max(Station, w) + 1 / math.max(Span - Station, w));
+			var k = new double2(stiffness, stiffness / 6);
+			_grip = k * patch / (k + patch);
+			_stretch = previous._trial * math.min(1, previous._grip / _grip);
+		}
+
+		// Chord of the capped spring potential. Only commit stretch left
+		// inside the friction limits. Each Newton trial uses the same start.
+		private static double Chord(double k, double initial, double speed, double h, double limit, double mass,
+			out double stretch, out double slope)
+		{
+			stretch = slope = 0;
+			if (k <= 0 || limit <= 0) return 0;
+			var cap = limit / k;
+			var x0 = math.clamp(initial, -cap, cap);
+			var delta = speed * h;
+			var x1 = x0 + delta;
+			stretch = math.clamp(x1, -cap, cap);
+			if (math.abs(x1) <= cap || math.abs(delta) <= 1e-14) {
+				var damping = 0.05 * math.sqrt(k * mass);
+				var trial = k * (x0 + 0.5 * delta) + damping * speed;
+				slope = math.abs(trial) < limit ? 0.5 * k * h + damping : 0;
+				return math.clamp(trial, -limit, limit);
+			}
+			var force = (limit * (math.abs(x1) - 0.5 * cap) - 0.5 * k * x0 * x0) / delta;
+			slope = h * (math.sign(x1) * limit - force) / delta;
+			return force;
+		}
+
+		internal UnifiedResponse Evaluate(double start, double end, double h, double3 normal,
+			double3 velocity, double3 spin, double mass, double radius, out double impulse)
+		{
+			var travel = math.dot(velocity, Tangent) * h;
+			var dz = math.dot(velocity, Up) * h;
+			var slice0 = Slice(Height);
+			var slice1 = Slice(Height + dz);
+			var pull = Load(start, end, travel, dz, h, out var slope, out var limit);
+			impulse = pull.x * h;
+			if (impulse <= 0) return default;
+
+			// The grip acts along the span and vertically. Its torque uses
+			// the average radius vector to the cord, including its height.
+			var n = math.normalizesafe((slice0 + slice1) * normal + (2 * Height + dz) * Up, normal);
+			var cross = math.cross(n, Tangent);
+			var b = Up * math.dot(cross, Up);
+			var surface = math.cross(spin, -n * radius);
+			var st = math.dot(velocity + surface, Tangent);
+			var sb = math.dot(velocity, b) + math.dot(surface, cross);
+			var ft = Chord(_grip.x, _stretch.x, st, h, limit, mass, out var xt, out var dt);
+			var fb = Chord(_grip.y, _stretch.y, sb, h, limit, mass, out var xb, out var db);
+			_trial = end + slice1 - slice0 > 0 ? new double2(xt, xb) : double2.zero;
+			var force = normal * pull.x + Tangent * (pull.y - ft) + Up * pull.z - b * fb;
+			return new UnifiedResponse {
+				Force = force, ForceSlope = normal * slope,
+				Moment = radius * (math.cross(n, Tangent * ft + cross * fb) + math.cross(normal, force)),
+				SlipSlope = UnifiedPatch.Outer(Tangent, Tangent) * dt + UnifiedPatch.Outer(b, b) * db
+			};
+		}
+
+		private double2 _trial;
+
+		// Discrete extension gradient and its derivative. At fixed station
+		// the elastic work is exactly the change of k (L-l0)^2 / 2.
+		private double3 Load(double start, double end, double travel, double dz, double h,
+			out double slope, out double limit)
+		{
+			var x = math.clamp(Station + travel, 0, Span);
+			var slice0 = Slice(Height);
+			var z = Height + dz;
+			var zm = Height + 0.5 * dz;
+			var delta = end - start;
+			var dent = delta + Slice(z) - slice0;
+			var mid = start + 0.5 * delta + Slice(zm) - slice0;
+			var l0 = _length0;
+			var l1 = Extension(start + dent, x, z, out var g1, out _, out _, out _);
+			var lm = Extension(mid, 0.5 * (Station + x), zm, out var g, out var dg, out var lateral, out var lift);
+			var dl = l1 - l0;
+			var move = new double3(-delta, x - Station, dz);
+			var norm = math.lengthsq(move);
+			var gradient = new double3(-g, lateral, -lift);
+			if (norm > 1e-20) gradient += move * ((dl - math.dot(gradient, move)) / norm);
+			var derivative = math.abs(delta) > 1e-9 && travel == 0 && dz == 0 ? (g1 + gradient.x) / delta : 0.5 * dg;
+			var k = Stiffness;
+			var damping = k * 0.05 / (2 * math.PI * 20 * h);
+			var pull = Tension + 0.5 * k * (l0 + l1) + damping * dl;
+			var loss = 1.5 * 0.09 / h;
+			var midPull = Tension + k * lm;
+			limit = 0.8 * midPull * math.sqrt(g * g + lateral * lateral + lift * lift);
+			var drag = math.max(-1, loss * dent);
+			var slice = Slice(zm);
+			var dentGradient = new double3(-1, 0, slice > 0 ? -zm / slice : 0);
+			if (norm > 1e-20) dentGradient += move * ((dent - math.dot(dentGradient, move)) / norm);
+			var force = -pull * gradient - midPull * g * drag * dentGradient;
+			slope = pull * derivative - (0.5 * k + damping) * g1 * gradient.x
+				+ 0.5 * (k * g * g + midPull * dg) * drag + (drag > -1 ? midPull * g * loss : 0);
+			return force;
+		}
+	}
+}

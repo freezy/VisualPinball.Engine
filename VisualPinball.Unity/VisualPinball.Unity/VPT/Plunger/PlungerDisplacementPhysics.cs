@@ -23,10 +23,10 @@ namespace VisualPinball.Unity
 	internal static class PlungerDisplacementPhysics
 	{
 		internal static void UpdateDisplacement(int itemId, ref PlungerMovementState movement, ref PlungerCollider collider,
-			in PlungerStaticState staticState, float dTime, ref NativeQueue<EventData>.ParallelWriter events)
+			in PlungerStaticState staticState, float dTime, ref NativeQueue<EventData>.ParallelWriter events, bool physicalRod = false)
 		{
 			// figure the travel distance
-			var dx = dTime * movement.Speed;
+			var dx = dTime * (physicalRod ? 0.5f * (movement.StartSpeed + movement.Speed) : movement.Speed);
 
 			// figure the position change
 			movement.Position += dx;
@@ -39,7 +39,7 @@ namespace VisualPinball.Unity
 			// if we're in firing mode and we've crossed the bounce position, reverse course
 			var relPos = (movement.Position - staticState.FrameEnd) / staticState.FrameLen;
 			var bouncePos = staticState.RestPosition + movement.FireBounce;
-			if (movement.FireTimer != 0 && dTime != 0.0f &&
+			if (!physicalRod && movement.FireTimer != 0 && dTime != 0.0f &&
 			    (movement.FireSpeed < 0.0f ? relPos <= bouncePos : relPos >= bouncePos))
 			{
 				// stop at the bounce position
@@ -98,7 +98,7 @@ namespace VisualPinball.Unity
 			UpdateCollider(movement.Position, ref collider);
 		}
 
-		private static void UpdateCollider(float len, ref PlungerCollider collider)
+		internal static void UpdateCollider(float len, ref PlungerCollider collider)
 		{
 			var yPos = collider.PosY + len;
 
