@@ -387,6 +387,17 @@ namespace VisualPinball.Unity
 			var low = (float*)_data.GetUnsafeReadOnlyPtr() + f.Block;
 			var high = low + _size;
 			var w = f.Weight;
+			// The four operators reuse the same rows. Gather them once in
+			// azimuthal order so the inner product reads consecutive values.
+			var packed = stackalloc double2[2 * K];
+			var offsets = stackalloc int[19];
+			offsets[0] = 0;
+			var used = 0;
+			for (var m = -8; m <= 8; m++) {
+				offsets[m + 9] = used;
+				for (var k = 0; k < Width(m); k++) packed[used++] = x[Row(m, k)];
+			}
+			offsets[18] = used;
 			double3 force = 0;
 			for (var m = -8; m <= 8; m++) {
 				var count = Width(m);
@@ -399,13 +410,13 @@ namespace VisualPinball.Unity
 						continue;
 					}
 					double2 sum = 0;
+					var input = packed + offsets[m + u + 9];
 					for (var r = 0; r < count; r++) {
 						double2 row = 0;
 						for (var col = 0; col < width; col++)
-							row += math.lerp((double)*low++, *high++, w) * x[Row(m + u, col)];
-						var k = Row(m, r);
-						if (block == 0) result[k] = row;
-						else sum += Mul(Conj(x[k]), row);
+							row += math.lerp((double)*low++, *high++, w) * input[col];
+						if (block == 0) result[Row(m, r)] = row;
+						else sum += Mul(Conj(packed[offsets[m + 9] + r]), row);
 					}
 					if (block == 1) force.z += sum.x;
 					if (block >= 2) { force.x += 0.5 * sum.x; force.y -= 0.5 * u * sum.y; }
