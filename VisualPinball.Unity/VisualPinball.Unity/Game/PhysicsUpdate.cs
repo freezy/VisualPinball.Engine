@@ -294,6 +294,12 @@ namespace VisualPinball.Unity
 			using (var enumerator = state.BumperStates.GetEnumerator()) {
 				while (enumerator.MoveNext()) {
 					ref var bumperState = ref enumerator.Current.Value;
+					if (state.UseUnifiedPhysics && bumperState.Jet.Ready) {
+						bumperState.RingAnimation.Offset = (float)(-bumperState.Jet.Drop / UnifiedContactLaw.Length);
+						bumperState.SkirtAnimation.Rotation = bumperState.SkirtAnimation.EnableAnimation
+							? math.degrees((float2)bumperState.Jet.Tilt) : float2.zero;
+						continue;
+					}
 					if (bumperState.RingItemId != 0) {
 						BumperRingAnimation.Update(ref bumperState.RingAnimation, animationDeltaTimeMs);
 					}

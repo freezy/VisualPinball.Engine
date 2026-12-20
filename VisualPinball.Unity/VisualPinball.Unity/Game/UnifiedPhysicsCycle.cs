@@ -104,6 +104,10 @@ namespace VisualPinball.Unity
 			var flippers = _unified.Flippers;
 			var slings = _unified.Slings;
 			var releasing = false;
+			if (!state.BumperStates.IsEmpty) {
+				using var jets = state.BumperStates.GetEnumerator();
+				while (jets.MoveNext()) jets.Current.Value.Jet.CycleStart();
+			}
 			using (var rods = state.PlungerStates.GetEnumerator()) {
 				while (rods.MoveNext()) releasing |= UnifiedPlunger.Released(in rods.Current.Value);
 			}
@@ -164,6 +168,10 @@ namespace VisualPinball.Unity
 				}
 				for (var i = 0; i < slings.Length; i++) {
 					if (slings.GetElementAsRef(i).Active) dt = math.min(dt, 0.02f);
+				}
+				if (!state.BumperStates.IsEmpty) {
+					using var jets = state.BumperStates.GetEnumerator();
+					while (jets.MoveNext()) jets.Current.Value.Jet.LimitStep(ref dt);
 				}
 				var devices = false;
 				var stop = -1f;
@@ -303,7 +311,8 @@ namespace VisualPinball.Unity
 			for (var i = 0; i < slings.Length; i++) {
 				if (!Predicted(0, i + 1)) slings.GetElementAsRef(i).Drive(dt * 0.01);
 			}
-			CommitDrives(ref state);
+			CommitDrives(ref state, dt * 0.01);
+			if (!state.BumperStates.IsEmpty) AdvanceBumpers(ref state, dt * 0.01);
 			for (var i = 0; i < slings.Length; i++) slings.GetElementAsRef(i).Advance(dt * 0.01);
 			AdvanceBalls(ref state, dt);
 			AdvanceMechanisms(ref state, dt);
@@ -355,6 +364,10 @@ namespace VisualPinball.Unity
 				if (header.ItemType == ItemType.HitTarget && state.IsInactiveDropTarget(ref colliders, id)) continue;
 				if (!colliders.IsKinematic && header.IsTransformed && (header.Type == ColliderType.Spinner || header.Type == ColliderType.Gate)) {
 					CollectHinge(ref state, ref colliders, in ball, index, id, header.ItemId, header.Type == ColliderType.Spinner, ref dt);
+					continue;
+				}
+				if (header.Type == ColliderType.Bumper && header.IsTransformed && !colliders.IsKinematic) {
+					CollectBumper(ref state, in colliders.Circle(id), in ball, index, id, header.ItemId, ref dt);
 					continue;
 				}
 				var rod = header.Type == ColliderType.Plunger && UnifiedPlunger.Released(in state.GetPlungerState(id, ref colliders));
@@ -471,6 +484,46 @@ namespace VisualPinball.Unity
 				PhysicsStaticNarrowPhase.TestCandidates(ref colliders, ref ball, ref _sortedColliders, ref _contacts, ref state, ref Counters);
 			}
 			return _sortedColliders.Length > 0;
+		}
+
+		private void CollectBumper(ref PhysicsState state, in CircleCollider circle, in BallState ball,
+			int index, int id, int item, ref float dt)
+		{
+			Counters.CountHitTest(ColliderType.Bumper);
+			ref var jet = ref state.BumperStates.GetValueByRef(item).Jet;
+			if (!jet.Ready) jet.Build(circle.Radius * Length);
+			for (var side = 0; side < 2; side++) {
+				var c = new UnifiedContact { A = index, B = -1, BallId = ball.Id, ColliderId = id, ItemId = item };
+				jet.Probe(side == 0, in circle, in ball, ref c);
+				if (!Near(ref c, c.Ring ? ItemType.Ball : ItemType.Bumper, ref dt)) continue;
+				dt = math.min(dt, c.Ring || jet.NearRimStop ? 0.00075f : 0.0025f);
+				AddContact(ref c);
+			}
+		}
+
+		private void AdvanceBumpers(ref PhysicsState state, double h)
+		{
+			using var jets = state.BumperStates.GetEnumerator();
+			while (jets.MoveNext()) {
+				ref var bumper = ref jets.Current.Value;
+				ref var jet = ref bumper.Jet;
+				if (!jet.Moving && !jet.Closed) continue;
+				var id = jets.Current.Key;
+				var owner = 0;
+				var skirt = false;
+				var ring = false;
+				for (var i = 0; i < _unified.Newton.Drives.Length; i++) {
+					ref var d = ref _unified.Newton.Drives.GetElementAsRef(i);
+					if (d.ItemId != id) continue;
+					if (d.Skirt) {
+						skirt = true;
+						owner = _unified.Balls.GetElementAsRef(d.Owner).Id;
+					} else ring = true;
+				}
+				if (!ring && jet.Active) jet.FreeRing(h, state.Env.Gravity.z * (Speed / 0.01));
+				if (!skirt && math.lengthsq(jet.Tilt) > 0) jet.FreeTilt(h);
+				jet.Switch(ref state, id, owner, bumper.IsSwitchWiredToCoil);
+			}
 		}
 
 		private void CollectHinge(ref PhysicsState state, ref NativeColliders colliders, in BallState ball,
@@ -613,7 +666,7 @@ namespace VisualPinball.Unity
 			for (var j = _unified.Current.Length - 1; j >= 0; j--) {
 				ref var other = ref _unified.Current.GetElementAsRef(j);
 				if (other.A != c.A) break;
-				if (other.B == c.B && other.ItemId == c.ItemId && other.Kinematic == c.Kinematic && c.SlingIndex == other.SlingIndex
+				if (other.B == c.B && other.Ring == c.Ring && other.Skirt == c.Skirt && other.ItemId == c.ItemId && other.Kinematic == c.Kinematic && c.SlingIndex == other.SlingIndex
 					&& math.dot(c.Normal, other.Normal) > 0.9999 && math.abs(c.Depth - other.Depth) < 1e-5) return;
 			}
 			var match = -1;
@@ -621,7 +674,7 @@ namespace VisualPinball.Unity
 			for (var j = 0; j < _unified.Previous.Length; j++) {
 				ref var last = ref _unified.Previous.GetElementAsRef(j);
 				if (last.BallId != c.BallId || last.OtherId != c.OtherId || last.ItemId != c.ItemId
-					|| last.Kinematic != c.Kinematic || last.SlingIndex != c.SlingIndex || last.Used) continue;
+					|| last.Ring != c.Ring || last.Skirt != c.Skirt || last.Kinematic != c.Kinematic || last.SlingIndex != c.SlingIndex || last.Used) continue;
 				var dot = math.dot(last.Normal, c.Normal);
 				if (dot <= alignment) continue;
 				match = j;
@@ -656,12 +709,12 @@ namespace VisualPinball.Unity
 			for (var i = 0; i < _unified.Current.Length; i++) {
 				ref var c = ref _unified.Current.GetElementAsRef(i);
 				c.Drive = -1;
-				if (!(c.Rotating || c.Rod || c.SlingIndex > 0)) continue;
+				if (!(c.Rotating || c.Linear || c.Skirt || c.SlingIndex > 0)) continue;
 				if (c.SlingIndex > 0) c.PlatePosition = _unified.Slings.GetElementAsRef(c.SlingIndex - 1).Position;
 				if (c.InverseDriveMass == 0 && !c.Rod) continue;
 				for (var j = 0; j < drives.Length; j++) {
 					ref var existing = ref drives.GetElementAsRef(j);
-					if (existing.ItemId == c.ItemId && existing.SlingIndex == c.SlingIndex) {
+					if (existing.ItemId == c.ItemId && existing.Skirt == c.Skirt && existing.SlingIndex == c.SlingIndex) {
 						c.Drive = j;
 						break;
 					}
@@ -671,7 +724,14 @@ namespace VisualPinball.Unity
 					ItemId = c.ItemId, SlingIndex = c.SlingIndex, Owner = c.A, Offset = -1, Bat = c.Bat,
 					Start = c.Rotating ? c.StartOmega : c.StartLinearSpeed, Reach = 1
 				};
-				if (c.Hinge) {
+				if (c.Ring || c.Skirt) {
+					d.Jet = state.BumperStates.GetValueByRef(c.ItemId).Jet;
+					d.Skirt = c.Skirt;
+					d.Mass = c.Skirt ? UnifiedBumper.TiltWeight : UnifiedBumper.RingMass;
+					d.Reach = c.Skirt ? 0.04489 : 1;
+					d.Free = d.Start;
+					d.Gravity.z = state.Env.Gravity.z * (Speed / 0.01);
+				} else if (c.Hinge) {
 					if (c.Spinner) {
 						ref var part = ref state.SpinnerStates.GetValueByRef(c.ItemId);
 						d.Hinge = part.Hinge;
@@ -724,12 +784,16 @@ namespace VisualPinball.Unity
 			return false;
 		}
 
-		private void CommitDrives(ref PhysicsState state)
+		private void CommitDrives(ref PhysicsState state, double h)
 		{
 			var drives = _unified.Newton.Drives;
 			for (var i = 0; i < drives.Length; i++) {
 				ref var d = ref drives.GetElementAsRef(i);
-				if (d.Hinge.Ready) {
+				if (d.Jet.Ready) {
+					ref var jet = ref state.BumperStates.GetValueByRef(d.ItemId).Jet;
+					if (d.Skirt) jet.AcceptTilt(new double2(d.End, d.TiltY), h);
+					else jet.AcceptRing(d.End, d.Current, h, d.Gravity.z);
+				} else if (d.Hinge.Ready) {
 					if (d.Hinge.Spinner) state.SpinnerStates.GetValueByRef(d.ItemId).Hinge.Accept(in d);
 					else state.GateStates.GetValueByRef(d.ItemId).Hinge.Accept(in d);
 				} else if (d.Bat) {
@@ -797,6 +861,9 @@ namespace VisualPinball.Unity
 				if (c.Continuing || speed <= 0) continue;
 				if (c.SlingIndex > 0) {
 					MagnetPhysics.ReleaseOwnedAttachmentForUnsupportedInteraction(ref state, ref ball, header.ItemId);
+				} else if (header.ItemType == ItemType.Bumper) {
+					// Only the stem switch generates hit and unhit events.
+					if (c.Ring) MagnetPhysics.ReleaseOwnedAttachmentForUnsupportedInteraction(ref state, ref ball, header.ItemId);
 				} else if (c.Hinge) {
 					if (!c.Spinner && c.InverseDriveMass > 0) Collider.FireHitEvent(ref ball, ref state.EventQueue, in header);
 				} else if (c.Rod) {

@@ -33,6 +33,9 @@ namespace VisualPinball.Unity
 		internal UnifiedPlunger.Step Rod;
 		internal double3 Reaction;
 		internal UnifiedHinge Hinge;
+		internal UnifiedBumper Jet;
+		internal bool Skirt;
+		internal double Current, TiltY;
 		internal UnifiedPlunger.Pin Bearing;
 		internal double Angle;
 		internal double3 Gravity;
@@ -117,7 +120,7 @@ namespace VisualPinball.Unity
 				if (head < 0) continue;
 				ref var first = ref c[head];
 				ref var single = ref b[first.A];
-				if (first.Next < 0 && first.B < 0 && first.Drive < 0 && !first.Rotating && !first.Rod
+				if (first.Next < 0 && first.B < 0 && first.Drive < 0 && !first.Rotating && !first.Linear && !first.Skirt
 					&& first.SlingIndex == 0 && first.BandIndex == 0 && math.abs(first.Normal.z) == 1
 					&& math.lengthsq(first.Normal.xy) == 0 && math.lengthsq(first.SurfaceVelocity) == 0
 					&& (h < 0.00099 && math.abs(single.StartVelocity.z) < 0.01 || math.lengthsq(single.Velocity.xy) == 0 && math.lengthsq(single.StartSpin) == 0)) {
@@ -144,7 +147,7 @@ namespace VisualPinball.Unity
 					ref var drive = ref drives[c[i].Drive];
 					if (drive.Offset >= 0) continue;
 					drive.Offset = n++;
-					if (drive.Bat && drive.BatPrediction.FreeSlider) n++;
+					if (drive.Skirt || drive.Bat && drive.BatPrediction.FreeSlider) n++;
 				}
 				LargestSystem = math.max(LargestSystem, n);
 				_storage.ResizeUninitialized(n * (n + 6));
@@ -162,6 +165,7 @@ namespace VisualPinball.Unity
 					if (c[i].Drive >= 0) {
 						ref var d = ref drives[c[i].Drive];
 						matrix.Init(d.Offset, d.Free, d.Mass, d.Reach);
+						if (d.Skirt) matrix.Init(d.Offset + 1, 0, d.Mass, d.Reach);
 						if (d.Bat && d.BatPrediction.FreeSlider) {
 							matrix.Init(d.Offset + 1, d.BatPrediction.SliderSpeed, UnifiedFlipper.SliderMass, 1);
 						}
@@ -182,6 +186,7 @@ namespace VisualPinball.Unity
 						ref var d = ref drives[c[i].Drive];
 						if (d.Bat && h > 1.1e-9 && d.BatPrediction.CrossesStop(in d.BatTrial)) return false;
 						d.End = matrix.X[d.Offset];
+						if (d.Skirt) d.TiltY = matrix.X[d.Offset + 1];
 					}
 				}
 			}
@@ -401,7 +406,10 @@ namespace VisualPinball.Unity
 				if (c.Rotating) {
 					v -= c.Lever * q;
 					wb = c.Axis * q;
-				} else if (c.Rod) {
+				} else if (c.Skirt) {
+					wb = new double3(q, 0.5 * rows.X[drive->Offset + 1], 0);
+					v -= math.cross(wb, c.Lever);
+				} else if (c.Linear) {
 					v -= c.Axis * q;
 				}
 				end -= h * math.dot(v, n);
@@ -425,9 +433,13 @@ namespace VisualPinball.Unity
 			var ib = pair ? b.Offset : -1;
 			Impulse(ref rows, ia, ra, in result, h);
 			if (ib >= 0) Impulse(ref rows, ib, rb, in result, -h);
-			var driveV = c.Rotating ? -c.Lever : c.Rod ? -c.Axis : double3.zero;
+			var driveV = c.Rotating ? -c.Lever : c.Linear ? -c.Axis : double3.zero;
 			var driveW = c.Rotating ? -c.Axis : double3.zero;
-			if (drive != null) {
+			if (c.Skirt) {
+				var reaction = -h * (math.cross(c.Lever, result.Force) + result.Moment);
+				rows.Step[drive->Offset] += reaction.x;
+				rows.Step[drive->Offset + 1] += reaction.y;
+			} else if (drive != null) {
 				if (c.Rod || c.Hinge) drive->Reaction -= result.Force;
 				rows.Step[drive->Offset] += h * (math.dot(driveV, result.Force)
 					+ math.dot(driveW, result.Moment) - c.BandWeight * result.PlateForce);
@@ -455,7 +467,29 @@ namespace VisualPinball.Unity
 				BallRows(ref rows, ib, ia, cb, df, dm, -factor);
 				BallRows(ref rows, ib, ia + 3, cb, dfA, dmA, -factor);
 			}
-			if (drive != null) {
+			if (c.Skirt) {
+				// Two columns for the massless skirt. The same arm maps the
+				// ball's reaction back to the two moments at its pivot.
+				var arm = Arm(c.Lever);
+				var force = -math.mul(df, arm);
+				var moment = -math.mul(dm, arm) + result.SpinSlope;
+				var torque = -math.mul(ca, force) + moment;
+				var back = math.mul(arm, df) - dm;
+				var spin = math.mul(arm, dfA) - dmA;
+				var self = math.mul(arm, force) - moment;
+				for (var axis = 0; axis < 2; axis++) {
+					var col = drive->Offset + axis;
+					var row = rows.J + col * rows.N;
+					for (var k = 0; k < 3; k++) {
+						rows.J[(ia + k) * rows.N + col] += factor * force[axis][k];
+						rows.J[(ia + k + 3) * rows.N + col] += factor * torque[axis][k];
+						row[ia + k] += factor * back[k][axis];
+						row[ia + 3 + k] += factor * spin[k][axis];
+					}
+					row[drive->Offset] += factor * self.c0[axis];
+					row[drive->Offset + 1] += factor * self.c1[axis];
+				}
+			} else if (drive != null) {
 				var j = drive->Offset;
 				var dp = h * result.PlateSlope * c.BandWeight;
 				var force = math.mul(df, driveV) + n * dp;
@@ -495,6 +529,24 @@ namespace VisualPinball.Unity
 					ref var d = ref drives[contacts[i].Drive];
 					if (d.Offset != next) continue;
 					var j = next++;
+					if (d.Skirt) {
+						var impulse = d.Jet.TiltImpulse(new double2(rows.X[j], rows.X[j + 1]), h, out var slope);
+						rows.Step[j] = impulse.x;
+						rows.Step[next] = impulse.y;
+						if (!checkOnly) {
+							rows.J[j * rows.N + j] = slope.c0.x;
+							rows.J[j * rows.N + next] = slope.c1.x;
+							rows.J[next * rows.N + j] = slope.c0.y;
+							rows.J[next * rows.N + next] = slope.c1.y;
+						}
+						next++;
+						continue;
+					}
+					if (d.Jet.Ready) {
+						rows.Step[j] += d.Jet.RingImpulse(rows.X[j], h, d.Gravity.z, out d.Current, out var slope);
+						if (!checkOnly) rows.J[j * rows.N + j] += slope;
+						continue;
+					}
 					if (!d.Bat) {
 						if (d.Rod.Active || d.Hinge.Ready) {
 							d.Reaction = default;
@@ -581,7 +633,8 @@ namespace VisualPinball.Unity
 					if (c.Drive >= 0) {
 						var drive = rows.Step[drives[c.Drive].Offset];
 						if (c.Rotating) dv -= drive * c.Lever;
-						if (c.Rod) dv -= drive * c.Axis;
+						if (c.Linear) dv -= drive * c.Axis;
+						if (c.Skirt) dv -= math.cross(new double3(drive, rows.Step[drives[c.Drive].Offset + 1], 0), c.Lever);
 					}
 					var dn = math.dot(dv, normal);
 					fraction = math.min(fraction, edge.Find((0.5 * scale) * (dv - dn * normal + du), -0.5 * h * scale * dn));
