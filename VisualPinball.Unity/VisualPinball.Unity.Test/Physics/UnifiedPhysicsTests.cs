@@ -102,7 +102,11 @@ namespace VisualPinball.Unity.Test
 					}
 					Context.PhysicsCycle = new PhysicsCycle(Allocator.Persistent, unified);
 					var firstBand = colliders.Lookups.Length;
-					if (wire != 0) {
+					if (wire == TriggerShape.TriggerButton || wire == TriggerShape.TriggerStar) {
+						var info = new ColliderInfo { ItemId = 9, ItemType = ItemType.Trigger, FireEvents = true };
+						colliders.Add(new CircleCollider(default, 25, 0, 35, info, ColliderType.TriggerCircle), float4x4.identity);
+						Context.TriggerStates.Ref[9] = new TriggerState { Static = new TriggerStaticState { Shape = wire } };
+					} else if (wire != 0) {
 						colliders.Wires = Context.PhysicsCycle.Wires;
 						var info = new ColliderInfo { ItemId = 9, ItemType = ItemType.Trigger, FireEvents = true };
 						Assert.That(UnifiedWire.Bake(ref colliders, info, float4x4.identity, wire), Is.True);
@@ -611,6 +615,7 @@ namespace VisualPinball.Unity.Test
 		[TestCase("sling", 50, 6)]
 		[TestCase("guidedSling", 50, 6)]
 		[TestCase("wire", 80, 4)]
+		[TestCase("cap", 80, 4)]
 		[TestCase("band", 25, 12)]
 		[TestCase("curve", 25, 12)]
 		[TestCase("pair", 1, 60)]
@@ -630,9 +635,10 @@ namespace VisualPinball.Unity.Test
 			var four = pair || scenario == "level" || scenario == "rolling";
 			var rest = scenario == "rest";
 			var bumper = scenario == "bumper";
-			var wire = scenario == "wire";
+			var wire = scenario == "wire" || scenario == "cap";
 			using var rig = new Rig(bat: bat ? 1 : 0, guided: band || rest || guidedSling, sling: sling ? true : (bool?)null, bumper: bumper ? true : (bool?)null, floor: !band, curved: curved,
-				gravity: band ? 0 : 1.8f, slope: rest ? -6.5f : four && scenario != "level" ? 6.5f : 0, points: scenario == "dense" ? 32 : 0, mesh: scenario == "mesh", wire: wire ? TriggerShape.TriggerWireA : 0);
+				gravity: band ? 0 : 1.8f, slope: rest ? -6.5f : four && scenario != "level" ? 6.5f : 0, points: scenario == "dense" ? 32 : 0, mesh: scenario == "mesh",
+				wire: scenario == "cap" ? TriggerShape.TriggerButton : wire ? TriggerShape.TriggerWireA : 0);
 			if (scenario == "stop") rig.AddStop();
 			if (rest) {
 				rig.Put(new float3(0, 31, 25));
@@ -716,6 +722,32 @@ namespace VisualPinball.Unity.Test
 				rig.Run(100);
 			}
 			TestContext.WriteLine($"Powered stroke with ball, {watch.Elapsed.TotalMilliseconds:F2} us/tick");
+		}
+
+		// ButtonCap::Part, 25 us reference steps, button and star.
+		[TestCase(TriggerShape.TriggerButton, 13, 50, 14.0429904)]
+		[TestCase(TriggerShape.TriggerStar, 18, 42, 14.0698054)]
+		public void CapRolloverMatchesButtonCap(int shape, int make, int release, double speed)
+		{
+			using var rig = new Rig(wire: shape);
+			rig.Put(new float3(-60, 0, 25), new float3(20, 0, 0));
+			var times = new System.Collections.Generic.List<int>();
+			for (var j = 1; j <= 160; j++) {
+				rig.Advance(1);
+				while (rig.Context.EventQueue.Ref.TryDequeue(out var e)) {
+					if (e.ItemId != 9) continue;
+					TestContext.WriteLine($"cap {shape} {j} {e.EventId} {rig.Ball().Velocity.x}");
+					times.Add(j);
+				}
+			}
+			var cap = rig.Context.TriggerStates.Ref[9].Cap;
+			TestContext.WriteLine($"cap end {shape} {cap.Sink} {cap.Rate} {rig.Ball().Velocity} {rig.Context.PhysicsCycle.UnifiedHalvings}");
+			Assert.That(rig.Context.PhysicsCycle.UnifiedFailures, Is.Zero);
+			Assert.That(times.Count, Is.EqualTo(2));
+			Assert.That(times[0], Is.EqualTo(make).Within(1));
+			Assert.That(times[1], Is.EqualTo(release).Within(1));
+			Assert.That(rig.Ball().Velocity.x, Is.EqualTo(speed).Within(0.06));
+			Assert.That(cap.Moving, Is.False);
 		}
 
 		// WireSwitchGroup::Part across the lane, 50 us reference steps.

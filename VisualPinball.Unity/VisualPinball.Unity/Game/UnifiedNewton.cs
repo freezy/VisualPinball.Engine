@@ -34,7 +34,7 @@ namespace VisualPinball.Unity
 		internal double3 Reaction;
 		internal UnifiedHinge Hinge;
 		internal UnifiedBumper Jet;
-		internal bool Skirt;
+		internal bool Skirt, Cap;
 		internal double Current, TiltY;
 		internal UnifiedPin Bearing;
 		internal UnifiedDisc Disc;
@@ -538,6 +538,13 @@ namespace VisualPinball.Unity
 					ref var d = ref drives[contacts[i].Drive];
 					if (d.Offset != next) continue;
 					var j = next++;
+					if (d.Cap) {
+						var mid = d.Angle + 0.25 * h * (d.Start + rows.X[j]);
+						rows.Step[j] -= h * (d.Mass * d.Gravity.z + 0.1 + UnifiedCap.Spring * mid);
+						if (!checkOnly) rows.J[j * rows.N + j] += 0.25 * h * h * UnifiedCap.Spring;
+						needsReactions |= d.Start == 0 && (d.Angle == 0 || d.Angle == UnifiedCap.Travel);
+						continue;
+					}
 					if (d.Skirt) {
 						var impulse = d.Jet.TiltImpulse(new double2(rows.X[j], rows.X[j + 1]), h, out var slope);
 						rows.Step[j] = impulse.x;
@@ -599,10 +606,12 @@ namespace VisualPinball.Unity
 						if (d.Offset < next) continue;
 						var j = d.Offset;
 						next = j + 1;
-						// Keep a seated plate pinned while the total impulse,
+						// Keep a seated plate or cap pinned while the total impulse,
 						// including every ball on the face, pushes into the stop.
-						if (d.SlingIndex > 0 && d.PlatePrediction.Seated) {
-							if (d.PlatePrediction.Blocked(rows.Step[j] + rows.Mass[j] * rows.X[j])) {
+						if (d.SlingIndex > 0 && d.PlatePrediction.Seated ||
+							d.Cap && d.Start == 0 && (d.Angle == 0 || d.Angle == UnifiedCap.Travel)) {
+							var impulse = rows.Step[j] + rows.Mass[j] * rows.X[j];
+							if (d.Cap ? (d.Angle == 0 ? impulse < 0 : impulse > 0) : d.PlatePrediction.Blocked(impulse)) {
 								rows.Step[j] = -rows.Mass[j] * rows.X[j];
 								if (!checkOnly) {
 									for (var k = 0; k < rows.N; k++) rows.J[j * rows.N + k] = 0;

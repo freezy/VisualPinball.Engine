@@ -342,7 +342,7 @@ namespace VisualPinball.Unity
 			using (var enumerator = state.TriggerStates.GetEnumerator()) {
 				while (enumerator.MoveNext()) {
 					ref var triggerState = ref enumerator.Current.Value;
-					if (triggerState.Wire) continue;
+					if (triggerState.Wire || triggerState.Cap.Ready) continue;
 					TriggerAnimation.Update(ref triggerState.Animation, ref triggerState.Movement, in triggerState.Static, animationDeltaTimeMs);
 				}
 			}
