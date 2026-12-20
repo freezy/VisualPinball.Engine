@@ -44,6 +44,7 @@ namespace VisualPinball.Unity
 		internal NativeList<UnifiedDrive> Drives;
 		internal NativeList<UnifiedBand> Bands;
 		private NativeList<double> _storage;
+		private NativeList<UnifiedFrictionEdge> _edges;
 		internal int Rounds, Halvings, Failed, LargestSystem;
 
 		internal UnifiedNewton(Allocator allocator)
@@ -51,11 +52,13 @@ namespace VisualPinball.Unity
 			this = default;
 			Bands = new NativeList<UnifiedBand>(4, allocator);
 			Drives = new NativeList<UnifiedDrive>(8, allocator);
+			_edges = new NativeList<UnifiedFrictionEdge>(64, allocator);
 			_storage = new NativeList<double>(24 * 30, allocator);
 		}
 
 		public void Dispose()
 		{
+			if (_edges.IsCreated) _edges.Dispose();
 			if (_storage.IsCreated) _storage.Dispose();
 			if (Bands.IsCreated) Bands.Dispose();
 			if (Drives.IsCreated) Drives.Dispose();
@@ -81,6 +84,8 @@ namespace VisualPinball.Unity
 		// playfield (or against the same held ball) have independent systems.
 		internal bool Solve(ref NativeList<UnifiedBall> balls, ref NativeList<UnifiedContact> contacts, double h)
 		{
+			_edges.ResizeUninitialized(contacts.Length);
+			var edges = _edges.GetUnsafePtr();
 			var b = balls.GetUnsafePtr();
 			var c = contacts.GetUnsafePtr();
 			var drives = Drives.GetUnsafePtr();
@@ -96,6 +101,8 @@ namespace VisualPinball.Unity
 				if (c[i].Drive >= 0) Join(b, c[i].A, drives[c[i].Drive].Owner);
 			}
 			for (var i = contacts.Length - 1; i >= 0; i--) {
+				edges[i].Begin(in c[i].Initial);
+				edges[i].Fresh = c[i].Depth <= 0;
 				if (c[i].BandIndex == 0) c[i].Start = new UnifiedContactLaw.Start(in c[i].Law, c[i].Depth);
 				var root = Root(b, c[i].A);
 				c[i].Next = b[root].Head;
@@ -109,16 +116,17 @@ namespace VisualPinball.Unity
 				if (first.Next < 0 && first.B < 0 && first.Drive < 0 && !first.Bat && !first.Rod
 					&& first.SlingIndex == 0 && first.BandIndex == 0 && math.abs(first.Normal.z) == 1
 					&& math.lengthsq(first.Normal.xy) == 0 && math.lengthsq(first.SurfaceVelocity) == 0
-					&& (h < 0.00099 || math.lengthsq(single.Velocity.xy) == 0 && math.lengthsq(single.StartSpin) == 0)) {
+					&& (h < 0.00099 && math.abs(single.StartVelocity.z) < 0.01 || math.lengthsq(single.Velocity.xy) == 0 && math.lengthsq(single.StartSpin) == 0)) {
 					var free = single.Velocity;
 					if (SolveNormal(ref single, ref first, h)) {
 						if (first.LoadImpulse == 0 || math.lengthsq(free.xy) == 0 && math.lengthsq(single.StartVelocity.xy) == 0
 							&& math.lengthsq(single.StartSpin) == 0 && math.lengthsq(first.Initial.Shear) == 0
 							&& math.lengthsq(first.Initial.Roll) == 0 && first.Initial.Twist == 0) continue;
-						if (SolveTangent(ref single, ref first, h)) continue;
+						if (SolveTangent(ref single, ref first, h, ref edges[head])) continue;
 					}
 					// At a slip boundary let the full Newton solver decide
 					// whether to shorten the step.
+					edges[head].Begin(in first.Initial);
 					single.Velocity = free;
 				}
 				var n = 0;
@@ -140,11 +148,11 @@ namespace VisualPinball.Unity
 				var offset = 0;
 				for (var i = head; i >= 0; i = c[i].Next) {
 					if (b[c[i].A].Offset == offset) {
-						matrix.Init(in b[c[i].A]);
+						matrix.Init(in b[c[i].A], h);
 						offset += 6;
 					}
 					if (c[i].B >= 0 && b[c[i].B].Offset == offset) {
-						matrix.Init(in b[c[i].B]);
+						matrix.Init(in b[c[i].B], h);
 						offset += 6;
 					}
 					if (c[i].Drive >= 0) {
@@ -172,6 +180,11 @@ namespace VisualPinball.Unity
 						d.End = matrix.X[d.Offset];
 					}
 				}
+			}
+			for (var i = 0; i < balls.Length; i++) {
+				// Tiny stop searches amplify roundoff in a rate difference.
+				b[i].LastAcceleration = h < 1e-7 ? default : (b[i].Velocity - b[i].StartVelocity) / h;
+				b[i].LastSpinAcceleration = h < 1e-7 ? default : (b[i].Spin - b[i].StartSpin) / h;
 			}
 			return true;
 		}
@@ -204,7 +217,7 @@ namespace VisualPinball.Unity
 		// at rest. SolveNormal fixes the depth independently of friction.
 		// The remaining unknowns are in-plane velocity v, rim velocity
 		// u = spin x arm, and one independent twist rate.
-		private bool SolveTangent(ref UnifiedBall ball, ref UnifiedContact c, double h)
+		private bool SolveTangent(ref UnifiedBall ball, ref UnifiedContact c, double h, ref UnifiedFrictionEdge edge)
 		{
 			var end = c.Depth - 0.5 * h * (ball.StartVelocity.z + ball.Velocity.z) * c.Normal.z;
 			var mass = 1 / ball.InvMass;
@@ -223,7 +236,7 @@ namespace VisualPinball.Unity
 				var slip = 0.5 * (ball.StartVelocity.xy + v) + arm * new double2(omega.y, -omega.x);
 				var response = new UnifiedResponse();
 				c.Patch = c.Initial;
-				c.Patch.Evaluate(in c.Law, in load, c.Normal, new double3(slip, 0), omega, mass, mt, radius, h, end, ref response);
+				c.Patch.Evaluate(in c.Law, in load, c.Normal, new double3(slip, 0), omega, mass, mt, radius, h, end, ref response, ref edge);
 				var f = response.Force.xy;
 				var rv = ball.Velocity.xy - v + hv * f;
 				var rw = ball.StartSpin - w + hw * (response.Moment + arm * new double3(-f.y, f.x, 0));
@@ -245,9 +258,11 @@ namespace VisualPinball.Unity
 				var d = math.mul(math.inverse(j), math.mul(t, rv) + ru);
 				var dv = rv - math.mul(a, d);
 				var du = d - dv;
-				v += dv;
-				w.xy += new double2(-du.y, du.x) / arm;
-				w.z += rw.z / (1 + 0.5 * hw * s.c2.z);
+				var fraction = math.min(1, edge.Find(new double3(0.5 * d, 0), 0));
+				if (fraction < 1) edge.Apply(fraction);
+				v += fraction * dv;
+				w.xy += fraction * new double2(-du.y, du.x) / arm;
+				w.z += fraction * rw.z / (1 + 0.5 * hw * s.c2.z);
 			}
 			return false;
 		}
@@ -284,15 +299,16 @@ namespace VisualPinball.Unity
 				Weight[index] = reach / mass;
 			}
 
-			internal void Init(in UnifiedBall b)
+			internal void Init(in UnifiedBall b, double h)
 			{
 				if (b.Offset < 0) return;
 				var mass = 1 / b.InvMass;
 				var inertia = 1 / b.InvInertia;
 				for (var j = 0; j < 3; j++) {
 					Init(b.Offset + j, b.Velocity[j], mass, 1);
-					X[b.Offset + j] = b.StartVelocity[j];
+					X[b.Offset + j] = b.StartVelocity[j] + h * b.LastAcceleration[j];
 					Init(b.Offset + j + 3, b.Spin[j], inertia, b.Radius);
+					X[b.Offset + j + 3] += h * b.LastSpinAcceleration[j];
 				}
 			}
 
@@ -347,7 +363,7 @@ namespace VisualPinball.Unity
 		}
 
 		private static bool Assemble(ref SystemRows rows, UnifiedBall* bodies, ref UnifiedContact c,
-			UnifiedDrive* drives, double h, bool jacobian, UnifiedBand* bands)
+			UnifiedDrive* drives, double h, bool jacobian, UnifiedBand* bands, ref UnifiedFrictionEdge edge)
 		{
 			ref var a = ref bodies[c.A];
 			var pair = c.B >= 0;
@@ -395,10 +411,11 @@ namespace VisualPinball.Unity
 			var slip = u - math.dot(u, n) * n;
 			var plateStart = c.Depth - UnifiedSling.Gap + c.BandWeight * c.PlatePosition;
 			var plateEnd = plateStart + (end - c.Depth) + c.BandWeight * q * h;
+			edge.Depth = half;
 			var result = c.BandIndex > 0
 				? bands[c.BandIndex - 1].Evaluate(c.Depth, end, h, n, v, w - wb, a.Radius, out c.LoadImpulse)
-				: c.Evaluate(end, n, slip, w - wb, 1 / inv, 1 / invT, a.Radius, h, plateEnd, plateStart);
-			if (c.LoadImpulse == 0) return true;
+				: c.Evaluate(end, n, slip, w - wb, 1 / inv, 1 / invT, a.Radius, h, plateEnd, plateStart, ref edge);
+			if (c.LoadImpulse == 0 && !edge.Active) return true;
 
 			var ia = a.Offset;
 			var ib = pair ? b.Offset : -1;
@@ -460,6 +477,7 @@ namespace VisualPinball.Unity
 			var best = double.MaxValue;
 			var stalled = 0;
 			var bands = Bands.GetUnsafePtr();
+			var edges = _edges.GetUnsafePtr();
 			var checkOnly = false;
 			for (var round = 0; round < 60; round++) {
 				Rounds++;
@@ -494,7 +512,7 @@ namespace VisualPinball.Unity
 					}
 				}
 				for (var i = head; i >= 0; i = contacts[i].Next) {
-					if (!Assemble(ref rows, balls, ref contacts[i], drives, h, !checkOnly, bands)) return false;
+					if (!Assemble(ref rows, balls, ref contacts[i], drives, h, !checkOnly, bands, ref edges[i])) return false;
 				}
 				if (hasRod) {
 					next = ballDofs;
@@ -536,6 +554,37 @@ namespace VisualPinball.Unity
 					energy += rows.Mass[i] * math.max(speed, 1 / reach) * dv;
 					if (dv * reach > 1e-7 && (speed - dv) * reach <= 1e-5) energy = double.PositiveInfinity;
 					if (dv > 0) scale = math.min(scale, (reach == 1 ? 0.004 / h : 500) / dv);
+				}
+				// Limit the common correction to the first change of mode
+				// across all contacts in this connected group.
+				var fraction = 1.0;
+				for (var i = head; i >= 0; i = contacts[i].Next) {
+					ref var edge = ref edges[i];
+					if (!edge.Active) continue;
+					ref var c = ref contacts[i];
+					ref var a = ref balls[c.A];
+					var normal = edge.Normal;
+					var dv = *(double3*)(rows.Step + a.Offset);
+					var du = math.cross(*(double3*)(rows.Step + a.Offset + 3), -(a.Radius - edge.Depth) * normal);
+					if (c.B >= 0 && balls[c.B].Offset >= 0) {
+						ref var b = ref balls[c.B];
+						dv -= *(double3*)(rows.Step + b.Offset);
+						du -= math.cross(*(double3*)(rows.Step + b.Offset + 3), (b.Radius - edge.Depth) * normal);
+					}
+					if (c.Drive >= 0) {
+						var drive = rows.Step[drives[c.Drive].Offset];
+						if (c.Bat) dv -= drive * c.Lever;
+						if (c.Rod) dv -= drive * c.Axis;
+					}
+					var dn = math.dot(dv, normal);
+					fraction = math.min(fraction, edge.Find((0.5 * scale) * (dv - dn * normal + du), -0.5 * h * scale * dn));
+				}
+				if (fraction < 1) {
+					for (var i = head; i >= 0; i = contacts[i].Next) edges[i].Apply(fraction);
+					scale *= fraction;
+					checkOnly = false;
+					for (var i = 0; i < rows.N; i++) rows.X[i] += scale * rows.Step[i];
+					continue;
 				}
 				// Re-evaluate the accepted rates so patch history belongs to
 				// the corrected trajectory. A final residual needs no matrix.
