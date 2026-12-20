@@ -205,7 +205,7 @@ namespace VisualPinball.Unity
 		// BandPath: the tangent walks around each post under load. For a
 		// single outside ball this is the internal common tangent of two
 		// circles. The change of wrap at both ends is (R + post) * beta.
-		private static double Side(double a, double y, double slice, double post, out double slope, out double curvature, out double along, out double beta)
+		internal static double Side(double a, double y, double slice, double post, out double slope, out double curvature, out double along, out double beta)
 		{
 			y += post;
 			var radius = slice + post;

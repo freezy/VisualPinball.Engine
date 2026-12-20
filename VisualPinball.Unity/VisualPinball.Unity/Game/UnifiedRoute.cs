@@ -33,6 +33,7 @@ namespace VisualPinball.Unity
 		{
 			internal int Contact, Next;
 			internal double Side, Initial, Slope, Limit, Curvature;
+			internal UnifiedSling Plate;
 			internal double3 Move, Gradient, Pull;
 			internal bool Loaded;
 
@@ -48,13 +49,14 @@ namespace VisualPinball.Unity
 			internal int Index;
 			internal double2 Centre, Direction;
 			internal double Radius, Angle, Run, Height;
+			internal bool Backed;
 		}
 
 		internal void RouteBands(ref NativeList<UnifiedBall> balls, ref NativeList<UnifiedContact> contacts,
-			ref NativeList<UnifiedBand> previous)
+			ref NativeList<UnifiedBand> previous, ref NativeList<UnifiedSling> slings)
 		{
 			_routes.ResizeUninitialized(Bands.Length);
-			_nodes.ResizeUninitialized(Bands.Length + 2);
+			_nodes.ResizeUninitialized(Bands.Length + 4);
 			var entries = _routes.GetUnsafePtr();
 			var bands = Bands.GetUnsafePtr();
 			for (var i = 0; i < contacts.Length; i++) {
@@ -72,7 +74,10 @@ namespace VisualPinball.Unity
 					entries[slot] = new RouteEntry { Contact = j, Next = -1, Side = math.dot(first.Normal, c.Normal) >= 0 ? 1 : -1 };
 					tail = slot;
 				}
-				if (tail == root) {
+				if (first.SlingIndex > 0) {
+					first.Route = i + 1;
+					entries[root].Plate = slings[first.SlingIndex - 1];
+				} else if (tail == root) {
 					ref var ball = ref balls.GetElementAsRef(first.A);
 					var r = ball.Radius;
 					var mass = 1 / (ball.InvMass + r * r * ball.InvInertia);
@@ -81,7 +86,7 @@ namespace VisualPinball.Unity
 					else bands[root].Begin(first.Depth, in first.Law, r, mass, in previous.GetElementAsRef(old));
 					continue;
 				}
-				var length = Trace(root, contacts.GetUnsafePtr(), bands, entries, _nodes.GetUnsafePtr(), 0);
+				var length = Trace(root, contacts.GetUnsafePtr(), bands, entries, _nodes.GetUnsafePtr(), 0, entries[root].Plate.Angle, out _);
 				entries[root].Initial = length;
 				var tension = bands[root].Tension + bands[root].Stiffness * length;
 				for (var j = root; j >= 0; j = entries[j].Next) {
@@ -110,10 +115,71 @@ namespace VisualPinball.Unity
 			b.Run = run;
 		}
 
-		private static double Trace(int root, UnifiedContact* contacts, UnifiedBand* bands, RouteEntry* entries,
-			PathNode* nodes, double fraction)
+		// Intersection of the slice and the flat plate face (bandpath::XC).
+		// The outside runs end at the two crossings. Between the crossings
+		// the cord still follows the ball, even during local compression.
+		private static double FaceRun(double station, double post, double y, double lift, double slice,
+			double w, double alpha, out double dy, out double dx, out double dr, out double dp)
 		{
+			var a = station - w;
+			var b = lift + post;
+			var run = math.sqrt(math.max(0, a * a + b * b - post * post));
+			var beta = math.atan2(post, run) - math.atan2(b, a);
+			if (alpha <= beta) {
+				var l = UnifiedBand.Side(station, y, slice, post, out var slope, out _, out dx, out dr);
+				dy = -slope;
+				dp = 0;
+				return l;
+			}
+			math.sincos(beta, out var sn, out dx);
+			dy = (dx * (y - lift) - slice) / w;
+			dr = alpha + (y - lift - slice * dx) / w;
+			dp = -sn - dy;
+			return run + post * beta + slice * alpha;
+		}
+
+		private static double FacePath(ref RouteEntry e, in UnifiedBand band, double x, double y, double z,
+			double lift, double lever, double r, double w, double fraction, out double plateGradient)
+		{
+			var alpha = math.atan2(w, y - lift);
+			double length, dy, dx, dr, dp;
+			if (lift > 0) {
+				length = e.Plate.Extension(lift, out dp) + 2 * (r * alpha - w);
+				dy = -2 * w / (r + y - lift);
+				dp -= dy;
+				dx = 0;
+				dr = 2 * alpha + dy;
+			} else {
+				var l = FaceRun(x, band.Posts.x, y, lift, r, w, alpha, out var ly, out var lx, out var lr, out var lp);
+				var b = FaceRun(band.Span - x, band.Posts.y, y, lift, r, w, alpha, out var by, out var bx, out var br, out var bp);
+				length = l + b - band.Span;
+				dy = ly + by;
+				dx = lx - bx;
+				dr = lr + br;
+				dp = lp + bp;
+			}
+			plateGradient = dp * lever;
+			if (fraction == 1) e.Loaded = true;
+			else {
+				e.Gradient = new double3(dy, dx, -z * dr / r);
+				e.Curvature = 2 * r / (w * (r + y - lift));
+			}
+			return math.max(0, length);
+		}
+
+		private static double Trace(int root, UnifiedContact* contacts, UnifiedBand* bands, RouteEntry* entries,
+			PathNode* nodes, double fraction, double angle, out double plateGradient)
+		{
+			plateGradient = 0;
+			ref var plate = ref entries[root].Plate;
+			var moving = plate.Span > 0;
+			var lever = 0.0;
+			var lift = moving ? plate.Lift(angle, out lever) : 0;
 			var count = 1;
+			if (lift > 0) {
+				nodes[count++] = new PathNode { Index = -2, Centre = new double2(plate.Corners.x, lift - plate.Edge), Radius = plate.Edge };
+				nodes[count++] = new PathNode { Index = -2, Centre = new double2(plate.Corners.y, lift - plate.Edge), Radius = plate.Edge };
+			}
 			double2 posts = default;
 			for (var i = root; i >= 0; i = entries[i].Next) {
 				ref var e = ref entries[i];
@@ -129,15 +195,40 @@ namespace VisualPinball.Unity
 				if (slice <= 1e-12) continue;
 				var y = band.StartSlice - contacts[e.Contact].Depth + move.x;
 				var x = math.clamp(band.Station + move.y, 0, band.Span);
+				var backed = false;
+				if (moving) {
+					var ds = x - math.clamp(x, plate.Corners.x, plate.Corners.y);
+					if (ds == 0 && entries[root].Next < 0) {
+						var q = y - lift;
+						if (q >= slice && lift >= 0) continue;
+						if (q > 0 && q < slice) {
+							var w = math.sqrt((slice - q) * (slice + q));
+							if (w > 1e-10 && x - w >= plate.Corners.x && x + w <= plate.Corners.y)
+								return FacePath(ref e, in band, x, y, z, lift, lever, slice, w, fraction, out plateGradient);
+						}
+					}
+					var r = slice + plate.Edge;
+					if (ds * ds < r * r) {
+						var stop = lift - plate.Edge + math.sqrt(r * r - ds * ds);
+						if (y < stop) {
+							// The separate tube contact carries local compression.
+							// Keep the span on the plate while the ball is backed.
+							if (lift > 0 && ds == 0) continue;
+							y = stop;
+							backed = true;
+						}
+					}
+				}
 				var slot = count++;
 				while (slot > 1 && nodes[slot - 1].Centre.x > x) {
 					nodes[slot] = nodes[slot - 1];
 					slot--;
 				}
-				nodes[slot] = new PathNode { Index = i, Centre = new double2(x, e.Side * y), Radius = -e.Side * slice, Height = z };
+				nodes[slot] = new PathNode { Index = i, Backed = backed, Centre = new double2(x, e.Side * y), Radius = -e.Side * slice, Height = z };
 			}
 			var span = bands[root].Span;
 			if (count == 1) return 0;
+			if (lift > 0) posts = default;
 			nodes[0] = new PathNode { Index = -1, Centre = new double2(0, -posts.x), Radius = posts.x };
 			nodes[count] = new PathNode { Index = -1, Centre = new double2(span, -posts.y), Radius = posts.y };
 
@@ -161,6 +252,10 @@ namespace VisualPinball.Unity
 				ref var b = ref nodes[j];
 				length += b.Run + (b.Radius - a.Radius) * b.Angle;
 				if (j == 1) continue;
+				if (a.Index == -2 || a.Backed) {
+					plateGradient += lever * (a.Direction.y - b.Direction.y);
+					continue;
+				}
 				ref var e = ref entries[a.Index];
 				if (fraction == 1) {
 					e.Loaded = true;
@@ -175,7 +270,7 @@ namespace VisualPinball.Unity
 		}
 
 		private static void EvaluateRoute(ref SystemRows rows, UnifiedBall* balls, UnifiedContact* contacts, int first,
-			UnifiedBand* bands, RouteEntry* entries, PathNode* nodes, double h)
+			UnifiedBand* bands, RouteEntry* entries, PathNode* nodes, UnifiedDrive* drives, double h)
 		{
 			var root = contacts[first].BandIndex - 1;
 			var norm = 0.0;
@@ -186,9 +281,14 @@ namespace VisualPinball.Unity
 				norm += math.lengthsq(entries[j].Move);
 			}
 			var start = entries[root].Initial;
-			var mid = Trace(root, contacts, bands, entries, nodes, 0.5);
-			var end = Trace(root, contacts, bands, entries, nodes, 1);
-			var work = 0.0;
+			var index = contacts[first].Drive;
+			var angle = entries[root].Plate.Angle;
+			var dq = index < 0 ? 0 : drives[index].PlateTrial.Angle - angle;
+			var metric = UnifiedSling.Arm * UnifiedSling.Arm;
+			norm += metric * dq * dq;
+			var mid = Trace(root, contacts, bands, entries, nodes, 0.5, angle + 0.5 * dq, out var gp);
+			var end = Trace(root, contacts, bands, entries, nodes, 1, angle + dq, out _);
+			var work = gp * dq;
 			for (var j = root; j >= 0; j = entries[j].Next) work += math.dot(entries[j].Gradient, entries[j].Move);
 			var k = bands[root].Stiffness;
 			var tension = bands[root].Tension + k * mid;
@@ -199,6 +299,7 @@ namespace VisualPinball.Unity
 			// Correct the midpoint force along the whole group's move, so
 			// the sum of contact work equals the span's energy change.
 			var correction = norm > 1e-24 ? ((chord + viscous) * dl - (tension + viscous) * work) / norm : 0;
+			if (index >= 0) rows.Step[drives[index].Offset] -= h * ((tension + viscous) * gp + correction * metric * dq);
 			for (var j = root; j >= 0; j = entries[j].Next) {
 				ref var e = ref entries[j];
 				ref var band = ref bands[j];
