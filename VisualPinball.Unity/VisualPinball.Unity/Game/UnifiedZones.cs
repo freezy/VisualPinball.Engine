@@ -94,19 +94,21 @@ namespace VisualPinball.Unity
 				var item = header.ItemId;
 				if (header.Type == ColliderType.KickerCircle) {
 					ref var c = ref colliders.Circle(i);
-					if (c.Radius <= 0 || !_items.TryAdd(item, _zones.Length)) continue;
-					if (kickers.TryGetEntryIndex(item, out var entry)) {
-						ref var k = ref kickers.GetValueByEntryIndex(entry);
-						if (k.Static.PhysicalCup) {
-							if (!Faces.IsCreated) {
-								Faces = UnifiedCupMesh.Build();
-								CupCandidates = new NativeList<byte>(Faces.Length, Allocator.Persistent);
-							}
-							k.Cup = new UnifiedCup(new float3(c.Center, c.ZLow), k.Static.Orientation);
-							_items[item] = -1;
-							Cups.Add(item);
-							continue;
+					if (c.Radius <= 0 || !kickers.TryGetEntryIndex(item, out var entry)) continue;
+					ref var k = ref kickers.GetValueByEntryIndex(entry);
+					// Keep drain and subway holes in the regular collision pass.
+					if (k.Static.FallThrough && !k.Static.PhysicalCup) continue;
+					if (!_items.TryAdd(item, _zones.Length)) continue;
+					k.UnifiedZone = true;
+					if (k.Static.PhysicalCup) {
+						if (!Faces.IsCreated) {
+							Faces = UnifiedCupMesh.Build();
+							CupCandidates = new NativeList<byte>(Faces.Length, Allocator.Persistent);
 						}
+						k.Cup = new UnifiedCup(new float3(c.Center, c.ZLow), k.Static.Orientation);
+						_items[item] = -1;
+						Cups.Add(item);
+						continue;
 					}
 					_zones.Add(new Zone {
 						Item = item, Centre = c.Center, Radius = c.Radius,

@@ -134,7 +134,7 @@ namespace VisualPinball.Unity
 					kickerState.Collision.BallId = 0;
 				}
 
-				if (state.UseUnifiedPhysics && !kickerState.Collision.HasBall) {
+				if (kickerState.UnifiedZone && !kickerState.Collision.HasBall) {
 					if (kickerState.Cup.Active) {
 						ball.Position = kickerState.Cup.Center + new float3(0, 0, ball.Radius - UnifiedCup.Seat);
 						ball.IsFrozen = false;
