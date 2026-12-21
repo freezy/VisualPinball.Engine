@@ -38,6 +38,7 @@ namespace VisualPinball.Unity
 		}
 		internal NativeList<Guess> Guesses;
 		internal NativeList<UnifiedBall> Balls;
+		internal NativeList<double3> ProjectionShifts;
 		internal NativeList<int> RollingOwners;
 		internal NativeList<UnifiedBandSegment> BandSegments;
 		internal NativeList<UnifiedBand> PreviousBands;
@@ -73,6 +74,7 @@ namespace VisualPinball.Unity
 			BandSegments = new NativeList<UnifiedBandSegment>(64, allocator);
 			PreviousBands = new NativeList<UnifiedBand>(4, allocator);
 			Balls = new NativeList<UnifiedBall>(16, allocator);
+			ProjectionShifts = new NativeList<double3>(16, allocator);
 			RollingOwners = new NativeList<int>(32, allocator);
 			Flippers = new NativeList<UnifiedFlipper>(4, allocator);
 			Slings = new NativeList<UnifiedSling>(4, allocator);
@@ -100,6 +102,7 @@ namespace VisualPinball.Unity
 			if (PreviousBands.IsCreated) PreviousBands.Dispose();
 			if (Bands.IsCreated) Bands.Dispose();
 			if (Balls.IsCreated) Balls.Dispose();
+			if (ProjectionShifts.IsCreated) ProjectionShifts.Dispose();
 			if (RollingOwners.IsCreated) RollingOwners.Dispose();
 			if (Flippers.IsCreated) Flippers.Dispose();
 			if (Slings.IsCreated) Slings.Dispose();

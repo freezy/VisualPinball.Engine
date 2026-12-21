@@ -16,6 +16,7 @@
 
 using System;
 using System.Diagnostics;
+using System.Threading.Tasks;
 using NativeTrees;
 using NUnit.Framework;
 using Unity.Collections;
@@ -542,7 +543,8 @@ namespace VisualPinball.Unity.Test
 			// Preserve the previous patch, then place the ball more than
 			// 3.2 mm into the pivot rubber. No time step can fix that depth.
 			rig.Put(new float3(30, 0, 25), new float3(-1, 0, 0));
-			rig.Advance(3);
+			// The player runs the fallback on a dedicated thread, where Allocator.Temp is unavailable.
+			Task.Factory.StartNew(() => rig.Advance(3), TaskCreationOptions.LongRunning).GetAwaiter().GetResult();
 			Assert.That(rig.Context.PhysicsCycle.UnifiedFailures, Is.EqualTo(1));
 			Assert.That(rig.Ball().Position.x, Is.EqualTo(45).Within(0.001));
 			Assert.That(rig.Ball().Velocity.x, Is.Zero.Within(0.001));

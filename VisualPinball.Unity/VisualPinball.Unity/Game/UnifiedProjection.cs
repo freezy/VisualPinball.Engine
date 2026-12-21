@@ -14,7 +14,6 @@
 // You should have received a copy of the GNU General Public License
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
 
-using Unity.Collections;
 using Unity.Mathematics;
 using VisualPinball.Unity.Collections;
 using static VisualPinball.Unity.UnifiedContactLaw;
@@ -31,9 +30,12 @@ namespace VisualPinball.Unity
 		{
 			var bodies = _unified.Balls;
 			var contacts = _unified.Current;
-			using var storage = new NativeArray<double3>(bodies.Length, Allocator.Temp);
-			var shift = storage;
+			// The simulation thread has no Unity temporary allocator. Reset the
+			// workspace on every projection, including repeated placement passes.
+			var shift = _unified.ProjectionShifts;
+			shift.ResizeUninitialized(bodies.Length);
 			for (var i = 0; i < bodies.Length; i++) {
+				shift[i] = default;
 				ref var b = ref bodies.GetElementAsRef(i);
 				b.LastAcceleration = b.LastSpinAcceleration = default;
 				if (dt == 0) continue;
