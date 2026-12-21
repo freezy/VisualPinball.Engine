@@ -221,6 +221,7 @@ namespace VisualPinball.Unity
 			_unified.Newton.Iron.Begin(ref state);
 			_unified.Newton.Iron.Interact(ref state, ref bodies);
 			var lastStep = duration;
+			var placements = 0;
 			_unified.BroadPhase.Begin(bodies.Length);
 			while (remaining > 0) {
 				Counters.Iterations++;
@@ -247,6 +248,7 @@ namespace VisualPinball.Unity
 				for (var j = 0; j < _unified.MovingJets.Length; j++)
 					state.BumperStates.GetValueByRef(_unified.MovingJets[j]).Jet.LimitStep(ref dt);
 				var devices = false;
+				var overlap = false;
 				var stop = -1f;
 				ApplySpringHingeTime(ref dt, ref stop, ref state);
 				_contacts.Clear();
@@ -277,19 +279,22 @@ namespace VisualPinball.Unity
 						ref var candidate = ref bodies.GetElementAsRef(j);
 						if (i == j || j < i && candidate.InvMass > 0) continue;
 						ref var other = ref state.Balls.GetValueByEntryIndex(candidate.Entry);
-						AddPair(in ball, in other, i, j, ref dt);
+						AddPair(in ball, in other, i, j, ref dt, ref overlap);
 					}
+				}
+				if (overlap && remaining == duration && placements < 3) {
+					// A spawn or teleport can place several balls on top of
+					// each other. Re-query at the corrected centres before the
+					// first solve. The placement itself is not a switch sweep.
+					placements++;
+					ProjectContacts(ref state, 0);
+					_unified.Zones.Begin(ref state, ref bodies);
+					for (var i = 0; i < _unified.Previous.Length; i++) _unified.Previous.GetElementAsRef(i).Used = false;
+					continue;
 				}
 				ClampToMechanismStop(ref dt, stop);
 				dt = math.min(remaining, dt);
-				if (dt > 0 && !StepGroup(ref state, ref dt, releasing)) {
-					// Finalize only the already accepted portion of this tick.
-					if (remaining < duration) {
-						_contacts.Clear();
-						RollingPhysics.Observe(ref state, ref _contacts, ref _rollingCandidates, 0, time, _unified.RollingOwners);
-					}
-					break;
-				}
+				if (dt > 0) StepGroup(ref state, ref dt, releasing);
 				if (devices) {
 					PruneContactsAfterHitTime(ref _contacts, dt);
 					// Only the swept device candidates remain in CollisionEvent.
@@ -357,8 +362,9 @@ namespace VisualPinball.Unity
 			}
 		}
 
-		private bool StepGroup(ref PhysicsState state, ref float dt, bool releasing)
+		private void StepGroup(ref PhysicsState state, ref float dt, bool releasing)
 		{
+			var requested = dt;
 			ref var solver = ref _unified.Newton;
 			if (solver.Bands.Length > 0) solver.RouteBands(ref _unified.Balls, ref _unified.Current, ref _unified.PreviousBands,
 				ref _unified.Slings, ref _unified.BandSegments);
@@ -367,14 +373,17 @@ namespace VisualPinball.Unity
 				PrepareDrives(ref state, dt * 0.01);
 				if (solver.Solve(ref _unified.Balls, ref _unified.Current, dt * 0.01)) break;
 				if (dt <= 1e-7f) {
-					// No progress at the fork's 1 ns floor. Do not publish a
-					// partially solved island, or move any body through a stop.
-					solver.Failed++;
+					// Discard every trial. Advance the original swept interval
+					// with inelastic constraints and unloaded drives instead of
+					// retrying the same failed state for the rest of play.
+					if ((solver.Failed++ & 1023) == 0)
+						UnityEngine.Debug.LogWarning("Unified physics reached the minimum step. Projecting contacts without restitution.");
+					dt = requested;
+					ProjectContacts(ref state, dt);
 					_unified.Current.Clear();
-					for (var i = 0; i < _unified.Previous.Length; i++) {
-						_unified.Previous.GetElementAsRef(i).Used = false;
-					}
-					return false;
+					solver.Drives.Clear();
+					solver.Bands.Clear();
+					break;
 				}
 				solver.Halvings++;
 				dt = math.max(1e-7f, dt * 0.5f);
@@ -435,7 +444,6 @@ namespace VisualPinball.Unity
 				}
 			}
 			AdvanceMechanisms(ref state, dt);
-			return true;
 		}
 
 		// Bind after all static colliders have been built. A wall may have
@@ -929,7 +937,7 @@ namespace VisualPinball.Unity
 			}
 		}
 
-		private void AddPair(in BallState ball, in BallState other, int i, int j, ref float dt)
+		private void AddPair(in BallState ball, in BallState other, int i, int j, ref float dt, ref bool overlap)
 		{
 			Counters.BallTests++;
 			var delta = ball.Position - other.Position;
@@ -946,6 +954,7 @@ namespace VisualPinball.Unity
 			var radius = ball.Radius * other.Radius / (ball.Radius + other.Radius);
 			contact.Law = UnifiedContactLaw.Create(ItemType.Ball, radius * Length);
 			AddContact(ref contact);
+			if (!contact.Continuing && contact.GeometricDepth > 1e-6) overlap = true;
 		}
 
 		// Free flight goes to first touch. A fast contact needs shorter intervals

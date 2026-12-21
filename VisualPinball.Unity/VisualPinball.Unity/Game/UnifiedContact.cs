@@ -279,6 +279,7 @@ namespace VisualPinball.Unity
 		internal double Depth, IncomingSpeed, InverseDriveMass, StartOmega;
 		internal double MeshGradient;
 		private double _zero;
+		internal double GeometricDepth => Depth + _zero;
 		internal UnifiedContactLaw Law;
 		internal UnifiedContactLaw.Start Start;
 		internal UnifiedPatch Patch;

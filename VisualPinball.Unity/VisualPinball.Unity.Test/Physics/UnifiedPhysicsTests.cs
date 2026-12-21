@@ -513,6 +513,42 @@ namespace VisualPinball.Unity.Test
 			}
 		}
 
+		[TestCase(false)]
+		[TestCase(true)]
+		public void OverlappingPlacementSeparatesWithoutLaunching(bool held)
+		{
+			using var rig = new Rig(gravity: 0, floor: false);
+			rig.Put(new float3(0, 0, 25));
+			rig.Put(new float3(0, 0, 25), id: 2);
+			var b = rig.Ball(2);
+			b.IsFrozen = held;
+			rig.Context.BallStates.Ref[2] = b;
+			rig.Put(new float3(200, 0, 25), new float3(0, 10, 0), 3);
+			rig.Run(2);
+			Assert.That(math.distance(rig.Ball().Position, rig.Ball(2).Position), Is.EqualTo(50).Within(0.001));
+			Assert.That(rig.Ball(2).Position.x, Is.EqualTo(held ? 0 : -25).Within(0.001));
+			Assert.That(rig.Ball().Velocity, Is.EqualTo(float3.zero));
+			Assert.That(rig.Ball(2).Velocity, Is.EqualTo(float3.zero));
+			Assert.That(rig.Ball(3).Position.y, Is.EqualTo(2).Within(0.001));
+		}
+
+		[Test]
+		public void TeleportPastTheBatLayerCannotStallAnotherBall()
+		{
+			using var rig = new Rig(gravity: 0, floor: false, bat: 1);
+			rig.Put(new float3(45, 0, 25));
+			rig.Put(new float3(200, 0, 25), new float3(0, 10, 0), 2);
+			rig.Run(1);
+			// Preserve the previous patch, then place the ball more than
+			// 3.2 mm into the pivot rubber. No time step can fix that depth.
+			rig.Put(new float3(30, 0, 25), new float3(-1, 0, 0));
+			rig.Advance(3);
+			Assert.That(rig.Context.PhysicsCycle.UnifiedFailures, Is.EqualTo(1));
+			Assert.That(rig.Ball().Position.x, Is.EqualTo(45).Within(0.001));
+			Assert.That(rig.Ball().Velocity.x, Is.Zero.Within(0.001));
+			Assert.That(rig.Ball(2).Position.y, Is.EqualTo(4).Within(0.001));
+		}
+
 		[Test]
 		public void FailedTrialDoesNotChangeTheSharedDriveOrAcceptedPatch()
 		{
