@@ -316,7 +316,7 @@ namespace VisualPinball.Unity
 					MainComponent.EndRadius,
 					MainComponent.StartAngle,
 					MainComponent.EndAngle + ColliderComponent.Overshoot * multiplicator,
-					GetColliderInfo()
+					GetColliderInfo(), unified
 				),
 				translateWithinPlayfieldMatrix
 			);

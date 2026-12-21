@@ -585,6 +585,52 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void UnifiedFlipperBoundsCoverTravelPastTheCoilStop()
+		{
+			var info = new ColliderInfo { ItemId = 1, ItemType = ItemType.Flipper };
+			var flipper = new FlipperCollider(50, 130, 21, 13, 127, 78, info, unified: true);
+			var topAtOvertravel = -math.cos(math.radians(69f)) * 130 - 13;
+			Assert.That(flipper.Bounds.Aabb.Top, Is.LessThanOrEqualTo(topAtOvertravel));
+		}
+
+		[Test]
+		public void UnifiedSolidFrictionIsOptInAndSurvivesPackaging()
+		{
+			var go = new GameObject("Ramp");
+			go.SetActive(false);
+			var wire = new GameObject("Wire");
+			try {
+				var primitive = go.AddComponent<PrimitiveColliderComponent>();
+				var rail = wire.AddComponent<WireRailComponent>();
+				var material = new PhysicsMaterialData { Friction = 0.8f };
+				primitive.UnifiedFriction.Apply(ref material);
+				Assert.That(material.UseUnifiedFriction, Is.False);
+				Assert.That(material.Friction, Is.EqualTo(0.8f));
+				var settings = new UnifiedFrictionOverride { Enabled = true, Coefficient = 0.045f };
+				primitive.UnifiedFriction = settings;
+				rail.UnifiedFriction = settings;
+				var bytes = primitive.Pack();
+				var railBytes = rail.Pack();
+				primitive.UnifiedFriction = rail.UnifiedFriction = default;
+				primitive.Unpack(bytes);
+				rail.Unpack(railBytes);
+				Assert.That(primitive.UnifiedFriction, Is.EqualTo(settings));
+				Assert.That(rail.UnifiedFriction, Is.EqualTo(settings));
+				rail.UnifiedFriction.Apply(ref material);
+				Assert.That(material.UseUnifiedFriction, Is.True);
+				var r = 25 * UnifiedContactLaw.Length;
+				foreach (var type in new[] { ItemType.Primitive, ItemType.MetalWireGuide }) {
+					Assert.That(UnifiedContactLaw.Create(type, r, material.Friction).Friction, Is.EqualTo(0.3));
+					Assert.That(UnifiedContactLaw.Create(type, r, material.Friction, useSolidFriction: true).Friction,
+						Is.EqualTo((double)settings.Coefficient));
+				}
+			} finally {
+				Object.DestroyImmediate(wire);
+				Object.DestroyImmediate(go);
+			}
+		}
+
+		[Test]
 		public void UnifiedFlipperSkipsLegacyCatchAndCorrectionSetup()
 		{
 			using var rig = new Rig();

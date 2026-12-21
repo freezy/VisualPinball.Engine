@@ -57,7 +57,8 @@ namespace VisualPinball.Unity
 
 		// The viscoelastic coefficients are the results of RubberContact::CalibrateKK at
 		// 1 m/s for a standard 80 g, 25 U ball. Never run the calibration in the tick.
-		internal static UnifiedContactLaw Create(ItemType type, double radius, double fieldFriction = 0.3, bool glass = false)
+		internal static UnifiedContactLaw Create(ItemType type, double radius, double fieldFriction = 0.3, bool glass = false,
+			bool useSolidFriction = false)
 		{
 			switch (type) {
 				case ItemType.Ball:
@@ -75,7 +76,7 @@ namespace VisualPinball.Unity
 				case ItemType.Table:
 					return new UnifiedContactLaw(radius, 1e9, 0.5, 0.4, 0, 0.05, 0.003, 190450.66);
 				default:
-					return new UnifiedContactLaw(radius, 2500e6, 0.35, 0.3, 0, 0.05, 0.003, 300355.06);
+					return new UnifiedContactLaw(radius, 2500e6, 0.35, useSolidFriction ? fieldFriction : 0.3, 0, 0.05, 0.003, 300355.06);
 			}
 		}
 

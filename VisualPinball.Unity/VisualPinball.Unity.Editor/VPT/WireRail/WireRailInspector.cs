@@ -1636,6 +1636,9 @@ namespace VisualPinball.Unity.Editor
 				new GUIContent("Terminal Impact Material",
 					"Optional physics material used only by Hairpin terminal arcs. It takes precedence even when Overwrite Physics is enabled."));
 			var overwritePhysics = serializedObject.FindProperty("_overwritePhysics");
+			if (component.GetComponentInParent<PhysicsEngine>(true)?.UseUnifiedPhysics == true) {
+				EditorGUILayout.PropertyField(serializedObject.FindProperty(nameof(WireRailComponent.UnifiedFriction)), true);
+			}
 			EditorGUILayout.PropertyField(overwritePhysics, new GUIContent("Overwrite Physics",
 				"Use the inline values for the channel and Hairpin leads. A Terminal Impact Material remains a deliberate terminal-only override."));
 			if (overwritePhysics.boolValue) {

@@ -15,9 +15,25 @@
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 using System;
+using Unity.Mathematics;
 
 namespace VisualPinball.Unity
 {
+	[Serializable]
+	public struct UnifiedFrictionOverride
+	{
+		[UnityEngine.Tooltip("Override the unified solid contact friction on this collider. Stock physics keeps its own material.")]
+		public bool Enabled;
+		[UnityEngine.Min(0)] public float Coefficient;
+
+		internal void Apply(ref PhysicsMaterialData material)
+		{
+			if (!Enabled) return;
+			material.Friction = math.max(0f, Coefficient);
+			material.UseUnifiedFriction = true;
+		}
+	}
+
 	public struct PhysicsMaterialData : IEquatable<PhysicsMaterialData>
 	{
 		public float Elasticity;
@@ -26,6 +42,7 @@ namespace VisualPinball.Unity
 		public float ScatterAngleRad;
 		public bool UseElasticityOverVelocity;
 		public bool UseFrictionOverVelocity;
+		public bool UseUnifiedFriction;
 
 		public static bool operator ==(PhysicsMaterialData a, PhysicsMaterialData b) => a.Equals(b);
 		public static bool operator !=(PhysicsMaterialData a, PhysicsMaterialData b) => !a.Equals(b);
@@ -38,7 +55,8 @@ namespace VisualPinball.Unity
 				Friction == other.Friction &&
 				ScatterAngleRad == other.ScatterAngleRad &&
 				UseElasticityOverVelocity == other.UseElasticityOverVelocity &&
-				UseFrictionOverVelocity == other.UseFrictionOverVelocity;
+				UseFrictionOverVelocity == other.UseFrictionOverVelocity &&
+				UseUnifiedFriction == other.UseUnifiedFriction;
 		}
 
 		public override readonly bool Equals(object obj)
@@ -51,7 +69,7 @@ namespace VisualPinball.Unity
 
 		public override readonly int GetHashCode()
 		{
-			return HashCode.Combine(Elasticity, ElasticityFalloff, Friction, ScatterAngleRad, UseElasticityOverVelocity, UseFrictionOverVelocity);
+			return HashCode.Combine(Elasticity, ElasticityFalloff, Friction, ScatterAngleRad, UseElasticityOverVelocity, UseFrictionOverVelocity, UseUnifiedFriction);
 		}
 	}
 }

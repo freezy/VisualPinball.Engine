@@ -737,7 +737,8 @@ namespace VisualPinball.Unity
 					continue;
 				}
 				contact.Law = UnifiedContactLaw.Create(type, sample.EffectiveRadius * Length,
-					math.max(0, header.Material.Friction), header.Type == ColliderType.Plane && sample.Normal.z < -0.9f);
+					math.max(0, header.Material.Friction), header.Type == ColliderType.Plane && sample.Normal.z < -0.9f,
+					header.Material.UseUnifiedFriction);
 				if (sample.Normal.z > 0.99999f && _unified.Discs.Length > 0 && !sample.Bat && !rod && band.Span == 0) {
 					var face = ball.Position - (ball.Radius + sample.Gap) * sample.Normal;
 					for (var j = 0; j < _unified.Discs.Length; j++) {

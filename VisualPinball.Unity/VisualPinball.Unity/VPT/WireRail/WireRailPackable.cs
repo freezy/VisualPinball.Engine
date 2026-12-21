@@ -56,6 +56,7 @@ namespace VisualPinball.Unity
 		public float Elasticity;
 		public float ElasticityFalloff;
 		public float Friction;
+		public UnifiedFrictionOverride UnifiedFriction;
 		public float Scatter;
 		public WireRailLayoutPackable[] Layouts;
 		public int[] LayoutDisplayOrder;
@@ -77,6 +78,7 @@ namespace VisualPinball.Unity
 				Elasticity = comp.PhysicsElasticity,
 				ElasticityFalloff = comp.PhysicsElasticityFalloff,
 				Friction = comp.PhysicsFriction,
+				UnifiedFriction = comp.UnifiedFriction,
 				Scatter = comp.PhysicsScatter,
 				Layouts = comp.Segments.Select(WireRailLayoutPackable.From).ToArray(),
 				LayoutDisplayOrder = comp.LayoutDisplayOrder.ToArray(),
