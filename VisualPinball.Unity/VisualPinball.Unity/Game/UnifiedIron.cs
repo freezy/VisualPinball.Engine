@@ -38,6 +38,15 @@ namespace VisualPinball.Unity
 		private bool _airOn;
 		internal bool Active => _airOn || _poles.IsCreated && _poles.Length > 0;
 
+		internal static NativeArray<T> LoadGrid<T>(string name, int count) where T : unmanaged
+		{
+			var asset = UnityEngine.Resources.Load<UnityEngine.TextAsset>(name);
+			if (!asset) throw new InvalidOperationException($"Missing magnetic data in Resources/{name}.bytes.");
+			var data = asset.GetData<T>();
+			if (data.Length != count) throw new InvalidOperationException($"Invalid magnetic data in Resources/{name}.bytes.");
+			return new NativeArray<T>(data, Allocator.Persistent);
+		}
+
 		internal void Build(ref NativeParallelHashMap<int, MagnetState> magnets)
 		{
 			using var it = magnets.GetEnumerator();
@@ -47,10 +56,7 @@ namespace VisualPinball.Unity
 				if (m.IsAirCore) {
 					_pairs.Build(false);
 					if (!AirGrid.IsCreated) {
-						var data = UnityEngine.Resources.Load<UnityEngine.TextAsset>("UnifiedAir").GetData<float>();
-						if (data.Length != UnifiedAir.Size * UnifiedAir.Size * UnifiedAir.Channels)
-							throw new InvalidOperationException("Invalid air-core magnet grid.");
-						AirGrid = new NativeArray<float>(data, Allocator.Persistent);
+						AirGrid = LoadGrid<float>("UnifiedAir", UnifiedAir.Size * UnifiedAir.Size * UnifiedAir.Channels);
 						Coils = new NativeList<UnifiedAir>(magnets.Count(), Allocator.Persistent);
 						if (!_sources.IsCreated) _sources = new NativeList<Source>(8, Allocator.Persistent);
 					}
@@ -60,10 +66,7 @@ namespace VisualPinball.Unity
 				if (m.Profile != MagnetForceProfile.Physical || m.Strength <= 0) continue;
 				_pairs.Build(true);
 				if (!_grid.IsCreated) {
-					var asset = UnityEngine.Resources.Load<UnityEngine.TextAsset>("UnifiedIron");
-					var data = asset.GetData<double4>();
-					if (data.Length != Radial * (1 + Gaps)) throw new InvalidOperationException("Invalid playfield magnet grid.");
-					_grid = new NativeArray<double4>(data, Allocator.Persistent);
+					_grid = LoadGrid<double4>("UnifiedIron", Radial * (1 + Gaps));
 					if (!_sources.IsCreated) _sources = new NativeList<Source>(8, Allocator.Persistent);
 					_poles = new NativeList<double4>(magnets.Count(), Allocator.Persistent);
 				}

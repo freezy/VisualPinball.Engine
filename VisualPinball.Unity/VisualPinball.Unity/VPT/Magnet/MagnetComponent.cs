@@ -228,8 +228,14 @@ namespace VisualPinball.Unity
 			var usesPhysicalResponse = MagnetType != MagnetType.Playfield || ForceProfile != MagnetForceProfile.VpxCompatible;
 			var airCore = MagnetType == MagnetType.Playfield &&
 				(ForceProfile == MagnetForceProfile.AirCore || ForceProfile == MagnetForceProfile.AirCoreWithStop);
+			var profile = MagnetType == MagnetType.Playfield ? ForceProfile : MagnetForceProfile.Physical;
 			float3 axis = default;
 			if (airCore) {
+				var engine = _physicsEngine ? _physicsEngine : GetComponentInParent<PhysicsEngine>(true);
+				if (!engine || !engine.UseUnifiedPhysics || IsKinematic) {
+					Logger.Warn("Air-core magnet {Name} requires unified physics and a static transform. Using the Physical profile.", name);
+					profile = MagnetForceProfile.Physical;
+				}
 				var field = GetComponentInParent<PlayfieldComponent>();
 				var end = field ? (float3)(transform.position + transform.up).TranslateToVpx(field.transform)
 					: (float3)(transform.localPosition + transform.localRotation * Vector3.up).TranslateToVpx();
@@ -282,7 +288,7 @@ namespace VisualPinball.Unity
 				IsEnabled = IsEnabledOnStart,
 				IsKinematic = IsKinematic,
 				// three-dimensional magnets dispatch on MagnetType and never read Profile
-				Profile = MagnetType == MagnetType.Playfield ? ForceProfile : MagnetForceProfile.Physical,
+				Profile = profile,
 				HeightRange = HeightRange,
 				MagnetType = MagnetType,
 				CoupleToHinge = validOwnedMode,
@@ -329,6 +335,8 @@ namespace VisualPinball.Unity
 				}
 				synced.IsEnabled = magnet.IsEnabled;
 				synced.UnifiedIron = magnet.UnifiedIron && synced.Profile == magnet.Profile && !synced.IsKinematic && synced.GrabRadius <= 0;
+				// Field tables and coil geometry are built once, at startup.
+				if (synced.IsAirCore && !synced.UnifiedIron) synced.Profile = MagnetForceProfile.Physical;
 				synced.CommandedPower = magnet.CommandedPower;
 				synced.EffectiveCurrent = magnet.EffectiveCurrent;
 				synced.EffectiveStrength = magnet.EffectiveStrength;

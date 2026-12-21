@@ -1461,7 +1461,12 @@ namespace VisualPinball.Unity
 				OctreeObjectsPerNode, OctreeMaxDepth, initialCapacity: _ctx.Colliders.Length);
 
 			sw.Restart();
+			// Own both octrees and the cycle before any authored data or
+			// baked field can fail validation. OnDestroy releases all three.
+			_ctx.KinematicOctree = PhysicsStaticBroadPhase.CreateOctree(_ctx.PlayfieldBounds, Allocator.Persistent,
+				KinematicOctreeObjectsPerNode, KinematicOctreeMaxDepth, initialCapacity: _ctx.KinematicColliders.Length);
 			_ctx.PhysicsCycle = new PhysicsCycle(Allocator.Persistent, UseUnifiedPhysics);
+			_ctx.SimulationNativeResourcesCreated = true;
 			if (UseUnifiedPhysics) {
 				_ctx.PhysicsCycle.BuildZones(ref _ctx.Colliders, ref _ctx.KickerStates.Ref);
 				_ctx.PhysicsCycle.BuildMagnets(ref _ctx.MagnetStates.Ref);
@@ -1477,11 +1482,6 @@ namespace VisualPinball.Unity
 			Logger.Info("Physics initialised: {Items} collidable items, {Colliders} colliders (built in {CollidersMs:0.0} ms, octree in {OctreeMs:0.0} ms).",
 				_colliderComponents.Length, _ctx.Colliders.Length, elapsedMs, sw.Elapsed.TotalMilliseconds);
 
-			// create persistent kinematic octree (cleared + rebuilt when idle kinematic items change)
-			_ctx.KinematicOctree = PhysicsStaticBroadPhase.CreateOctree(_ctx.PlayfieldBounds, Allocator.Persistent,
-				KinematicOctreeObjectsPerNode, KinematicOctreeMaxDepth, initialCapacity: _ctx.KinematicColliders.Length);
-
-			_ctx.SimulationNativeResourcesCreated = true;
 			if (colliders.Bands.IsCreated) {
 				var bands = _ctx.PhysicsCycle.Bands;
 				var wires = _ctx.PhysicsCycle.Wires;
@@ -1495,11 +1495,18 @@ namespace VisualPinball.Unity
 				_ctx.PhysicsCycle.BandSegments.AddRange(colliders.BandSegments.AsArray());
 				colliders.BandSegments.Dispose();
 				foreach (var sling in GetComponentsInChildren<RubberSlingshotComponent>()) {
-					if (!sling.isActiveAndEnabled || !sling.SlingshotWall || !sling.TryResolveSpan(out var span, out _)) continue;
-					_ctx.PhysicsCycle.BindSling(ref _ctx.Colliders, UnityObjectId.Get(sling.gameObject),
+					if (!sling.isActiveAndEnabled || !sling.SlingshotWall) continue;
+					if (!sling.TryResolveSpan(out var span, out var error)) {
+						Logger.Warn("Cannot resolve guided sling {Name}. {Error}", sling.name, error);
+						continue;
+					}
+					if (!_ctx.PhysicsCycle.BindSling(ref _ctx.Colliders, UnityObjectId.Get(sling.gameObject),
 						UnityObjectId.Get(sling.SlingshotWall.gameObject), span.PathElementIndex,
 						span.ToPathCoordinate(sling.ArmContactPosition01), sling.ArmRestClearance,
-						sling.ArmTipTravel, sling.SelfWired ? sling.SelfWirePulseMs * 0.001 : 0);
+						sling.ArmTipTravel, sling.SelfWired ? sling.SelfWirePulseMs * 0.001 : 0)) {
+						Logger.Warn("Cannot bind guided sling {Name} to {Wall}. Check the free span, arm travel and static sling edge.",
+							sling.name, sling.SlingshotWall.name);
+					}
 				}
 			}
 

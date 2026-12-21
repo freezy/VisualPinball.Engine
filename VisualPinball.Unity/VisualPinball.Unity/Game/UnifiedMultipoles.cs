@@ -61,8 +61,8 @@ namespace VisualPinball.Unity
 		{
 			if (!Balls.IsCreated) Balls = new NativeList<Body>(8, Allocator.Persistent);
 			if (!iron || _data.IsCreated) return;
-			var bytes = UnityEngine.Resources.Load<UnityEngine.TextAsset>("UnifiedPairs").GetData<float>();
-			_data = new NativeArray<float>(bytes, Allocator.Persistent);
+			// Validate the bake size before reading any of its embedded offsets.
+			_data = UnifiedIron.LoadGrid<float>("UnifiedPairs", 609754);
 			_previous = new NativeList<Body>(2, Allocator.Persistent);
 			_warm = new NativeList<double2>(2 * Stride, Allocator.Persistent);
 			_work = new NativeList<double2>(2 * Stride, Allocator.Persistent);

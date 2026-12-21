@@ -699,6 +699,32 @@ namespace VisualPinball.Unity.Test
 			Assert.That(slope.c1.y, Is.EqualTo(dr).Within(1e-7));
 		}
 
+		[Test]
+		public void MissingOrTruncatedFieldIsRejectedBeforeCopy()
+		{
+			Assert.Throws<InvalidOperationException>(() => UnifiedIron.LoadGrid<float>("UnifiedMissing", 1));
+			Assert.Throws<InvalidOperationException>(() => UnifiedIron.LoadGrid<float>("UnifiedPairs", 1));
+		}
+
+		[TestCase(false, false)]
+		[TestCase(true, true)]
+		[TestCase(true, false)]
+		public void AirCoreRequiresAStaticUnifiedMagnet(bool unified, bool moving)
+		{
+			var root = new GameObject("Magnet profile");
+			root.SetActive(false);
+			try {
+				root.AddComponent<PhysicsEngine>().UseUnifiedPhysics = unified;
+				var magnet = root.AddComponent<MagnetComponent>();
+				magnet.IsKinematic = moving;
+				magnet.ForceProfile = MagnetForceProfile.AirCoreWithStop;
+				var state = magnet.CreateState();
+				Assert.That(state.Profile, Is.EqualTo(unified && !moving ? MagnetForceProfile.AirCoreWithStop : MagnetForceProfile.Physical));
+			} finally {
+				Object.DestroyImmediate(root);
+			}
+		}
+
 		[TestCase(MagnetForceProfile.AirCore, false)]
 		[TestCase(MagnetForceProfile.AirCoreWithStop, true)]
 		public void UnpoweredCoilKeepsItsBoreAndOptionalStop(MagnetForceProfile profile, bool stopped)
