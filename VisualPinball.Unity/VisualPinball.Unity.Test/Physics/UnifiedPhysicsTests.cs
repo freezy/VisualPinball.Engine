@@ -1511,6 +1511,28 @@ namespace VisualPinball.Unity.Test
 			Assert.That(rig.Ball().Velocity.y * direction, Is.InRange(1f, 24.999f));
 		}
 
+		[TestCase(true)]
+		[TestCase(false)]
+		public void SecondFirePreservesReleaseInProgress(bool automatic)
+		{
+			using var rig = new Rig(rod: true);
+			var rod = rig.Context.PlungerStates.Ref[5];
+			rod.Static.IsAutoPlunger = automatic;
+			rod.Static.RestPosition = 0.5f;
+			PlungerCommands.Fire(1f, ref rod, true);
+			rig.Context.PlungerStates.Ref[5] = rod;
+			rig.Run(5);
+			rod = rig.Context.PlungerStates.Ref[5];
+			var before = rod.Movement;
+			Assert.That(before.Speed, Is.Not.Zero);
+			PlungerCommands.Fire(1f, ref rod, true);
+			Assert.That(rod.Movement.FireTimer, Is.EqualTo(before.FireTimer));
+			Assert.That(rod.Movement.Position, Is.EqualTo(before.Position));
+			Assert.That(rod.Movement.Speed, Is.EqualTo(before.Speed));
+			PlungerCommands.Fire(1f, ref rod, false);
+			Assert.That(rod.Movement.FireTimer, Is.EqualTo(PlungerCommands.ReleaseTicks));
+		}
+
 		[Test]
 		public void AutomaticForkDrivesThroughBothTines()
 		{
