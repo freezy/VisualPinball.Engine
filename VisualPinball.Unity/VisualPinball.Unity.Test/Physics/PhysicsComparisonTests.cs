@@ -34,7 +34,7 @@ namespace VisualPinball.Unity.Test
 			internal readonly PhysicsEngineContext Context;
 			internal readonly PhysicsEngine Engine;
 
-			internal Rig(bool unified, bool floor, float slope, bool mesh, bool fold, float angle = 2)
+			internal Rig(bool unified, bool floor, float slope, bool mesh, bool fold, float angle = 2, bool split = false)
 			{
 				const float gravity = 1.8f;
 				_root.SetActive(false);
@@ -61,7 +61,15 @@ namespace VisualPinball.Unity.Test
 						var b = new float3(0, 200, 0);
 						var z = 200 * math.tan(math.radians(angle));
 						colliders.Add(new TriangleCollider(a, b, new float3(200, 0, z), info), float4x4.identity);
-						colliders.Add(new TriangleCollider(b, a, new float3(-200, 0, z), info), float4x4.identity);
+						if (split) {
+							var corner = new float3(-200, 0, z);
+							colliders.Add(new TriangleCollider(b, float3.zero, corner, info), float4x4.identity);
+							colliders.Add(new TriangleCollider(float3.zero, a, corner, info), float4x4.identity);
+							colliders.Add(new Line3DCollider(b, float3.zero, info), float4x4.identity);
+							colliders.Add(new Line3DCollider(float3.zero, a, info), float4x4.identity);
+						} else {
+							colliders.Add(new TriangleCollider(b, a, new float3(-200, 0, z), info), float4x4.identity);
+						}
 						colliders.Add(new Line3DCollider(a, b, info), float4x4.identity);
 					}
 					if (mesh) {
@@ -131,6 +139,20 @@ namespace VisualPinball.Unity.Test
 				Context.Dispose();
 				Object.DestroyImmediate(_root);
 			}
+		}
+
+		[TestCase(-1)]
+		[TestCase(1)]
+		public void RollingAcrossSplitCoplanarEdgeKeepsSupport(int direction)
+		{
+			using var rig = new Rig(true, false, 0, false, true, 0, split: true);
+			rig.Put(new float3(-direction * 4, 40, 25), new float3(direction * 2, 0, 0));
+			for (var i = 0; i < 65; i++) {
+				rig.Advance(1);
+				Assert.That(rig.Ball().Position.z, Is.EqualTo(25).Within(0.02), $"tick {i}");
+			}
+			Assert.That(direction * rig.Ball().Position.x, Is.GreaterThan(2));
+			Assert.That(rig.Context.PhysicsCycle.UnifiedFailures, Is.Zero);
 		}
 
 		[TestCase(false)]

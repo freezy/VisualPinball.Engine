@@ -83,9 +83,9 @@ namespace VisualPinball.Unity
 							|| math.lengthsq(face.Normal - tri.Normal) > 1e-10 || math.abs(face.Depth - tri.Depth) > 1e-7) continue;
 						tri.Used = true;
 						ref var f = ref colliders.Triangle(tri.ColliderId);
-						TrimMeshEdge(ref colliders, in ball, in face, f.Rgv0, f.Rgv1, normal, radius);
-						TrimMeshEdge(ref colliders, in ball, in face, f.Rgv1, f.Rgv2, normal, radius);
-						TrimMeshEdge(ref colliders, in ball, in face, f.Rgv2, f.Rgv0, normal, radius);
+						TrimMeshEdge(ref colliders, in ball, in tri, f.Rgv0, f.Rgv1, normal, radius);
+						TrimMeshEdge(ref colliders, in ball, in tri, f.Rgv1, f.Rgv2, normal, radius);
+						TrimMeshEdge(ref colliders, in ball, in tri, f.Rgv2, f.Rgv0, normal, radius);
 					}
 				}
 				var count = dents.Faces.Length;
@@ -146,10 +146,11 @@ namespace VisualPinball.Unity
 				var id = other.ColliderId;
 				switch (colliders.GetHeader(id).Type) {
 					case ColliderType.Triangle:
+						if (internalEdge || id == face.ColliderId || math.lengthsq(other.Normal - face.Normal) >= 1e-10) break;
 						ref var tri = ref colliders.Triangle(id);
-						if (!SameEdge(b, a, tri.Rgv0, tri.Rgv1) && !SameEdge(b, a, tri.Rgv1, tri.Rgv2)
-							&& !SameEdge(b, a, tri.Rgv2, tri.Rgv0)) break;
-						if (math.lengthsq(other.Normal - face.Normal) < 1e-10) internalEdge = true;
+						internalEdge = OppositeEdge(a, b, t, tri.Rgv0, tri.Rgv1)
+							|| OppositeEdge(a, b, t, tri.Rgv1, tri.Rgv2)
+							|| OppositeEdge(a, b, t, tri.Rgv2, tri.Rgv0);
 						break;
 					case ColliderType.Point:
 						var p = colliders.Point(id).P;
@@ -162,6 +163,23 @@ namespace VisualPinball.Unity
 				}
 			}
 			if (!internalEdge) _unified.Dents.Clip(math.normalizesafe(math.cross((double3)e, normal)), (double3)offset * Length, radius);
+		}
+
+		// A triangulated playfield can have T-junctions. Clipping a
+		// coplanar patch at both sides of such a seam erases its support.
+		// Require positive overlap at the closest point. Edges which
+		// merely share a vertex, or form a real gap, remain boundaries.
+		private static bool OppositeEdge(float3 a, float3 b, float t, float3 c, float3 d)
+		{
+			if (SameEdge(b, a, c, d)) return true;
+			var e = b - a;
+			var lengthSq = math.lengthsq(e);
+			var hi = math.dot(c - a, e);
+			var lo = math.dot(d - a, e);
+			if (hi <= lo || hi <= 0 || lo >= lengthSq || t * lengthSq < lo || t * lengthSq > hi) return false;
+			const float toleranceSq = 1e-8f;
+			return math.lengthsq(math.cross(c - a, e)) <= toleranceSq * lengthSq
+				&& math.lengthsq(math.cross(d - a, e)) <= toleranceSq * lengthSq;
 		}
 
 		private static bool SameEdge(float3 a, float3 b, float3 c, float3 d) => math.all(a == c) && math.all(b == d);
