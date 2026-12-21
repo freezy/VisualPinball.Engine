@@ -585,18 +585,103 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void PlayfieldCrossSlopePreservesGravityAndSurvivesPackaging()
+		{
+			using var rig = new Rig(slope: 6.5f);
+			var field = rig.Engine.GetComponent<PlayfieldComponent>();
+			var level = field.PlayfieldGravity(1.8f);
+			Assert.That(level.x, Is.Zero);
+			field.CrossSlope = 0.5f;
+			var bytes = field.Pack();
+			field.CrossSlope = 0;
+			field.Unpack(bytes);
+			var tilted = field.PlayfieldGravity(1.8f);
+			Assert.That(tilted.x, Is.GreaterThan(0));
+			Assert.That(tilted.y, Is.EqualTo(level.y));
+			Assert.That(math.length(tilted), Is.EqualTo(math.length(level)).Within(1e-6f));
+		}
+
+		[Test]
 		public void TableMustOptInAndThePackageKeepsTheChoice()
 		{
 			using var rig = new Rig();
 			var engine = rig.Engine;
 			Assert.That(engine.UseUnifiedPhysics, Is.False);
+			Assert.That(engine.UnifiedDrives, Is.EqualTo(UnifiedDriveSettings.Default));
+			var settings = new UnifiedDriveSettings {
+				FlipperVoltage = 42, FlipperCoilOffset = 0.6, FlipperReturnMs = 48, LauncherEnergy = 1.75f, SlingVoltage = 44
+			};
 			foreach (var enabled in new[] { true, false }) {
 				engine.UseUnifiedPhysics = enabled;
+				engine.UnifiedDrives = settings;
 				var bytes = engine.Pack();
 				engine.UseUnifiedPhysics = !enabled;
+				engine.UnifiedDrives = default;
 				engine.Unpack(bytes);
 				Assert.That(engine.UseUnifiedPhysics, Is.EqualTo(enabled));
+				Assert.That(engine.UnifiedDrives, Is.EqualTo(settings));
 			}
+		}
+
+		[Test]
+		public void TableDriveSettingsControlBothFlipperStrokes()
+		{
+			static float2 Stroke(float voltage, float returnMs, double offset = 0.2)
+			{
+				using var rig = new Rig(bat: 1);
+				var settings = UnifiedDriveSettings.Default;
+				settings.FlipperVoltage = voltage;
+				settings.FlipperCoilOffset = offset;
+				settings.FlipperReturnMs = returnMs;
+				rig.Context.PhysicsCycle.SetUnifiedDrives(settings);
+				Power(rig, true);
+				rig.Run(10);
+				var rising = rig.Context.FlipperStates.Ref[3].Movement.Angle;
+				rig.Run(190);
+				Power(rig, false);
+				rig.Run(30);
+				return new float2(rising, rig.Context.FlipperStates.Ref[3].Movement.Angle);
+			}
+			var nominal = Stroke(28, 60);
+			Assert.That(Stroke(40, 60).x, Is.GreaterThan(nominal.x));
+			Assert.That(Stroke(28, 60, 0.6).x, Is.GreaterThan(nominal.x));
+			Assert.That(Stroke(28, 45).y, Is.LessThan(nominal.y));
+		}
+
+		[Test]
+		public void TableSlingSupplyChangesTheImpulse()
+		{
+			static float ExitSpeed(float voltage)
+			{
+				using var rig = new Rig(sling: true);
+				var settings = UnifiedDriveSettings.Default;
+				settings.SlingVoltage = voltage;
+				rig.Context.PhysicsCycle.SetUnifiedDrives(settings);
+				rig.Put(new float3(26, 0, 25), new float3(-7, 0, 0));
+				rig.Run(50);
+				return rig.Ball().Velocity.x;
+			}
+			Assert.That(ExitSpeed(42), Is.GreaterThan(ExitSpeed(28)));
+		}
+
+		[Test]
+		public void TableLauncherEnergyChangesTheAutomaticCarriageSpeed()
+		{
+			static float Speed(float energy)
+			{
+				using var rig = new Rig(rod: true);
+				var settings = UnifiedDriveSettings.Default;
+				settings.LauncherEnergy = energy;
+				rig.Context.PhysicsCycle.SetUnifiedDrives(settings);
+				var rod = rig.Context.PlungerStates.Ref[5];
+				rod.Static.IsAutoPlunger = true;
+				rod.Static.RestPosition = 0.5f;
+				PlungerCommands.Fire(1, ref rod.Velocity, ref rod.Movement, in rod.Static);
+				rig.Context.PlungerStates.Ref[5] = rod;
+				rig.Run(3);
+				return -rig.Context.PlungerStates.Ref[5].Movement.Speed;
+			}
+			Assert.That(Speed(2), Is.GreaterThan(1.9f * Speed(1)));
 		}
 
 		private static void Power(Rig rig, bool on)

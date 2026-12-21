@@ -42,6 +42,7 @@ namespace VisualPinball.Unity
 		internal NativeList<UnifiedBandSegment> BandSegments;
 		internal NativeList<UnifiedBand> PreviousBands;
 		internal UnifiedNewton Newton;
+		internal UnifiedDriveSettings Drives;
 		internal UnifiedBroadPhase BroadPhase;
 		internal NativeParallelHashMap<int, UnifiedBandGeometry> Bands;
 		internal NativeList<UnifiedFlipper> Flippers;
@@ -62,6 +63,7 @@ namespace VisualPinball.Unity
 		internal UnifiedWorkspace(Allocator allocator)
 		{
 			Newton = new UnifiedNewton(allocator);
+			Drives = UnifiedDriveSettings.Default;
 			MeshRims = new NativeList<byte>(allocator);
 			Mesh = new NativeList<UnifiedContact>(8, allocator);
 			Dents = new UnifiedDents(allocator);
@@ -138,6 +140,16 @@ namespace VisualPinball.Unity
 		internal int UnifiedHalvings => _unified.Newton.Halvings;
 		internal bool UseUnifiedPhysics => _unified.Balls.IsCreated;
 
+		internal void SetUnifiedDrives(UnifiedDriveSettings settings)
+		{
+			settings.FlipperVoltage = math.clamp(settings.FlipperVoltage, 5, 60);
+			settings.FlipperCoilOffset = math.clamp(settings.FlipperCoilOffset, 0.05, 2);
+			settings.FlipperReturnMs = math.clamp(settings.FlipperReturnMs, 25, 120);
+			settings.LauncherEnergy = math.clamp(settings.LauncherEnergy, 0.1f, 5);
+			settings.SlingVoltage = math.clamp(settings.SlingVoltage, 5, 60);
+			_unified.Drives = settings;
+		}
+
 		// Like PhysicsEngine::UnifiedCycle the contact path owns a full clock tick.
 		// Static sensors use the completed chord. Remaining VPE devices
 		// retain their own sweep alongside the mechanical contact search.
@@ -178,7 +190,8 @@ namespace VisualPinball.Unity
 			// the parallel hash map (it scans all thread-local free lists).
 			if (flippers.Length == 0 && !state.FlipperStates.IsEmpty) {
 				using var it = state.FlipperStates.GetEnumerator();
-				while (it.MoveNext()) flippers.Add(new UnifiedFlipper(it.Current.Key, in it.Current.Value));
+				while (it.MoveNext()) flippers.Add(new UnifiedFlipper(it.Current.Key, in it.Current.Value,
+					_unified.Drives.FlipperVoltage, _unified.Drives.FlipperReturnMs * 0.001, _unified.Drives.FlipperCoilOffset));
 			}
 			bodies.Clear();
 			_rollingCandidates.Clear();
@@ -401,7 +414,7 @@ namespace VisualPinball.Unity
 				while (rods.MoveNext()) {
 					ref var rod = ref rods.Current.Value;
 					if (UnifiedPlunger.Released(in rod) && !Predicted(rods.Current.Key, 0)) {
-						UnifiedPlunger.Drive(ref rod, state.Env.Gravity, dt * 0.01);
+						UnifiedPlunger.Drive(ref rod, state.Env.Gravity, dt * 0.01, _unified.Drives.LauncherEnergy);
 					}
 				}
 			}
@@ -480,6 +493,7 @@ namespace VisualPinball.Unity
 			plate.WallProxy = FittedWall(ref colliders, wall, (float)(plate.Radius / Length));
 			plate.Guide = guide + 1;
 			plate.FitTravel(clearance * Length, travel * Length);
+			plate.Voltage = _unified.Drives.SlingVoltage;
 			plate.Pulse = math.max(0, pulse);
 			_unified.Slings.Add(plate);
 			geometry.Sling = _unified.Slings.Length;
@@ -709,6 +723,7 @@ namespace VisualPinball.Unity
 						// A standalone wall defines the outside edge of the rubber.
 						// Without a guide, use the nominal ring section and tension.
 						plate.Configure(span, 0.5 * span, 6 * Length, new double2(20 * Length), 47.5);
+						plate.Voltage = _unified.Drives.SlingVoltage;
 					}
 					var r = ball.Radius * Length + plate.Radius;
 					band = new UnifiedBand {
@@ -1124,7 +1139,7 @@ namespace VisualPinball.Unity
 				} else if (c.Rod) {
 					var rod = state.PlungerStates.GetValueByRef(c.ItemId);
 					d.Kind = DriveKind.Rod;
-					d.Model.Rod = new UnifiedPlunger.Step(in rod, state.Env.Gravity);
+					d.Model.Rod = new UnifiedPlunger.Step(in rod, state.Env.Gravity, _unified.Drives.LauncherEnergy);
 					d.Mass = d.Model.Rod.Mass;
 					d.Free = d.Start;
 				} else {

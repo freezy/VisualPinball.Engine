@@ -36,6 +36,25 @@ using Random = Unity.Mathematics.Random;
 
 namespace VisualPinball.Unity
 {
+	[Serializable]
+	public struct UnifiedDriveSettings
+	{
+		[Tooltip("Power and hold winding supply in volts. Shared by all flippers.")]
+		[Range(5, 60)] public float FlipperVoltage;
+		[Tooltip("Power winding inductance curve offset, in fractions of the bobbin length. Larger values move more of the pull toward the start of the stroke.")]
+		[Range(0.05f, 2)] public double FlipperCoilOffset;
+		[Tooltip("Unloaded spring return time for a full stroke in milliseconds.")]
+		[Range(25, 120)] public float FlipperReturnMs;
+		[Tooltip("Automatic launcher work in joules over the nominal 27 mm stroke. A shorter stroke delivers proportionally less.")]
+		[Range(0.1f, 5)] public float LauncherEnergy;
+		[Tooltip("Slingshot winding supply in volts. Does not affect bumper rings.")]
+		[Range(5, 60)] public float SlingVoltage;
+
+		public static UnifiedDriveSettings Default => new UnifiedDriveSettings {
+			FlipperVoltage = 28, FlipperCoilOffset = 0.2, FlipperReturnMs = 60, LauncherEnergy = 1, SlingVoltage = 28
+		};
+	}
+
 	/// <summary>
 	/// Central physics engine for the Visual Pinball simulation.
 	///
@@ -120,6 +139,8 @@ namespace VisualPinball.Unity
 
 		[Tooltip("Use experimental contact, flipper, slingshot and plunger models. Replaces stock flipper tuning and correction. Read at startup.")]
 		public bool UseUnifiedPhysics;
+
+		public UnifiedDriveSettings UnifiedDrives = UnifiedDriveSettings.Default;
 
 		[Tooltip("Gravity constant, in VPX units.")]
 		public float GravityStrength = PhysicsConstants.GravityConst * PhysicsConstants.DefaultTableGravity;
@@ -1468,6 +1489,7 @@ namespace VisualPinball.Unity
 			_ctx.PhysicsCycle = new PhysicsCycle(Allocator.Persistent, UseUnifiedPhysics);
 			_ctx.SimulationNativeResourcesCreated = true;
 			if (UseUnifiedPhysics) {
+				_ctx.PhysicsCycle.SetUnifiedDrives(UnifiedDrives);
 				_ctx.PhysicsCycle.BuildZones(ref _ctx.Colliders, ref _ctx.KickerStates.Ref);
 				_ctx.PhysicsCycle.BuildMagnets(ref _ctx.MagnetStates.Ref);
 				_ctx.PhysicsCycle.PopulateUnified(ref _ctx.Colliders, ref _ctx.Octree, ref _ctx.DropTargetStates.Ref, ref _ctx.HitTargetStates.Ref);

@@ -58,6 +58,9 @@ namespace VisualPinball.Unity
 
 		public float AngleTiltMin = 6f;
 
+		[Tooltip("Side-to-side slope in degrees. Positive values make a free ball roll to the right. Affects physics only.")]
+		[Range(-3, 3)] public float CrossSlope;
+
 		[Tooltip("How much the playfield should be rotated during runtime (in edit time, we keep it horizontal)")]
 		public float RenderSlope = 3.6f;
 
@@ -101,7 +104,9 @@ namespace VisualPinball.Unity
 			var tableComponent = GetComponentInParent<TableComponent>();
 			var difficulty = tableComponent ? tableComponent.GlobalDifficulty : 0.2f;
 			var slope = AngleTiltMin + (AngleTiltMax - AngleTiltMin) * difficulty;
-			return new float3(0, math.sin(math.radians(slope)) * strength, -math.cos(math.radians(slope)) * strength);
+			var normal = math.cos(math.radians(slope)) * strength;
+			math.sincos(math.radians(CrossSlope), out var sin, out var cos);
+			return new float3(normal * sin, math.sin(math.radians(slope)) * strength, -normal * cos);
 		}
 
 		public PlayfieldApi PlayfieldApi { get; private set; }

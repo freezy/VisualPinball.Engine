@@ -29,10 +29,12 @@ namespace VisualPinball.Unity
 		private const double Inertia = 2.299e-5 + 6.81e-6, Mass = 0.0413355;
 		private const double Eos = math.PI / 30, Link = 20000, Preload = 0.5;
 		internal int Id;
+		private float _voltage;
 		private double _stop, _offset, _rest, _minimum, _slop, _drag, _spring;
 		private double _x, _velocity, _power, _hold;
-		private bool _rigid, _shorted;
+		private bool _rigid, _shorted, _on, _pinned;
 		private float _direction;
+		private double _coilOffset;
 		internal double InverseInertia;
 
 		private double Position(double phi, out double lever, out double slope)
@@ -46,9 +48,12 @@ namespace VisualPinball.Unity
 			return arm + root;
 		}
 
-		internal UnifiedFlipper(int id, in FlipperState bat)
+		internal UnifiedFlipper(int id, in FlipperState bat, float voltage = 28, double returnTime = 0.060,
+			double coilOffset = 0.2)
 		{
 			this = default;
+			_voltage = voltage;
+			_coilOffset = coilOffset;
 			Id = id;
 			_direction = math.sign(bat.Static.AngleEnd - bat.Static.AngleStart);
 			_stop = math.max(1e-5, math.abs(bat.Static.AngleEnd - bat.Static.AngleStart));
@@ -60,13 +65,13 @@ namespace VisualPinball.Unity
 			_rigid = true;
 			_x = _rest;
 			InverseInertia = 1 / (Inertia + Mass * lever * lever);
-			_spring = ReturnSpring();
+			_spring = ReturnSpring(returnTime);
 		}
 
 		// Calibrate once for the authored throw. Integrate dphi / omega from
 		// conservation of spring energy. phi = stop * (1 - t*t) removes the pole
 		// at release and avoids simulating thousands of calibration ticks.
-		private double ReturnSpring()
+		private double ReturnSpring(double returnTime)
 		{
 			var lo = 1.0;
 			var hi = 50000.0;
@@ -80,7 +85,7 @@ namespace VisualPinball.Unity
 					var twiceEnergy = (2 * Preload + k * (stroke + _rest - x)) * (x - _minimum);
 					seconds += 2 * _stop * t / 16 * math.sqrt((Inertia + Mass * lever * lever) / math.max(1e-18, twiceEnergy));
 				}
-				if (seconds > 0.060) lo = k;
+				if (seconds > returnTime) lo = k;
 				else hi = k;
 			}
 			return 0.5 * (lo + hi);
@@ -122,15 +127,15 @@ namespace VisualPinball.Unity
 			var from = math.max(0, (_x - _minimum) / Bobbin);
 			var to = math.max(0, from - dx / Bobbin);
 			dx = (from - to) * Bobbin;
-			var lp = Winding(0.673, 2.205, 0.2, from, to, out var cp, out var p);
+			var lp = Winding(0.673, 2.205, _coilOffset, from, to, out var cp, out var p);
 			var lh = Winding(4.47, 15.68, 0.0048, from, to, out var ch, out var q);
 			if (on && phi < _stop - Eos) {
 				shorted = true;
-				return OverLoop(1.25, cp, lp, dx, 28, ref power, h) + OverLoop(25.05, ch, lh, dx, 0, ref hold, h);
+				return OverLoop(1.25, cp, lp, dx, _voltage, ref power, h) + OverLoop(25.05, ch, lh, dx, 0, ref hold, h);
 			}
 			if (shorted) power = (p * power + q * hold) / (p + q);
 			shorted = false;
-			var force = OverLoop(26.3, cp + ch, lp + lh, dx, on ? 28 : 0, ref power, h);
+			var force = OverLoop(26.3, cp + ch, lp + lh, dx, on ? _voltage : 0, ref power, h);
 			hold = power;
 			return force;
 		}
@@ -146,7 +151,6 @@ namespace VisualPinball.Unity
 		private const double RestK = 15, RestZeta = 0.45;
 		internal const double SliderMass = Mass;
 		private double _phi, _omega, _lever, _at, _slope;
-		private bool _on, _pinned;
 		internal bool FreeSlider => !_rigid && !_pinned;
 		internal double SliderSpeed => _velocity;
 		internal double WorldRate => _omega * _direction;
@@ -188,7 +192,7 @@ namespace VisualPinball.Unity
 			var link = m < 0 ? math.max(0, -Link * m - 0.12 * _drag * rate)
 				: m > _slop ? math.min(0, -Link * (m - _slop) - 0.12 * _drag * rate) : -0.1 * _drag * rate;
 			var fraction = math.max(0, (_x - _minimum) / Bobbin);
-			Winding(0.673, 2.205, 0.2, fraction, fraction, out var cp, out _);
+			Winding(0.673, 2.205, _coilOffset, fraction, fraction, out var cp, out _);
 			Winding(4.47, 15.68, 0.0048, fraction, fraction, out var ch, out _);
 			var net = link - 0.5 * (cp * _power * _power + ch * _hold * _hold);
 			_pinned = _x <= _minimum + 1e-10 && net <= 0 && _velocity <= 0

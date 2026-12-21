@@ -27,6 +27,7 @@ namespace VisualPinball.Unity.Editor
 		private SerializedProperty _glassHeightProperty;
 		private SerializedProperty _angleTiltMinProperty;
 		private SerializedProperty _angleTiltMaxProperty;
+		private SerializedProperty _crossSlopeProperty;
 		private SerializedProperty _renderSlopeProperty;
 
 		protected override void OnEnable()
@@ -38,6 +39,7 @@ namespace VisualPinball.Unity.Editor
 			_glassHeightProperty = serializedObject.FindProperty(nameof(PlayfieldComponent.GlassHeight));
 			_angleTiltMinProperty = serializedObject.FindProperty(nameof(PlayfieldComponent.AngleTiltMin));
 			_angleTiltMaxProperty = serializedObject.FindProperty(nameof(PlayfieldComponent.AngleTiltMax));
+			_crossSlopeProperty = serializedObject.FindProperty(nameof(PlayfieldComponent.CrossSlope));
 			_renderSlopeProperty = serializedObject.FindProperty(nameof(PlayfieldComponent.RenderSlope));
 		}
 
@@ -56,6 +58,7 @@ namespace VisualPinball.Unity.Editor
 			PropertyField(_glassHeightProperty, "Top Glass Height", true);
 			PropertyField(_angleTiltMinProperty, "Slope for Min. Difficulty");
 			PropertyField(_angleTiltMaxProperty, "Slope for Max. Difficulty");
+			PropertyField(_crossSlopeProperty, "Cross Slope");
 			PropertyField(_renderSlopeProperty, "Rendered Playfield Angle");
 
 			base.OnInspectorGUI();

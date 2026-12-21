@@ -27,6 +27,7 @@ namespace VisualPinball.Unity
 		public float Bottom;
 		public float AngleTiltMax;
 		public float AngleTiltMin;
+		public float CrossSlope;
 		public float RenderSlope;
 		public int PlayfieldDetailLevel;
 
@@ -40,6 +41,7 @@ namespace VisualPinball.Unity
 				Bottom = comp.Bottom,
 				AngleTiltMax = comp.AngleTiltMax,
 				AngleTiltMin = comp.AngleTiltMin,
+				CrossSlope = comp.CrossSlope,
 				RenderSlope = comp.RenderSlope,
 				PlayfieldDetailLevel = comp.PlayfieldDetailLevel,
 			});
@@ -55,6 +57,7 @@ namespace VisualPinball.Unity
 			comp.Bottom = data.Bottom;
 			comp.AngleTiltMax = data.AngleTiltMax;
 			comp.AngleTiltMin = data.AngleTiltMin;
+			comp.CrossSlope = data.CrossSlope;
 			comp.RenderSlope = data.RenderSlope;
 			comp.PlayfieldDetailLevel = data.PlayfieldDetailLevel;
 		}
