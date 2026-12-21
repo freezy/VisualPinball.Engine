@@ -585,6 +585,28 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void UnifiedFlipperSkipsLegacyCatchAndCorrectionSetup()
+		{
+			using var rig = new Rig();
+			var go = new GameObject("Flipper");
+			go.transform.SetParent(rig.Engine.transform, false);
+			var flipper = go.AddComponent<FlipperComponent>();
+			var collider = go.AddComponent<FlipperColliderComponent>();
+			collider.useFlipperLiveCatch = collider.useFlipperTricksPhysics = true;
+			Assert.That(flipper.CreateState().Tricks.UseFlipperLiveCatch, Is.True);
+			rig.Engine.UseUnifiedPhysics = true;
+			collider.FlipperCorrection = ScriptableObject.CreateInstance<FlipperCorrectionAsset>();
+			try {
+				var state = flipper.CreateState();
+				Assert.That(state.Tricks.UseFlipperLiveCatch, Is.False);
+				Assert.That(state.Tricks.UseFlipperTricksPhysics, Is.False);
+				Assert.That(collider.TriggerItemId, Is.Zero);
+			} finally {
+				Object.DestroyImmediate(collider.FlipperCorrection);
+			}
+		}
+
+		[Test]
 		public void PlayfieldCrossSlopePreservesGravityAndSurvivesPackaging()
 		{
 			using var rig = new Rig(slope: 6.5f);

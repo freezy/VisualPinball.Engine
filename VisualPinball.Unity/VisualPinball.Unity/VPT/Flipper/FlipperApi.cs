@@ -302,7 +302,8 @@ namespace VisualPinball.Unity
 		{
 			// check which side we are at
 			var multiplicator = 0.0f;
-			if (ColliderComponent.useFlipperTricksPhysics) {
+			var unified = PhysicsEngine != null && PhysicsEngine.UseUnifiedPhysics;
+			if (!unified && ColliderComponent.useFlipperTricksPhysics) {
 				multiplicator = MainComponent.StartAngle > MainComponent.EndAngle ? -1f : 1f; // usually: -1f = left flipper
 			}
 
@@ -319,7 +320,7 @@ namespace VisualPinball.Unity
 				),
 				translateWithinPlayfieldMatrix
 			);
-			if (ColliderComponent.FlipperCorrection != null && !ColliderComponent.IsKinematic && PhysicsEngine != null) {
+			if (!unified && ColliderComponent.FlipperCorrection != null && !ColliderComponent.IsKinematic && PhysicsEngine != null) {
 				ref var correctionTriggerState = ref PhysicsEngine.TriggerState(ColliderComponent.TriggerItemId);
 				correctionTriggerState.FlipperCorrection.FlipperColliderId = ColliderId;
 			}
