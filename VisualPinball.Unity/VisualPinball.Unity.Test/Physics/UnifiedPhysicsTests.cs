@@ -679,7 +679,10 @@ namespace VisualPinball.Unity.Test
 			Assert.That(engine.UseUnifiedPhysics, Is.False);
 			Assert.That(engine.UnifiedDrives, Is.EqualTo(UnifiedDriveSettings.Default));
 			var settings = new UnifiedDriveSettings {
-				FlipperVoltage = 42, FlipperCoilOffset = 0.6, FlipperReturnMs = 48, LauncherEnergy = 1.75f, SlingVoltage = 44
+				FlipperVoltage = 42, FlipperCoilOffset = 0.6, FlipperReturnMs = 48,
+				FlipperRestStiffness = 55, FlipperRestDamping = 0.75f,
+				FlipperLinkPlay = 4, FlipperLinkStiffness = 450, FlipperLinkDamping = 0.45,
+				FlipperRubberModulus = 8, FlipperRubberDamping = 0.12, LauncherEnergy = 1.75f, SlingVoltage = 44
 			};
 			foreach (var enabled in new[] { true, false }) {
 				engine.UseUnifiedPhysics = enabled;
@@ -716,6 +719,81 @@ namespace VisualPinball.Unity.Test
 			Assert.That(Stroke(40, 60).x, Is.GreaterThan(nominal.x));
 			Assert.That(Stroke(28, 60, 0.6).x, Is.GreaterThan(nominal.x));
 			Assert.That(Stroke(28, 45).y, Is.LessThan(nominal.y));
+		}
+
+		[TestCase(1)]
+		[TestCase(-1)]
+		public void EngagedLinkLimitsOvertravelOnBothFlippers(int side)
+		{
+			float Overtravel(bool tight)
+			{
+				using var rig = new Rig(bat: side);
+				var settings = UnifiedDriveSettings.Default;
+				settings.FlipperVoltage = 39.5f;
+				settings.FlipperCoilOffset = 0.5;
+				if (tight) {
+					settings.FlipperLinkPlay = 4;
+					settings.FlipperLinkStiffness = 450;
+					settings.FlipperLinkDamping = 0.45;
+				}
+				rig.Context.PhysicsCycle.SetUnifiedDrives(settings);
+				Power(rig, true);
+				var peak = 0f;
+				for (var i = 0; i < 80; i++) {
+					rig.Run(1);
+					peak = math.max(peak, side * rig.Context.FlipperStates.Ref[3].Movement.Angle);
+				}
+				return math.degrees(peak) - 41.5f;
+			}
+
+			var tight = Overtravel(true);
+			Assert.That(tight, Is.InRange(3f, 7f));
+			Assert.That(Overtravel(false), Is.GreaterThan(tight + 3f));
+		}
+
+		[Test]
+		public void FlipperRubberChangesCompressionAndNormalLoss()
+		{
+			float Bounce(double modulus, double damping)
+			{
+				using var rig = new Rig(gravity: 0, floor: false, bat: 1);
+				var settings = UnifiedDriveSettings.Default;
+				settings.FlipperRubberModulus = modulus;
+				settings.FlipperRubberDamping = damping;
+				rig.Context.PhysicsCycle.SetUnifiedDrives(settings);
+				rig.Put(new float3(57, -15, 25), new float3(-14, 0, 0));
+				rig.Run(36);
+				return rig.Ball().Velocity.x;
+			}
+
+			var firm = Bounce(8, 0.12);
+			Assert.That(firm, Is.GreaterThan(0));
+			Assert.That(firm, Is.GreaterThan(Bounce(8, 0.5)));
+			Assert.That(math.abs(firm - Bounce(2, 0.12)), Is.GreaterThan(0.05f));
+		}
+
+		[TestCase(1)]
+		[TestCase(-1)]
+		public void RestPadChangesThePassiveRebound(int side)
+		{
+			float Bounce(float stiffness, float damping, float station = 45)
+			{
+				using var rig = new Rig(gravity: 0, floor: false, bat: side);
+				var settings = UnifiedDriveSettings.Default;
+				settings.FlipperRestStiffness = stiffness;
+				settings.FlipperRestDamping = damping;
+				rig.Context.PhysicsCycle.SetUnifiedDrives(settings);
+				rig.Put(new float3(side * 57, -station, 25), new float3(-side * 14, 0, 0));
+				// Allow the tip to recoil and the ball to separate from the rubber.
+				rig.Run(36);
+				return side * rig.Ball().Velocity.x;
+			}
+
+			var original = Bounce(15, 0.45f);
+			var firm = Bounce(55, 0.75f);
+			Assert.That(firm, Is.GreaterThan(original + 1));
+			Assert.That(firm, Is.LessThan(14));
+			Assert.That(Bounce(55, 0.25f, 105), Is.GreaterThan(Bounce(55, 0.75f, 105)));
 		}
 
 		[Test]

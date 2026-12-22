@@ -155,10 +155,11 @@ namespace VisualPinball.Unity
 				}
 				var count = dents.Faces.Length;
 				if (count == 0) continue;
-				if (count == 1 && dents.Faces[0].Count == 0 || !dents.Solve(radius)) {
-					for (var j = 0; j < count; j++) EmitMesh(ref mesh.GetElementAsRef(dents.Faces[j].Region));
+				if (count == 1 && dents.Faces[0].Count == 0) {
+					EmitMesh(ref mesh.GetElementAsRef(dents.Faces[0].Region));
 					continue;
 				}
+				dents.Solve(radius);
 				// Crease-linked shares describe a single patch. Disconnected
 				// dents have their own contact directions and friction memory.
 				for (var j = 0; j < count; j++) {

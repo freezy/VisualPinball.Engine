@@ -8,6 +8,8 @@ Built with Unity 6.5
 
 ### Added
 
+- Table authors can tune flipper linkage play, stiffness and damping, lower stop stiffness and damping, and rubber modulus and damping in Unified Drives. Re-export tables with this version before playing.
+- Mesh contacts retain their clipped area when the coupled contact solve stalls, preventing excessive rebound at rail edges.
 - Balls stretching the same guided rubber span now share the cord tension in unified physics.
 - Unified physics couples swinging gate wires, spinner plates, bumper skirts, powered rings and motorized turntables to ball impacts.
 - Table authors can enable experimental unified physics on the Physics Engine component. The table package saves this choice. A coupled Newton solver models simultaneous ball and surface contacts, rubber grip, flipper coils and mechanical plunger release. Static guided rubbers use their baked post wraps and free spans to compute tension, deflection and rebound.

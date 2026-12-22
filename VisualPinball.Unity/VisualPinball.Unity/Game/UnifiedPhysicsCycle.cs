@@ -148,6 +148,13 @@ namespace VisualPinball.Unity
 			settings.FlipperVoltage = math.clamp(settings.FlipperVoltage, 5, 60);
 			settings.FlipperCoilOffset = math.clamp(settings.FlipperCoilOffset, 0.05, 2);
 			settings.FlipperReturnMs = math.clamp(settings.FlipperReturnMs, 25, 120);
+			settings.FlipperRestStiffness = math.clamp(settings.FlipperRestStiffness, 5, 150);
+			settings.FlipperRestDamping = math.clamp(settings.FlipperRestDamping, 0.1f, 1.5f);
+			settings.FlipperLinkPlay = math.clamp(settings.FlipperLinkPlay, 0, 10);
+			settings.FlipperLinkStiffness = math.clamp(settings.FlipperLinkStiffness, 5, 600);
+			settings.FlipperLinkDamping = math.clamp(settings.FlipperLinkDamping, 0, 1.5);
+			settings.FlipperRubberModulus = math.clamp(settings.FlipperRubberModulus, 0.5, 15);
+			settings.FlipperRubberDamping = math.clamp(settings.FlipperRubberDamping, 0, 1);
 			settings.LauncherEnergy = math.clamp(settings.LauncherEnergy, 0.1f, 5);
 			settings.SlingVoltage = math.clamp(settings.SlingVoltage, 5, 60);
 			_unified.Drives = settings;
@@ -193,8 +200,7 @@ namespace VisualPinball.Unity
 			// the parallel hash map (it scans all thread-local free lists).
 			if (flippers.Length == 0 && !state.FlipperStates.IsEmpty) {
 				using var it = state.FlipperStates.GetEnumerator();
-				while (it.MoveNext()) flippers.Add(new UnifiedFlipper(it.Current.Key, in it.Current.Value,
-					_unified.Drives.FlipperVoltage, _unified.Drives.FlipperReturnMs * 0.001, _unified.Drives.FlipperCoilOffset));
+				while (it.MoveNext()) flippers.Add(new UnifiedFlipper(it.Current.Key, in it.Current.Value, in _unified.Drives));
 			}
 			bodies.Clear();
 			_rollingCandidates.Clear();
@@ -741,7 +747,7 @@ namespace VisualPinball.Unity
 				}
 				contact.Law = UnifiedContactLaw.Create(type, sample.EffectiveRadius * Length,
 					math.max(0, header.Material.Friction), header.Type == ColliderType.Plane && sample.Normal.z < -0.9f,
-					header.Material.UseUnifiedFriction);
+					header.Material.UseUnifiedFriction, _unified.Drives.FlipperRubberModulus, _unified.Drives.FlipperRubberDamping);
 				if (sample.Normal.z > 0.99999f && _unified.Discs.Length > 0 && !sample.Bat && !rod && band.Span == 0) {
 					var face = ball.Position - (ball.Radius + sample.Gap) * sample.Normal;
 					for (var j = 0; j < _unified.Discs.Length; j++) {

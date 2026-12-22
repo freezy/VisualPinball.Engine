@@ -27,10 +27,11 @@ namespace VisualPinball.Unity
 	{
 		private const double Crank = 0.0254, Rod = 0.01905, Bobbin = 0.035;
 		private const double Inertia = 2.299e-5 + 6.81e-6, Mass = 0.0413355;
-		private const double Eos = math.PI / 30, Link = 20000, Preload = 0.5;
+		private const double Eos = math.PI / 30, Preload = 0.5;
 		internal int Id;
 		private float _voltage;
-		private double _stop, _offset, _rest, _minimum, _slop, _drag, _spring;
+		private double _stop, _offset, _rest, _minimum, _slop, _spring;
+		private readonly double _linkStiffness, _tautDrag, _slackDrag;
 		private double _x, _velocity, _power, _hold;
 		private bool _rigid, _shorted, _on, _pinned;
 		private float _direction;
@@ -48,24 +49,28 @@ namespace VisualPinball.Unity
 			return arm + root;
 		}
 
-		internal UnifiedFlipper(int id, in FlipperState bat, float voltage = 28, double returnTime = 0.060,
-			double coilOffset = 0.2)
+		internal UnifiedFlipper(int id, in FlipperState bat, in UnifiedDriveSettings settings)
 		{
 			this = default;
-			_voltage = voltage;
-			_coilOffset = coilOffset;
+			_voltage = settings.FlipperVoltage;
+			_coilOffset = settings.FlipperCoilOffset;
+			_restStiffness = settings.FlipperRestStiffness;
+			_restDamping = settings.FlipperRestDamping;
 			Id = id;
 			_direction = math.sign(bat.Static.AngleEnd - bat.Static.AngleStart);
 			_stop = math.max(1e-5, math.abs(bat.Static.AngleEnd - bat.Static.AngleStart));
 			_offset = Crank * math.cos(_stop / 2);
 			_rest = Position(0, out _, out _);
 			_minimum = Position(_stop, out var lever, out _);
-			_slop = lever * Eos;
-			_drag = 2 * math.sqrt(Link * Inertia) / math.max(lever, 0.001);
+			_slop = lever * math.radians(settings.FlipperLinkPlay);
+			_linkStiffness = settings.FlipperLinkStiffness * 1000;
+			var drag = 2 * math.sqrt(_linkStiffness * Inertia) / math.max(lever, 0.001);
+			_tautDrag = settings.FlipperLinkDamping * drag;
+			_slackDrag = 0.1 * drag;
 			_rigid = true;
 			_x = _rest;
 			InverseInertia = 1 / (Inertia + Mass * lever * lever);
-			_spring = ReturnSpring(returnTime);
+			_spring = ReturnSpring(settings.FlipperReturnMs * 0.001);
 		}
 
 		// Calibrate once for the authored throw. Integrate dphi / omega from
@@ -148,7 +153,7 @@ namespace VisualPinball.Unity
 
 		// The fork measures phi towards the raised flipper on both sides.
 		// Newton uses signed world rates, so only the angular row changes sign.
-		private const double RestK = 15, RestZeta = 0.45;
+		private readonly double _restStiffness, _restDamping;
 		internal const double SliderMass = Mass;
 		private double _phi, _omega, _lever, _at, _slope;
 		internal bool FreeSlider => !_rigid && !_pinned;
@@ -189,8 +194,8 @@ namespace VisualPinball.Unity
 			if (_rigid || _x > _minimum + 1e-10 && _x < _rest - 1e-10) return;
 			var m = _x - _at;
 			var rate = _velocity + _lever * _omega;
-			var link = m < 0 ? math.max(0, -Link * m - 0.12 * _drag * rate)
-				: m > _slop ? math.min(0, -Link * (m - _slop) - 0.12 * _drag * rate) : -0.1 * _drag * rate;
+			var link = m < 0 ? math.max(0, -_linkStiffness * m - _tautDrag * rate)
+				: m > _slop ? math.min(0, -_linkStiffness * (m - _slop) - _tautDrag * rate) : -_slackDrag * rate;
 			var fraction = math.max(0, (_x - _minimum) / Bobbin);
 			Winding(0.673, 2.205, _coilOffset, fraction, fraction, out var cp, out _);
 			Winding(4.47, 15.68, 0.0048, fraction, fraction, out var ch, out _);
@@ -227,10 +232,10 @@ namespace VisualPinball.Unity
 				var a = math.max(0, -_phi);
 				var b = math.max(0, -angle);
 				var k = math.abs(da) > 1e-9 ? (a - b) / da : angle < 0 ? 1 : 0;
-				var drag = 2 * RestZeta * math.sqrt(RestK * i0);
-				var pad = RestK * 0.5 * (a + b) * k + drag * (b - a) / h;
+				var drag = 2 * _restDamping * math.sqrt(_restStiffness * i0);
+				var pad = _restStiffness * 0.5 * (a + b) * k + drag * (b - a) / h;
 				torque += math.max(0, pad);
-				if (pad > 0 && b > 0) tangent += half * (drag + half * RestK);
+				if (pad > 0 && b > 0) tangent += half * (drag + half * _restStiffness);
 			}
 			var power = _power;
 			var hold = _hold;
@@ -249,16 +254,16 @@ namespace VisualPinball.Unity
 				var dm = m1 - m0;
 				var e0 = m0 - math.clamp(m0, 0, _slop);
 				var e1 = m1 - math.clamp(m1, 0, _slop);
-				var elastic = math.abs(dm) > 1e-13 ? 0.5 * Link * (e0 + e1) * ((e1 - e0) / dm) : Link * e0;
-				var load = -elastic - 0.12 * _drag * (e1 - e0) / h;
+				var elastic = math.abs(dm) > 1e-13 ? 0.5 * _linkStiffness * (e0 + e1) * ((e1 - e0) / dm) : _linkStiffness * e0;
+				var load = -elastic - _tautDrag * (e1 - e0) / h;
 				if (load * elastic >= 0) load = 0;
-				var link = load - 0.1 * _drag * (dm - (e1 - e0)) / h;
+				var link = load - _slackDrag * (dm - (e1 - e0)) / h;
 				torque += link * lm;
 				push += link;
-				var kn = e1 == 0 ? 0.1 * _drag : 0;
+				var kn = e1 == 0 ? _slackDrag : 0;
 				if (load != 0) {
-					var k = math.abs(dm) > 1e-13 ? (Link * e1 - elastic) / dm : 0.5 * Link;
-					kn += h * math.max(0, k) + (e1 == 0 ? 0 : 0.12 * _drag);
+					var k = math.abs(dm) > 1e-13 ? (_linkStiffness * e1 - elastic) / dm : 0.5 * _linkStiffness;
+					kn += h * math.max(0, k) + (e1 == 0 ? 0 : _tautDrag);
 				}
 				tangent += half * kn * lm * lm;
 				jpx = half * kn * lm * _direction;

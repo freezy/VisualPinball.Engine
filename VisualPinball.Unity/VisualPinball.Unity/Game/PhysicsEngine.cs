@@ -39,19 +39,39 @@ namespace VisualPinball.Unity
 	[Serializable]
 	public struct UnifiedDriveSettings
 	{
+		internal const double DefaultRubberModulus = 2, DefaultRubberDamping = 0.05;
+
 		[Tooltip("Power and hold winding supply in volts. Shared by all flippers.")]
 		[Range(5, 60)] public float FlipperVoltage;
 		[Tooltip("Power winding inductance curve offset, in fractions of the bobbin length. Larger values move more of the pull toward the start of the stroke.")]
 		[Range(0.05f, 2)] public double FlipperCoilOffset;
 		[Tooltip("Unloaded spring return time for a full stroke in milliseconds.")]
 		[Range(25, 120)] public float FlipperReturnMs;
+		[Tooltip("Angular stiffness of the lower flipper stop in N·m/rad. A firmer pad allows less recoil on a passive hit.")]
+		[Range(5, 150)] public float FlipperRestStiffness;
+		[Tooltip("Damping ratio of the lower flipper stop. Higher values dissipate more energy as the pad compresses.")]
+		[Range(0.1f, 1.5f)] public float FlipperRestDamping;
+		[Tooltip("Angular free play in the crank linkage in degrees. Independent of the electrical end-of-stroke switch.")]
+		[Range(0, 10)] public double FlipperLinkPlay;
+		[Tooltip("Axial stiffness of the engaged flipper linkage in N/mm.")]
+		[Range(5, 600)] public double FlipperLinkStiffness;
+		[Tooltip("Damping ratio of the engaged linkage. Higher values reduce oscillation after hitting the upper stop.")]
+		[Range(0, 1.5f)] public double FlipperLinkDamping;
+		[Tooltip("Young's modulus of the flipper rubber in MPa. Higher values resist compression and shear.")]
+		[Range(0.5f, 15)] public double FlipperRubberModulus;
+		[Tooltip("Speed-dependent normal damping of the flipper rubber in s/m.")]
+		[Range(0, 1)] public double FlipperRubberDamping;
 		[Tooltip("Automatic launcher work in joules over the nominal 27 mm stroke. A shorter stroke delivers proportionally less.")]
 		[Range(0.1f, 5)] public float LauncherEnergy;
 		[Tooltip("Slingshot winding supply in volts. Does not affect bumper rings.")]
 		[Range(5, 60)] public float SlingVoltage;
 
 		public static UnifiedDriveSettings Default => new UnifiedDriveSettings {
-			FlipperVoltage = 28, FlipperCoilOffset = 0.2, FlipperReturnMs = 60, LauncherEnergy = 1, SlingVoltage = 28
+			FlipperVoltage = 28, FlipperCoilOffset = 0.2, FlipperReturnMs = 60,
+			FlipperRestStiffness = 15, FlipperRestDamping = 0.45f,
+			FlipperLinkPlay = 6, FlipperLinkStiffness = 20, FlipperLinkDamping = 0.12,
+			FlipperRubberModulus = DefaultRubberModulus, FlipperRubberDamping = DefaultRubberDamping,
+			LauncherEnergy = 1, SlingVoltage = 28
 		};
 	}
 

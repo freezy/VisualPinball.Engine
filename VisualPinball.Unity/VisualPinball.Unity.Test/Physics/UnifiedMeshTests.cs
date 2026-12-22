@@ -68,6 +68,28 @@ namespace VisualPinball.Unity.Test
 			Assert.That(delta, Is.EqualTo(outside - b));
 		}
 
+		[TestCase(2, 0.001)]
+		[TestCase(3, 0.022)]
+		public void FailedCouplingPreservesTheClippedContactArea(int count, double spacing)
+		{
+			// Two nearly coincident faces make the first Newton step singular.
+			// Two close faces and a distant third stall after partial vertex updates.
+			const double r = 0.0135, d = 0.0001;
+			var dents = new UnifiedDents(Allocator.Temp);
+			try {
+				for (var i = 0; i < count; i++) {
+					var angle = i == 2 ? 0.9 : i * spacing;
+					dents.Add(new double3(0, math.sin(angle), math.cos(angle)), d, i);
+					dents.Clip(new double3(1, 0, 0), new double3(0, 0, i * 0.00001), r);
+				}
+				Assert.That(dents.Solve(r), Is.False);
+				for (var i = 0; i < count; i++) {
+					Assert.That(dents.Faces[i].Energy.Value, Is.EqualTo(0.2 * math.pow(d, 2.5)).Within(1e-16));
+					Assert.That(dents.Faces[i].Elastic.Value, Is.EqualTo(d));
+				}
+			} finally { dents.Dispose(); }
+		}
+
 		[Test]
 		public void QuarterDiskAtCorner()
 		{
