@@ -34,7 +34,8 @@ namespace VisualPinball.Unity.Test
 			internal readonly PhysicsEngineContext Context;
 			internal readonly PhysicsEngine Engine;
 
-			internal Rig(bool unified, bool floor, float slope, bool mesh, bool fold, float angle = 2, bool split = false)
+			internal Rig(bool unified, bool floor, float slope, bool mesh, bool fold, float angle = 2,
+				float? splitGap = null, bool edgeColliders = true)
 			{
 				const float gravity = 1.8f;
 				_root.SetActive(false);
@@ -61,16 +62,19 @@ namespace VisualPinball.Unity.Test
 						var b = new float3(0, 200, 0);
 						var z = 200 * math.tan(math.radians(angle));
 						colliders.Add(new TriangleCollider(a, b, new float3(200, 0, z), info), float4x4.identity);
-						if (split) {
+						if (splitGap.HasValue) {
+							var joint = new float3(0, splitGap.Value * 0.5f, 0);
 							var corner = new float3(-200, 0, z);
-							colliders.Add(new TriangleCollider(b, float3.zero, corner, info), float4x4.identity);
-							colliders.Add(new TriangleCollider(float3.zero, a, corner, info), float4x4.identity);
-							colliders.Add(new Line3DCollider(b, float3.zero, info), float4x4.identity);
-							colliders.Add(new Line3DCollider(float3.zero, a, info), float4x4.identity);
+							colliders.Add(new TriangleCollider(b, joint, corner, info), float4x4.identity);
+							colliders.Add(new TriangleCollider(-joint, a, corner, info), float4x4.identity);
+							if (edgeColliders) {
+								colliders.Add(new Line3DCollider(b, joint, info), float4x4.identity);
+								colliders.Add(new Line3DCollider(-joint, a, info), float4x4.identity);
+							}
 						} else {
 							colliders.Add(new TriangleCollider(b, a, new float3(-200, 0, z), info), float4x4.identity);
 						}
-						colliders.Add(new Line3DCollider(a, b, info), float4x4.identity);
+						if (edgeColliders) colliders.Add(new Line3DCollider(a, b, info), float4x4.identity);
 					}
 					if (mesh) {
 						// Diagonal wall and triangle planes intersect the corners of
@@ -141,11 +145,39 @@ namespace VisualPinball.Unity.Test
 			}
 		}
 
+		[TestCase(-0.25f)]
+		[TestCase(0.25f)]
+		public void SplitFaceWithoutEdgeCollidersMatchesUnsplitFace(float x)
+		{
+			// The pressure patch crosses the seam, but the centre only projects
+			// onto one side. An internal edge must not cut away half the patch.
+			using var whole = new Rig(true, false, 0, false, true, 0, edgeColliders: false);
+			using var split = new Rig(true, false, 0, false, true, 0, splitGap: 0, edgeColliders: false);
+			var position = new float3(x, 40, 24.99f);
+			whole.Put(position);
+			split.Put(position);
+			whole.Advance(1);
+			split.Advance(1);
+			Assert.That(math.distance(whole.Ball().Velocity, split.Ball().Velocity), Is.LessThan(1e-5f));
+			Assert.That(split.Context.PhysicsCycle.UnifiedFailures, Is.Zero);
+		}
+
+		[Test]
+		public void IncompleteSplitLeavesAnExposedEdge()
+		{
+			using var rig = new Rig(true, false, 0, false, true, 0, splitGap: 8, edgeColliders: false);
+			rig.Put(new float3(0.25f, 0, 24.99f));
+			rig.Advance(1);
+			// No reverse chain spans the gap. The clipped patch still
+			// generates a lateral reaction at the exposed edge.
+			Assert.That(math.abs(rig.Ball().Velocity.x), Is.GreaterThan(1e-5f));
+		}
+
 		[TestCase(-1)]
 		[TestCase(1)]
 		public void RollingAcrossSplitCoplanarEdgeKeepsSupport(int direction)
 		{
-			using var rig = new Rig(true, false, 0, false, true, 0, split: true);
+			using var rig = new Rig(true, false, 0, false, true, 0, splitGap: 0);
 			rig.Put(new float3(-direction * 4, 40, 25), new float3(direction * 2, 0, 0));
 			for (var i = 0; i < 65; i++) {
 				rig.Advance(1);

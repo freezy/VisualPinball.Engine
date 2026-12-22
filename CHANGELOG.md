@@ -237,6 +237,8 @@ Built with Unity 6.5
 
 ### Fixed
 
+- Unified physics now keeps the ball supported across flat mesh seams where several short edges meet one long edge. It also detects contacts more consistently near the ends of wire segments.
+
 - Fixed a Player crash when unified physics tried to resolve overlapping contacts on the simulation thread.
 
 - Table export now keeps collider meshes separate when two components have the same shortened Unity ID. This prevents a duplicate-key error during export.

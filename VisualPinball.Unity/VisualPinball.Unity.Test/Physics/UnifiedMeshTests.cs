@@ -51,6 +51,24 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void EdgeEndUsesTheSamePlaneInBothDirections()
+		{
+			var a = new float3(31, 100, 0);
+			var b = float3.zero;
+			// Projecting from A rounds to 10961.001 against a squared
+			// length of 10961. The signed projection from B is positive.
+			var p = new float3(-23.783417f, 7.3728595f, 0);
+			UnifiedGeometry.EdgeOffset(p, a, b, out _, out var forward);
+			UnifiedGeometry.EdgeOffset(p, b, a, out _, out var reverse);
+			Assert.That(forward && reverse, Is.True);
+
+			var outside = p - 0.01f * a;
+			var delta = UnifiedGeometry.EdgeOffset(outside, a, b, out _, out var inside);
+			Assert.That(inside, Is.False);
+			Assert.That(delta, Is.EqualTo(outside - b));
+		}
+
+		[Test]
 		public void QuarterDiskAtCorner()
 		{
 			const double r = 0.0135, d = 0.0001;
