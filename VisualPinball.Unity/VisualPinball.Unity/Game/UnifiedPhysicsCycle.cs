@@ -446,7 +446,7 @@ namespace VisualPinball.Unity
 		{
 			ref var cache = ref _unified.BroadPhase;
 			var range = cache.Query(index, in ball, dt, remaining, in tree, ref colliders, ref state, ref overlaps,
-				ref _sortedColliders, ref _unified.Slings, ref Counters);
+				ref _sortedColliders, ref _unified.Slings, ref _unified.Previous, ref Counters);
 			_sortedColliders.Clear();
 			var reach = math.length(ball.Velocity) * dt + 0.001f;
 			for (var i = 0; i < range.Count; i++) {
@@ -1042,24 +1042,22 @@ namespace VisualPinball.Unity
 				}
 				if (c.Disc) {
 					MagnetPhysics.ReleaseOwnedAttachmentForUnsupportedInteraction(ref state, ref ball, c.ItemId);
-					if (c.ColliderId < 0) {
-						// An elevated disc has no backing mesh or collider header.
-						// Measure rolling relative to its rotating face.
-						if (state.Rolling.IsCreated && state.Rolling.Balls.ContainsKey(ball.Id)
-							&& RollingPhysics.IsSupport(normal, state.Env.Gravity, (float)(-c.Depth / Length), math.dot(incoming, normal))) {
-							ref var table = ref state.TurntableStates.GetValueByRef(c.ItemId);
-							var velocity = ball.Velocity - (float3)(c.Lever * (table.Disc.Rate / Speed));
-							RollingPhysics.RecordSupport(ref _rollingCandidates, _unified.RollingOwners, ball.Id, c.ItemId,
-								table.RollingSurfaceId, velocity, normal, state.Env.Gravity, (float)(h * 100));
-						}
-						continue;
+					// Flush and raised discs both support the ball on the rotating
+					// face. Keep the backing mesh only for collision events.
+					if (state.Rolling.IsCreated && state.Rolling.Balls.ContainsKey(ball.Id)
+						&& RollingPhysics.IsSupport(normal, state.Env.Gravity, (float)(-c.Depth / Length), (float)-c.IncomingSpeed)) {
+						ref var table = ref state.TurntableStates.GetValueByRef(c.ItemId);
+						var velocity = ball.Velocity - (float3)((c.SurfaceVelocity + c.Lever * table.Disc.Rate) / Speed);
+						RollingPhysics.RecordSupport(ref _rollingCandidates, _unified.RollingOwners, ball.Id, c.ItemId,
+							table.RollingSurfaceId, velocity, normal, state.Env.Gravity, (float)(h * 100));
 					}
+					if (c.ColliderId < 0) continue;
 				}
 				ref var colliders = ref (c.Kinematic ? ref state.KinematicColliders : ref state.Colliders);
 				ref var header = ref colliders.GetHeader(c.ColliderId);
 				var hit = new CollisionEventData { HitNormal = normal, HitDistance = (float)(-c.Depth / Length), IsContact = true };
 				hit.SetCollider(c.ColliderId, c.Kinematic);
-				_contacts.Add(new ContactBufferElement(c.BallId, hit) { FrictionVelocity = incoming });
+				if (!c.Disc) _contacts.Add(new ContactBufferElement(c.BallId, hit) { FrictionVelocity = incoming });
 				if (c.SlingIndex > 0 && !c.Plate) {
 					// CycleBegin samples the last accepted position. Using the
 					// start of this substep can delay the pulse by a full tick.

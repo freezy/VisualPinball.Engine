@@ -878,6 +878,20 @@ namespace VisualPinball.Unity.Test
 		};
 
 		[Test]
+		public void SegmentChecksBothEndsAtArrival()
+		{
+			var a = new float3(0, 0, 50);
+			var b = new float3(0, 0, 100);
+			var point = new float3(26, 0, 49);
+			var sweep = new float3(-2, 0, 4);
+			var g = new UnifiedGeometry();
+			Assert.That(g.Segment(point, sweep, a, b, 25), Is.True);
+			Assert.That(g.Segment(point, sweep, b, a, 25), Is.True);
+			Assert.That(g.Segment(point, new float3(-2, 0, -4), a, b, 25), Is.False);
+			Assert.That(g.Segment(new float3(24, 0, 49), sweep, a, b, 25), Is.False);
+		}
+
+		[Test]
 		public void ZeroVisualSpeedLeavesTurntableArtStill()
 		{
 			var table = Turntable();
@@ -921,12 +935,12 @@ namespace VisualPinball.Unity.Test
 			rig.Put(new float3(-75, 0, 45 + height), id: 2);
 			rig.Run(25);
 			var loaded = rig.Context.TurntableStates.Ref[9];
-			if (height > 0) {
-				var rolling = rig.Context.Rolling.Balls[1];
-				Assert.That(rolling.Supported, Is.True);
-				Assert.That(rolling.SupportItemId, Is.EqualTo(9));
-				Assert.That(rolling.Surface, Is.EqualTo(17));
-			}
+			var rolling = rig.Context.Rolling.Balls[1];
+			Assert.That(rolling.Supported, Is.True);
+			Assert.That(rolling.SupportItemId, Is.EqualTo(9));
+			Assert.That(rolling.Surface, Is.EqualTo(17));
+			var expected = rig.Ball().Velocity.y - (float)(rig.Ball().Position.x * loaded.Disc.Rate * 0.01);
+			Assert.That(rolling.Velocity.y, Is.EqualTo(expected).Within(0.001f));
 			table.Disc.Configure(in table);
 			for (var i = 0; i < 25; i++) UnifiedDisc.Free(ref table, 0.001);
 			Assert.That(sign * rig.Ball().Velocity.y, Is.GreaterThan(0.01f));
