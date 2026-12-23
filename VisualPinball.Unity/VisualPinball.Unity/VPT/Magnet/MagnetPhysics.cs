@@ -60,6 +60,12 @@ namespace VisualPinball.Unity
 				return;
 			}
 
+			// Resuming the prepared field bypasses UpdateGrab. Drop a prior
+			// scripted hold and its switch before skipping that path.
+			if (magnet.UnifiedIron && (magnet.GrabbedBalls.Value != 0 || magnet.ReleasedBalls.Value != 0)) {
+				ReleaseGrabbedBalls(itemId, ref magnet, ref state, false);
+			}
+
 			// keep the field pose fresh for enabled magnets before forces are applied
 			var magnetVelocity = RefreshKinematicState(itemId, ref magnet, ref state);
 

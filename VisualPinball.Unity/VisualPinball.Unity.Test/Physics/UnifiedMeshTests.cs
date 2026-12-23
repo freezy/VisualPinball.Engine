@@ -51,6 +51,30 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void ConcaveCornerRetainsThreeQuartersOfThePatch()
+		{
+			const double r = 0.0135, d = 0.0001;
+			var dents = new UnifiedDents(Allocator.Temp);
+			try {
+				var x = new double3(1, 0, 0);
+				var y = new double3(0, 1, 0);
+				dents.Add(new double3(0, 0, 1), d, 0);
+				dents.Clip(-x, 0, r);
+				dents.Clip(-y, 0, r);
+				Assert.That(dents.Outside(-x), Is.True);
+				dents.AddPiece(0, -x, y, r);
+				dents.AddPiece(0, y, x, r);
+				dents.AddPiece(0, x, -y, r);
+				Assert.That(dents.Solve(r), Is.True);
+				var u = dents.Faces[0].Energy;
+				Assert.That(u.Value, Is.EqualTo(0.3 * math.pow(d, 2.5)).Within(1e-15));
+				Assert.That(u.Gradient.z, Is.EqualTo(-0.75 * math.pow(d, 1.5)).Within(1e-12));
+				Assert.That(u.Gradient.x, Is.Negative);
+				Assert.That(u.Gradient.y, Is.EqualTo(u.Gradient.x).Within(1e-12));
+			} finally { dents.Dispose(); }
+		}
+
+		[Test]
 		public void QuarterDiskAtCorner()
 		{
 			const double r = 0.0135, d = 0.0001;

@@ -99,10 +99,12 @@ namespace VisualPinball.Unity
 							tail = m;
 						}
 						ref var f = ref colliders.Triangle(tri.ColliderId);
-						TrimMeshEdge(ref colliders, in ball, in face, f.Rgv0, f.Rgv1, normal, radius);
-						TrimMeshEdge(ref colliders, in ball, in face, f.Rgv1, f.Rgv2, normal, radius);
-						TrimMeshEdge(ref colliders, in ball, in face, f.Rgv2, f.Rgv0, normal, radius);
+						TrimMeshEdge(ref colliders, in ball, in tri, f.Rgv0, f.Rgv1, normal, radius);
+						TrimMeshEdge(ref colliders, in ball, in tri, f.Rgv1, f.Rgv2, normal, radius);
+						TrimMeshEdge(ref colliders, in ball, in tri, f.Rgv2, f.Rgv0, normal, radius);
 					}
+					if (face.Next >= 0 && dents.Faces[dents.Faces.Length - 1].Count > 0)
+						CheckMeshConcavity(ref colliders, in ball, j, radius);
 				}
 				var count = dents.Faces.Length;
 				if (count == 0) continue;
@@ -138,6 +140,29 @@ namespace VisualPinball.Unity
 				if (!c.Used) AddContact(ref c);
 			}
 			mesh.Clear();
+		}
+
+		// Removing shared edges leaves a convex intersection only if
+		// every triangle lies inside every remaining half-plane.
+		private void CheckMeshConcavity(ref NativeColliders colliders, in BallState ball, int head, double radius)
+		{
+			ref var mesh = ref _unified.Mesh;
+			ref var dents = ref _unified.Dents;
+			for (var k = head; k >= 0; k = mesh.GetElementAsRef(k).Next) {
+				ref var t = ref colliders.Triangle(mesh.GetElementAsRef(k).ColliderId);
+				if (!dents.Outside((double3)(ball.Position - t.Rgv0) * Length)
+					&& !dents.Outside((double3)(ball.Position - t.Rgv1) * Length)
+					&& !dents.Outside((double3)(ball.Position - t.Rgv2) * Length)) continue;
+
+				// A concave patch is the union of disjoint triangle interiors.
+				// Integrate their contributions into one contact and one history.
+				for (var i = head; i >= 0; i = mesh.GetElementAsRef(i).Next) {
+					ref var part = ref colliders.Triangle(mesh.GetElementAsRef(i).ColliderId);
+					dents.AddPiece((double3)(ball.Position - part.Rgv0) * Length,
+						(double3)(ball.Position - part.Rgv1) * Length, (double3)(ball.Position - part.Rgv2) * Length, radius);
+				}
+				return;
+			}
 		}
 
 		private void EmitMesh(int index)

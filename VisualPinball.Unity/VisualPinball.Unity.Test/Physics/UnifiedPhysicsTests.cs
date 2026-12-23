@@ -37,7 +37,7 @@ namespace VisualPinball.Unity.Test
 			internal readonly int RubberId;
 
 			internal Rig(bool unified = true, float gravity = 1.8f, bool floor = true, int bat = 0, bool target = false,
-				bool rod = false, bool? sling = null, bool guided = false, float slope = 0, int points = 0, bool curved = false,
+				bool rod = false, bool? sling = null, bool guided = false, float slope = 0, int points = 0, bool curved = false, int fan = 0,
 				bool backstop = false, bool? spinner = null, bool? bumper = null, bool mesh = false, bool selfWired = true, int wire = 0,
 				int sensors = 0, bool kicker = false, bool drop = false, bool blade = false, bool cup = false, bool fallThrough = false)
 			{
@@ -109,6 +109,15 @@ namespace VisualPinball.Unity.Test
 					}
 					Context.PhysicsCycle = new PhysicsCycle(Allocator.Persistent, unified);
 					var firstBand = colliders.Lookups.Length;
+					if (fan > 0) {
+						var info = new ColliderInfo { ItemId = 91, ItemType = ItemType.Primitive };
+						var x = new float3(100, 0, 0);
+						var y = new float3(0, 100, 0);
+						var corners = new[] { x, -y, -x, y, x };
+						for (var i = 0; i < fan; i++) {
+							colliders.Add(new TriangleCollider(float3.zero, corners[i], corners[i + 1], info), float4x4.identity);
+						}
+					}
 					for (var zone = 0; zone < sensors; zone++) {
 						var info = new ColliderInfo { ItemId = 50 + zone, ItemType = ItemType.Trigger, FireEvents = true };
 						var x = (sensors - zone - 1) * 5f;
@@ -1151,6 +1160,35 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void CoplanarSeamsCancelFromBothSides()
+		{
+			using var rig = new Rig(gravity: 0, floor: false, fan: 4);
+			// Spawn clear of the surface so the solver sees a real impact.
+			rig.Put(new float3(0, 0, 30), new float3(0, 0, -20));
+			rig.Run(6);
+			Assert.That(rig.Ball().Velocity.z, Is.Positive);
+			Assert.That(math.length(rig.Ball().Velocity.xy), Is.LessThan(1e-5f));
+		}
+
+		[Test]
+		public void ResumingPreparedMagnetReleasesTheHeldSwitch()
+		{
+			using var rig = new Rig();
+			rig.AddMagnet();
+			rig.Put(new float3(0, 0, 25));
+			rig.Context.InsideOfs.SetInsideOf(11, 1);
+			Assert.That(rig.Context.InsideOfs.TryGetBitIndex(1, out var bit), Is.True);
+			var m = rig.Context.MagnetStates.Ref[11];
+			m.GrabbedBalls.SetBits(bit, true);
+			m.EffectiveStrength = 10;
+			ref var state = ref rig.Context.UpdateState();
+			MagnetPhysics.UpdateAfterCoil(11, ref m, ref state, 0.1f);
+			Assert.That(m.GrabbedBalls.Value, Is.Zero);
+			Assert.That(rig.Context.EventQueue.Ref.TryDequeue(out var release), Is.True);
+			Assert.That(release.EventId, Is.EqualTo(EventId.MagnetEventsBallReleased));
+		}
+
+		[Test]
 		public void GrabTemporarilySuspendsThePreparedMagnet()
 		{
 			using var rig = new Rig();
@@ -1166,15 +1204,34 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void PolygonWireFollowsEntryAndExit()
+		{
+			using var rig = new Rig(sensors: 1, gravity: 0, floor: false);
+			rig.Context.TriggerStates.Ref[50] = AnimatedWire();
+			rig.Put(new float3(0.5f, 0, 25));
+			rig.Run(1);
+			Assert.That(rig.Context.TriggerStates.Ref[50].Movement.HeightOffset, Is.Negative);
+			rig.Put(new float3(5, 0, 25));
+			rig.Run(1);
+			Assert.That(rig.Context.TriggerStates.Ref[50].Movement.HeightOffset, Is.Zero);
+		}
+
+		private static TriggerState AnimatedWire() => new() {
+			Static = new TriggerStaticState { Shape = TriggerShape.TriggerWireC, TableScaleZ = 1, AnimSpeed = 1 }
+		};
+
+		[Test]
 		public void CaptureReconcilesSensorsBeforeTheNextTick()
 		{
 			using var rig = new Rig(sensors: 3, kicker: true, gravity: 0, floor: false);
+			rig.Context.TriggerStates.Ref[52] = AnimatedWire();
 			// Enter the sensor spanning x=10..11 just before capture at x=10.
 			rig.Put(new float3(12, 0, 25), new float3(-100, 0, 0));
 			rig.Run(1);
 			Assert.That(rig.Ball().IsFrozen, Is.True);
 			Assert.That(rig.Context.InsideOfs.IsInsideOf(50, 1), Is.False);
 			Assert.That(rig.Context.InsideOfs.IsInsideOf(52, 1), Is.True);
+			Assert.That(rig.Context.TriggerStates.Ref[52].Movement.HeightOffset, Is.Negative);
 		}
 
 		[Test]
