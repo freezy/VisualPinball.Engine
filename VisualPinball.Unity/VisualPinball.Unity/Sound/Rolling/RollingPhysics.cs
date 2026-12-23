@@ -207,7 +207,20 @@ namespace VisualPinball.Unity
 					if (ball.IsFrozen) continue;
 					ObserveContact(ref state, in ball, in contact, ref candidates, owners, step, true, hasDisabled, hasSupportFrames, defaultGravity, defaultGravityLen);
 				}
-				if (!finish) return;
+				if (!finish) {
+					using var midBalls = state.Balls.GetEnumerator();
+					while (midBalls.MoveNext()) {
+						ref var ball = ref midBalls.Current.Value;
+						if (!ball.IsFrozen) continue;
+						if (!state.Rolling.Balls.TryGetEntryIndex(ball.Id, out var rollingEntryIndex)) continue;
+						ref var rolling = ref state.Rolling.Balls.GetValueByEntryIndex(rollingEntryIndex);
+						rolling.Position = ball.Position;
+						rolling.Frozen = true;
+						rolling.Supported = rolling.ReservedSupport = false; rolling.SupportItemId = 0;
+						rolling.Surface = rolling.ReservedSurface = 0; rolling.Speed = 0; rolling.Velocity = default; rolling.History.Clear();
+					}
+					return;
+				}
 				using var finalBalls = state.Balls.GetEnumerator();
 				while (finalBalls.MoveNext()) {
 					ref var ball = ref finalBalls.Current.Value;

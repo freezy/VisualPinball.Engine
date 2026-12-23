@@ -4701,6 +4701,49 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void RollingObserveResetsFrozenBallBetweenSubsteps()
+		{
+			using var rig = new Rig(unified: true);
+			rig.Put(new float3(0, 0, 25), new float3(10, 0, 0), id: 1);
+			ref var state = ref rig.Context.UpdateState();
+			var initRolling = new RollingBallState {
+				BallId = 1, Supported = true, ReservedSupport = true, SupportItemId = 1,
+				Surface = 1, ReservedSurface = 1, LastSupportTime = 0.01
+			};
+			initRolling.History.Add(new RollingSample { Time = 0.01, Surface = 1, Weight = 1f });
+			state.Rolling.Balls[1] = initRolling;
+			Assert.That(state.Rolling.Balls.TryGetEntryIndex(1, out var rollingIdx), Is.True);
+			var writesBefore = state.Rolling.Transitions.Cursors[1];
+
+			var contacts = new NativeList<ContactBufferElement>(4, Allocator.Temp);
+			var candidates = new NativeList<RollingCandidate>(4, Allocator.Temp);
+			var owners = new NativeList<int>(4, Allocator.Temp);
+			try {
+				// Intermediate substep observes ball frozen (e.g. cup kick arm)
+				ref var b = ref state.Balls.GetValueByRef(1);
+				b.IsFrozen = true;
+				RollingPhysics.Observe(ref state, ref contacts, ref candidates, 0.005f, 0.015, owners, finish: false);
+				ref var midRolling = ref state.Rolling.Balls.GetValueByEntryIndex(rollingIdx);
+				Assert.That(midRolling.Supported, Is.False);
+				Assert.That(midRolling.ReservedSupport, Is.False);
+				Assert.That(midRolling.History.Length, Is.EqualTo(0));
+
+				// Ball releases before final substep of the same tick with no contacts, even past SeamSeconds
+				b.IsFrozen = false;
+				RollingPhysics.Observe(ref state, ref contacts, ref candidates, 0.005f, 0.25, owners, finish: true);
+				ref var endRolling = ref state.Rolling.Balls.GetValueByEntryIndex(rollingIdx);
+				Assert.That(endRolling.Supported, Is.False);
+				Assert.That(endRolling.ReservedSupport, Is.False);
+				Assert.That(state.Rolling.Transitions.Cursors[1], Is.EqualTo(writesBefore),
+					"no spurious departure transition should be emitted after mid-tick frozen reset");
+			} finally {
+				owners.Dispose();
+				candidates.Dispose();
+				contacts.Dispose();
+			}
+		}
+
+		[Test]
 		public void BackedRubberEnergyMatchesForce()
 		{
 			var law = UnifiedContactLaw.Create(ItemType.Flipper, 25 * UnifiedContactLaw.Length);
