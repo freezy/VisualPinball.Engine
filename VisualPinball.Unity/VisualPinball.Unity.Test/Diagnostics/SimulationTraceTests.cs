@@ -168,6 +168,21 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void OutputPeakKeepsHandlerTimeAfterTheTickLeavesTheRing()
+		{
+			SimulationTrace.Mode = SimulationTraceMode.Summary;
+			SimulationTrace.Begin();
+			SimulationTrace.Tick = new SimulationTrace.TickRecord {
+				StartUsec = 1000, TotalUsec = 490000, OutputsUsec = 489883, CoilDispatchUsec = 23, CoilDispatchCount = 2
+			};
+			SimulationTrace.CommitTick();
+			SimulationTrace.SummarizeNow().Should().NotBeNull();
+			CommitTicks(SimulationTrace.SessionTickCapacity + 1);
+			SimulationTrace.SummarizeNow().Should().Contain("peak outputs: 489883 us")
+				.And.Contain("dispatch=23 us, coils=2");
+		}
+
+		[Test]
 		public void PhysicsPeakSurvivesTheRollingWindow()
 		{
 			SimulationTrace.Mode = SimulationTraceMode.Summary;

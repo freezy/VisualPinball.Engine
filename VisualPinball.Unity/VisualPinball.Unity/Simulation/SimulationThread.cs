@@ -787,7 +787,7 @@ namespace VisualPinball.Unity.Simulation
 			var inputDoneTicks = Stopwatch.GetTimestamp();
 
 			// 2. Apply low-latency coil outputs from gamelogic to simulation-side handlers.
-			ProcessGamelogicOutputs();
+			ProcessGamelogicOutputs(tracing);
 			var outputsDoneTicks = Stopwatch.GetTimestamp();
 
 			// 3. Update physics simulation
@@ -977,17 +977,28 @@ namespace VisualPinball.Unity.Simulation
 			_inputEventsProcessed++;
 		}
 
-		private void ProcessGamelogicOutputs()
+		private void ProcessGamelogicOutputs(bool tracing)
 		{
+			if (tracing) {
+				SimulationTrace.Tick.CoilDispatchUsec = 0;
+				SimulationTrace.Tick.CoilDispatchCount = 0;
+			}
 			if (_coilOutputFeed == null || _simulationCoilDispatcher == null) {
 				return;
 			}
 
 			var processed = 0;
+			long dispatchTicks = 0;
 			while (processed < MaxCoilOutputsPerTick && _coilOutputFeed.TryDequeueCoilEvent(out var coilEvent)) {
 				_lastCoilDispatchUsec = GetTimestampUsec();
+				var start = tracing ? Stopwatch.GetTimestamp() : 0;
 				_simulationCoilDispatcher(coilEvent.Id, coilEvent.Value);
+				if (tracing) dispatchTicks += Stopwatch.GetTimestamp() - start;
 				processed++;
+			}
+			if (tracing && processed > 0) {
+				SimulationTrace.Tick.CoilDispatchCount = processed;
+				SimulationTrace.Tick.CoilDispatchUsec = SimulationTrace.ElapsedUsec(0, dispatchTicks);
 			}
 		}
 
