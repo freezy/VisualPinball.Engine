@@ -30,6 +30,8 @@ namespace VisualPinball.Unity.Test
 {
 	public class UnifiedPhysicsTests
 	{
+		private enum SupportFace { None, Static, Kinematic }
+
 		private sealed class Rig : IDisposable
 		{
 			private readonly GameObject _root = new GameObject("Unified solver test");
@@ -39,7 +41,8 @@ namespace VisualPinball.Unity.Test
 			internal Rig(bool unified = true, float gravity = 1.8f, bool floor = true, int bat = 0, bool target = false,
 				bool rod = false, bool? sling = null, bool guided = false, float slope = 0, int points = 0, bool curved = false,
 				bool backstop = false, bool? spinner = null, bool? bumper = null, bool mesh = false, bool selfWired = true, int wire = 0,
-				int sensors = 0, bool kicker = false, bool drop = false, bool blade = false, bool cup = false, bool fallThrough = false)
+				int sensors = 0, bool kicker = false, bool drop = false, bool blade = false, bool cup = false, bool fallThrough = false,
+				SupportFace support = SupportFace.None)
 			{
 				kicker |= cup;
 				_root.SetActive(false);
@@ -50,7 +53,7 @@ namespace VisualPinball.Unity.Test
 				playfield.AngleTiltMin = playfield.AngleTiltMax = slope;
 				var transforms = new NativeParallelHashMap<int, float4x4>(0, Allocator.Temp);
 				var colliders = new ColliderReference(ref transforms, Allocator.Temp);
-				var empty = new ColliderReference(ref transforms, Allocator.Temp, true);
+				var kinematicColliders = new ColliderReference(ref transforms, Allocator.Temp, true);
 				try {
 					if (floor) {
 						var info = new ColliderInfo { ItemId = 1, ItemType = ItemType.Playfield, Material = new PhysicsMaterialData { Friction = 0.23f } };
@@ -197,6 +200,18 @@ namespace VisualPinball.Unity.Test
 						((ICollidableComponent)collider).GetColliders(null, null, ref colliders,
 							float4x4.Translate(new float3(60, -30, 23)), 0);
 					}
+					if (support != SupportFace.None) {
+						var info = new ColliderInfo { ItemId = 42, ItemType = ItemType.Primitive };
+						var face = new TriangleCollider(new float3(-200, -200, 0), new float3(0, 200, 0),
+							new float3(200, -200, 0), info);
+						if (support == SupportFace.Kinematic) {
+							kinematicColliders.Add(face, float4x4.identity);
+							Context.KinematicTransforms.Ref[42] = float4x4.identity;
+							Context.KinematicTargetTransforms.Ref[42] = float4x4.identity;
+						} else {
+							colliders.Add(face, float4x4.identity);
+						}
+					}
 					Context.PhysicsEnv = new PhysicsEnv(0, playfield, gravity);
 					Context.InsideOfs = new InsideOfs(Allocator.Persistent);
 					Context.Rolling = new RollingPhysicsState(8, 64, Allocator.Persistent);
@@ -207,14 +222,15 @@ namespace VisualPinball.Unity.Test
 						Assert.That(Context.PhysicsCycle.BindSling(ref Context.Colliders, id, 6, 0, 0.5f, 2, 18,
 							selfWired ? 0.020 : 0), Is.True);
 					}
-					Context.KinematicColliders = new NativeColliders(ref empty, Allocator.Persistent);
-					Context.KinematicCollidersAtIdentity = new NativeColliders(ref empty, Allocator.Persistent);
-					Context.KinematicColliderLookups = new NativeParallelHashMap<int, NativeColliderIds>(0, Allocator.Persistent);
+					Context.KinematicColliders = new NativeColliders(ref kinematicColliders, Allocator.Persistent);
+					Context.KinematicCollidersAtIdentity = new NativeColliders(ref kinematicColliders, Allocator.Persistent);
+					Context.KinematicColliderLookups = kinematicColliders.CreateLookup(Allocator.Persistent);
 					Context.ElasticityOverVelocityLUTs = new NativeParallelHashMap<int, FixedList512Bytes<float>>(0, Allocator.Persistent);
 					Context.FrictionOverVelocityLUTs = new NativeParallelHashMap<int, FixedList512Bytes<float>>(0, Allocator.Persistent);
 					var bounds = new AABB(new float3(-1000), new float3(1000));
 					Context.Octree = new NativeOctree<int>(bounds, 16, 8, Allocator.Persistent);
 					Context.KinematicOctree = new NativeOctree<int>(bounds, 16, 8, Allocator.Persistent);
+					if (support == SupportFace.Kinematic) Context.KinematicOctree.Insert(0, bounds);
 					if (sensors > 0 || kicker || drop || blade) Context.PhysicsCycle.PopulateUnified(ref Context.Colliders,
 						ref Context.Octree, ref Context.DropTargetStates.Ref, ref Context.HitTargetStates.Ref);
 					for (var id = firstBand; sensors == 0 && !kicker && id < colliders.Lookups.Length; id++) {
@@ -232,7 +248,7 @@ namespace VisualPinball.Unity.Test
 					}
 					Context.SimulationNativeResourcesCreated = true;
 				} finally {
-					empty.Dispose();
+					kinematicColliders.Dispose();
 					colliders.Dispose();
 					transforms.Dispose();
 				}
@@ -289,6 +305,45 @@ namespace VisualPinball.Unity.Test
 				Context.Dispose();
 				Object.DestroyImmediate(_root);
 			}
+		}
+
+		[TestCase(1, 8)]
+		[TestCase(3, 16)]
+		[TestCase(3, 33)]
+		public void KinematicLiftCarriesRestingBallsWithoutLaunchingThem(int count, int frameMs)
+		{
+			using var rig = new Rig(floor: false, support: SupportFace.Kinematic);
+			for (var i = 0; i < count; i++) rig.Put(new float3(50 * (i - 1), 0, 25), id: i + 1);
+			rig.Run(100);
+			const float speed = 0.38f;
+			for (var frame = 1; frame <= 20; frame++) {
+				// The first sample after a pause has a pose but no measured velocity.
+				var height = speed * 0.1f * frameMs * frame;
+				rig.Context.KinematicTargetTransforms.Ref[42] = float4x4.Translate(new float3(0, 0, height));
+				rig.Context.KinematicVelocities.Ref[42] = new KinematicVelocityState {
+					LinearVelocity = new float3(0, 0, frame == 1 ? 0 : speed),
+					LastAppliedUsec = rig.Context.PhysicsEnv.CurPhysicsFrameTime
+				};
+				rig.Run(frameMs);
+				for (var i = 1; i <= count; i++) {
+					var ball = rig.Ball(i);
+					Assert.That(ball.Position.z - height, Is.EqualTo(25).Within(2), $"Frame {frame}, ball {i}");
+					Assert.That(math.length(ball.Velocity), Is.LessThan(1.5f));
+				}
+			}
+		}
+
+		[Test]
+		public void KinematicSurfacePreservesCompressionFromBallImpact()
+		{
+			using var rig = new Rig(floor: false, support: SupportFace.Kinematic);
+			using var fixedFace = new Rig(floor: false, support: SupportFace.Static);
+			foreach (var table in new[] { rig, fixedFace }) {
+				table.Put(new float3(0, 0, 45), new float3(0, 0, -10));
+				table.Run(40);
+			}
+			Assert.That(rig.Ball().Velocity.z, Is.Positive);
+			Assert.That(rig.Ball().Velocity.z, Is.EqualTo(fixedFace.Ball().Velocity.z).Within(0.01f));
 		}
 
 		private static RubberPathElement[] Capsule(bool curved)

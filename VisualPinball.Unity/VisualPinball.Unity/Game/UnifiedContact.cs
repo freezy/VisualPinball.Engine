@@ -280,6 +280,10 @@ namespace VisualPinball.Unity
 		internal double MeshGradient;
 		private double _zero;
 		internal double GeometricDepth => Depth + _zero;
+		// Expected depth after integrating the last accepted relative motion.
+		internal double KinematicEndDepth;
+		internal double PlacementDepth => Kinematic ? GeometricDepth - KinematicEndDepth
+			: B >= 0 && !Continuing ? GeometricDepth : 0;
 		internal UnifiedContactLaw Law;
 		internal UnifiedContactLaw.Start Start;
 		internal UnifiedPatch Patch;
@@ -290,6 +294,7 @@ namespace VisualPinball.Unity
 		internal void Carry(in UnifiedContact previous)
 		{
 			_zero = previous._zero;
+			if (Kinematic) KinematicEndDepth = previous.KinematicEndDepth;
 			Continuing = previous.LoadImpulse > 0;
 			if (!Continuing) return;
 			if ((BandIndex > 0) != (previous.BandIndex > 0)) return;

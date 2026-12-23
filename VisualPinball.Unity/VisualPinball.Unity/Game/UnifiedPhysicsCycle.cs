@@ -304,7 +304,7 @@ namespace VisualPinball.Unity
 						AddPair(in ball, in other, i, j, ref dt, ref overlap);
 					}
 				}
-				if (overlap && remaining == duration && placements < 3) {
+				if (remaining == duration && placements < 3 && (overlap || state.KinematicColliders.Length > 0 && HasKinematicOverlap())) {
 					// A spawn or teleport can place several balls on top of
 					// each other. Re-query at the corrected centres before the
 					// first solve. The placement itself is not a switch sweep.
@@ -639,7 +639,7 @@ namespace VisualPinball.Unity
 					if (colliders.IsKinematic && !header.IsTransformed) cache.KinematicDirty = true;
 					ref var inverses = ref (colliders.IsKinematic ? ref cache.KinematicInverses : ref cache.StaticInverses);
 					if (!sample.Sample(ref colliders, id, in header, ref state, in ball, dt, ref inverses, targetOffset, targetSpeed,
-						header.Type == ColliderType.Triangle && id < _unified.MeshRims.Length ? _unified.MeshRims[id] : (byte)0)) {
+						!colliders.IsKinematic && header.Type == ColliderType.Triangle && id < _unified.MeshRims.Length ? _unified.MeshRims[id] : (byte)0)) {
 						// A rejected arrival or edge test can still supply a lower
 						// bound from the supporting plane of a static face.
 						if (!drop && !blade.Ready && !colliders.IsKinematic && header.IsTransformed && sample.Gap > reach
@@ -1242,13 +1242,29 @@ namespace VisualPinball.Unity
 			}
 		}
 
+		// A frame pose update can advance a supporting face into a resting
+		// ball. Project that displacement before Newton can turn it into
+		// elastic energy. Preserve the compression from the actual impact.
+		private bool HasKinematicOverlap()
+		{
+			for (var i = 0; i < _unified.Current.Length; i++) {
+				ref var c = ref _unified.Current.GetElementAsRef(i);
+				if (c.Kinematic && c.PlacementDepth > 1e-6) return true;
+			}
+			return false;
+		}
+
 		private void PublishContacts(ref PhysicsState state, double h)
 		{
 			for (var i = 0; i < _unified.Current.Length; i++) {
 				ref var c = ref _unified.Current.GetElementAsRef(i);
+				ref var body = ref _unified.Balls.GetElementAsRef(c.A);
+				if (c.Kinematic) {
+					var relative = 0.5 * (body.StartVelocity + body.Velocity) - c.SurfaceVelocity;
+					c.KinematicEndDepth = math.max(0, c.GeometricDepth - h * math.dot(relative, c.Normal));
+				}
 				if (c.LoadImpulse <= 0) continue;
 				Counters.Contacts++;
-				ref var body = ref _unified.Balls.GetElementAsRef(c.A);
 				ref var ball = ref state.Balls.GetValueByEntryIndex(body.Entry);
 				var normal = (float3)c.Normal;
 				var incoming = (float3)(body.StartVelocity / Speed);

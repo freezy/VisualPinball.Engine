@@ -51,9 +51,9 @@ namespace VisualPinball.Unity
 					ref var b = ref bodies.GetElementAsRef(pair ? c.B : c.A);
 					var inverse = a.InvMass + (pair ? b.InvMass : 0);
 					if (inverse <= 0) continue;
-					// A newly placed pair starts without a patch. Do not
-					// discharge existing loaded contacts on unrelated balls.
-					var depth = dt > 0 || pair && !c.Continuing ? c.GeometricDepth : 0;
+					// Resolve placements without releasing the compression
+					// of already loaded contacts, including moving supports.
+					var depth = dt > 0 ? c.GeometricDepth : c.PlacementDepth;
 					var d = depth - math.dot(c.Normal, shift[c.A] - (pair ? shift[c.B] : double3.zero));
 					if (d > 1e-8) {
 						var dx = c.Normal * (d / inverse);
