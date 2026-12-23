@@ -62,6 +62,8 @@ namespace VisualPinball.Unity
 		internal NativeList<int> MovingCaps;
 		internal NativeList<int> MovingJets;
 		internal NativeList<int2> Discs;
+		internal NativeList<int2> ReleasingRods;
+		internal UnifiedPlunger.BoreCache PlungerBore;
 		internal NativeList<int> MovingDrops;
 		internal NativeList<int> LoadedBlades;
 		internal UnifiedZones Zones;
@@ -94,6 +96,8 @@ namespace VisualPinball.Unity
 			MovingWires = new NativeList<int>(4, allocator);
 			MovingJets = new NativeList<int>(4, allocator);
 			Discs = new NativeList<int2>(2, allocator);
+			ReleasingRods = new NativeList<int2>(2, allocator);
+			PlungerBore = default;
 			MovingCaps = new NativeList<int>(4, allocator);
 			MovingDrops = new NativeList<int>(4, allocator);
 			LoadedBlades = new NativeList<int>(4, allocator);
@@ -125,6 +129,7 @@ namespace VisualPinball.Unity
 			if (MovingWires.IsCreated) MovingWires.Dispose();
 			if (MovingJets.IsCreated) MovingJets.Dispose();
 			if (Discs.IsCreated) Discs.Dispose();
+			if (ReleasingRods.IsCreated) ReleasingRods.Dispose();
 			if (MovingCaps.IsCreated) MovingCaps.Dispose();
 			if (MovingDrops.IsCreated) MovingDrops.Dispose();
 			if (LoadedBlades.IsCreated) LoadedBlades.Dispose();
@@ -141,6 +146,7 @@ namespace VisualPinball.Unity
 		private static readonly ProfilerMarker PerfMarkerUnifiedBroadPhase = new("Unified.BroadPhase");
 		private static readonly ProfilerMarker PerfMarkerUnifiedNewton = new("Unified.Newton.Solve");
 		private static readonly ProfilerMarker PerfMarkerUnifiedFlipperAdvance = new("Unified.Flipper.Advance");
+		private static readonly ProfilerMarker PerfMarkerUnifiedPlungerDrive = new("Unified.Plunger.Drive");
 		private static readonly ProfilerMarker PerfMarkerUnifiedPublish = new("Unified.PublishContacts");
 
 		private UnifiedWorkspace _unified;
@@ -196,7 +202,6 @@ namespace VisualPinball.Unity
 			var flippers = _unified.Flippers;
 			var slings = _unified.Slings;
 			UpdateSlingSwitches(ref state);
-			var releasing = false;
 			// Device maps stay structurally stable for the whole tick.
 			_unified.MovingJets.Clear();
 			if (!state.BumperStates.IsEmpty) {
@@ -216,9 +221,19 @@ namespace VisualPinball.Unity
 						_unified.Discs.Add(new int2(id, entry));
 				}
 			}
-			using (var rods = state.PlungerStates.GetEnumerator()) {
-				while (rods.MoveNext()) releasing |= UnifiedPlunger.Released(in rods.Current.Value);
+			// Plunger release state and map structure stay fixed during a tick.
+			_unified.ReleasingRods.Clear();
+			if (!state.PlungerStates.IsEmpty) {
+				using var rods = state.PlungerStates.GetEnumerator();
+				while (rods.MoveNext()) {
+					if (UnifiedPlunger.Released(in rods.Current.Value)
+						&& state.PlungerStates.TryGetEntryIndex(rods.Current.Key, out var entry)) {
+						_unified.ReleasingRods.Add(new int2(rods.Current.Key, entry));
+					}
+				}
 			}
+			var releasing = _unified.ReleasingRods.Length > 0;
+			if (releasing) _unified.PlungerBore.Update(state.Env.Gravity);
 			// VPE registers the flipper set once at startup. Avoid Count() on
 			// the parallel hash map (it scans all thread-local free lists).
 			if (flippers.Length == 0 && !state.FlipperStates.IsEmpty) {
@@ -285,10 +300,9 @@ namespace VisualPinball.Unity
 				}
 				if (_unified.MovingWires.Length > 0 || _unified.MovingCaps.Length > 0) dt = math.min(dt, 0.02f);
 				if (releasing) {
-					using var rods = state.PlungerStates.GetEnumerator();
-					while (rods.MoveNext()) {
-						ref var rod = ref rods.Current.Value;
-						if (UnifiedPlunger.Released(in rod)) UnifiedPlunger.LimitStep(in rod, ref dt);
+					for (var i = 0; i < _unified.ReleasingRods.Length; i++) {
+						ref var rod = ref state.PlungerStates.GetValueByEntryIndex(_unified.ReleasingRods[i].y);
+						UnifiedPlunger.LimitStep(in rod, ref dt);
 					}
 				}
 				for (var j = 0; j < _unified.MovingJets.Length; j++)
@@ -443,10 +457,9 @@ namespace VisualPinball.Unity
 				}
 			}
 			if (releasing) {
-				using var rods = state.PlungerStates.GetEnumerator();
-				while (rods.MoveNext()) {
-					ref var rod = ref rods.Current.Value;
-					if (UnifiedPlunger.Released(in rod)) rod.Movement.FireTimer--;
+				for (var i = 0; i < _unified.ReleasingRods.Length; i++) {
+					ref var rod = ref state.PlungerStates.GetValueByEntryIndex(_unified.ReleasingRods[i].y);
+					rod.Movement.FireTimer--;
 				}
 			}
 		}
@@ -701,11 +714,14 @@ namespace VisualPinball.Unity
 				}
 			}
 			if (releasing) {
-				using var rods = state.PlungerStates.GetEnumerator();
-				while (rods.MoveNext()) {
-					ref var rod = ref rods.Current.Value;
-					if (UnifiedPlunger.Released(in rod) && !Predicted(rods.Current.Key, 0)) {
-						UnifiedPlunger.Drive(ref rod, state.Env.Gravity, dt * 0.01, _unified.Drives.LauncherEnergy);
+				using (PerfMarkerUnifiedPlungerDrive.Auto()) {
+					for (var i = 0; i < _unified.ReleasingRods.Length; i++) {
+						var entry = _unified.ReleasingRods[i];
+						if (!Predicted(entry.x, 0)) {
+							ref var rod = ref state.PlungerStates.GetValueByEntryIndex(entry.y);
+							UnifiedPlunger.Drive(ref rod, dt * 0.01, _unified.Drives.LauncherEnergy,
+								in _unified.PlungerBore);
+						}
 					}
 				}
 			}
@@ -1500,7 +1516,8 @@ namespace VisualPinball.Unity
 				} else if (c.Rod) {
 					var rod = state.PlungerStates.GetValueByRef(c.ItemId);
 					d.Kind = DriveKind.Rod;
-					d.Model.Rod = new UnifiedPlunger.Step(in rod, state.Env.Gravity, _unified.Drives.LauncherEnergy);
+					d.Model.Rod = new UnifiedPlunger.Step(in rod, state.Env.Gravity, _unified.Drives.LauncherEnergy,
+						in _unified.PlungerBore);
 					d.Mass = d.Model.Rod.Mass;
 					d.Free = d.Start;
 				} else {

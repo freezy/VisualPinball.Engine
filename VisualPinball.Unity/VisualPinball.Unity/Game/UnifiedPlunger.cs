@@ -34,6 +34,8 @@ namespace VisualPinball.Unity
 		private const double Drag = 1;
 
 		private const double AutoStroke = 0.027, AutoMass = 0.08, AutoReturnRate = 100;
+		private const double InvSpeed = 1.0 / Speed;
+		private const double InvLog3 = 0.9102392266268373; // 1 / ln(3)
 		internal static bool Released(in PlungerState rod) => rod.Movement.FireTimer > 0;
 
 		internal static void Release(ref PlungerState rod)
@@ -68,6 +70,28 @@ namespace VisualPinball.Unity
 			return chord + outer;
 		}
 
+		internal struct BoreCache
+		{
+			internal float3 Gravity;
+			internal double3 Weight;
+			internal double Load, K, Drag, Limit;
+			internal bool Valid;
+
+			internal void Update(float3 gravity)
+			{
+				if (Valid && math.all(gravity == Gravity)) return;
+				Valid = true;
+				Gravity = gravity;
+				Weight = (double3)gravity * (RodMass * Speed / 0.01);
+				Load = math.length(Weight.xz);
+				if (Load > 0) {
+					UnifiedPin.PrepareBase(Load, out K, out Drag, out Limit);
+				} else {
+					K = Drag = Limit = 0;
+				}
+			}
+		}
+
 		internal struct Step
 		{
 			internal double Mass;
@@ -76,9 +100,13 @@ namespace VisualPinball.Unity
 			private double _x, _v;
 			private double3 _weight;
 			private UnifiedPin _pin;
+			private double _pinLoad, _pinK, _pinDrag, _pinStart, _pinLimit;
 			internal UnifiedPin Accepted;
 
 			internal Step(in PlungerState rod, float3 gravity, double energy = 1)
+				: this(in rod, gravity, energy, default) { }
+
+			internal Step(in PlungerState rod, float3 gravity, double energy, in BoreCache bore)
 			{
 				Mass = rod.Static.IsAutoPlunger ? AutoMass : RodMass;
 				_force = rod.Movement.AutoPowered ? energy / AutoStroke : 0;
@@ -87,6 +115,15 @@ namespace VisualPinball.Unity
 				_v = rod.Movement.Speed * Speed;
 				_weight = (double3)gravity * (Mass * Speed / 0.01);
 				_pin = rod.Movement.Bore;
+				if (Mass == RodMass && bore.Valid && bore.Load > 0 && math.all(gravity == bore.Gravity)) {
+					_pinLoad = bore.Load;
+					_pinK = bore.K;
+					_pinDrag = bore.Drag;
+					_pin.StartAndLimit(bore.K, bore.Limit, out _pinStart, out _pinLimit);
+				} else {
+					_pinLoad = -1;
+					_pinK = _pinDrag = _pinStart = _pinLimit = 0;
+				}
 				Accepted = default;
 			}
 
@@ -104,7 +141,19 @@ namespace VisualPinball.Unity
 				}
 				var chord = StoredChord(_x, dx, out var slope);
 				var load = math.length((_weight + reaction).xz);
-				var friction = _pin.Evaluate(dx, h, load, out Accepted, out var pinSlope);
+				double friction, pinSlope;
+				if (load <= 0) {
+					Accepted = default;
+					friction = 0;
+					pinSlope = 0;
+				} else {
+					if (load != _pinLoad) {
+						_pinLoad = load;
+						_pin.Prepare(load, out _pinK, out _pinDrag, out _pinStart, out _pinLimit);
+					}
+					friction = UnifiedPin.SpringPrepared(dx, 1.0 / h, _pinK, _pinDrag, _pinStart, _pinLimit,
+						out Accepted, out pinSlope);
+				}
 				tangent = 0.5 * h * (Drag + (slope + pinSlope) * h);
 				return h * (_weight.y - chord - Drag * mid + friction);
 			}
@@ -112,19 +161,58 @@ namespace VisualPinball.Unity
 
 		internal static void Drive(ref PlungerState rod, float3 gravity, double h, double energy = 1)
 		{
-			var step = new Step(in rod, gravity, energy);
+			BoreCache bore = default;
+			bore.Update(gravity);
+			Drive(ref rod, h, energy, in bore);
+		}
+
+		internal static void Drive(ref PlungerState rod, double h, double energy, in BoreCache bore)
+		{
 			ref var m = ref rod.Movement;
 			m.StartSpeed = m.Speed;
 			var start = m.Speed * Speed;
-			var next = start;
-			for (var i = 0; i < 8; i++) {
-				var impulse = step.Evaluate(next, h, default, out var tangent);
-				var residual = step.Mass * (start - next) + impulse;
-				if (math.abs(residual) < 1e-12) break;
-				next += residual / (step.Mass + tangent);
+			var rest = rod.Static.FrameEnd + rod.Static.FrameLen * rod.Static.RestPosition;
+			var x = (m.Position - rest) * Length;
+			if (rod.Static.IsAutoPlunger) {
+				var wy = (double)bore.Gravity.y * (AutoMass * Speed / 0.01);
+				var force = m.AutoPowered ? energy / AutoStroke : 0;
+				var dv = h * (wy + 1 - AutoReturnRate * (x + 0.5 * h * start) - force)
+					/ (AutoMass + 0.25 * h * h * AutoReturnRate);
+				m.Bore = default;
+				m.Speed = (float)((start + dv) * InvSpeed);
+				return;
 			}
-			m.Bore = step.Accepted;
-			m.Speed = (float)(next / Speed);
+			var weightY = bore.Weight.y;
+			var hasPin = bore.Load > 0;
+			double pinK = 0, pinStart = 0, pinLimit = 0, pinSlopeBase = 0, invPinSlope = 0;
+			if (hasPin) {
+				pinK = bore.K;
+				m.Bore.StartAndLimit(pinK, bore.Limit, out pinStart, out pinLimit);
+				pinSlopeBase = 0.5 * pinK + bore.Drag / h;
+				invPinSlope = 1.0 / pinSlopeBase;
+			}
+			var next = start;
+			UnifiedPin accepted = default;
+			for (var i = 0; i < 8; i++) {
+				var mid = 0.5 * (start + next);
+				var dx = mid * h;
+				var chord = StoredChord(x, dx, out var slope);
+				double friction, pinSlope;
+				if (hasPin) {
+					friction = UnifiedPin.SpringSlope(dx, pinK, pinStart, pinLimit, pinSlopeBase, invPinSlope,
+						out accepted, out pinSlope);
+				} else {
+					accepted = default;
+					friction = 0;
+					pinSlope = 0;
+				}
+				var tangent = 0.5 * h * (Drag + (slope + pinSlope) * h);
+				var residual = RodMass * (start - next) + h * (weightY - chord - Drag * mid + friction);
+				if (math.abs(residual) < 1e-12) break;
+				next += residual / (RodMass + tangent);
+			}
+			m.Bore = accepted;
+			m.Speed = (float)(next * InvSpeed);
 		}
 
 		// BodyStopPlace::Setup for the default steel spring stops (e = 0.5
@@ -137,7 +225,7 @@ namespace VisualPinball.Unity
 
 		internal static double StopRestitution(double speed)
 		{
-			var u = math.clamp(math.log(math.max(1, speed * 1e4)) / math.log(3.0), 0, 11);
+			var u = math.clamp(math.log(math.max(1, speed * 1e4)) * InvLog3, 0, 11);
 			var i = math.min((int)u, 10);
 			return math.lerp(Restitution[i], Restitution[i + 1], u - i);
 		}
