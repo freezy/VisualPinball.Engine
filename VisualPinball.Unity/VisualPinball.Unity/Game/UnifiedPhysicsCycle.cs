@@ -184,6 +184,10 @@ namespace VisualPinball.Unity
 		private static readonly ProfilerMarker PerfMarkerUnifiedCupAdvance = new("Unified.Cup.Advance");
 		private static readonly ProfilerMarker PerfMarkerUnifiedDropBegin = new("Unified.Drop.Begin");
 		private static readonly ProfilerMarker PerfMarkerUnifiedDropAdvance = new("Unified.Drop.Advance");
+		private static readonly ProfilerMarker PerfMarkerUnifiedIronBegin = new("Unified.Iron.Begin");
+		private static readonly ProfilerMarker PerfMarkerUnifiedIronInteract = new("Unified.Iron.Interact");
+		private static readonly ProfilerMarker PerfMarkerUnifiedIronPrepare = new("Unified.Iron.Prepare");
+		private static readonly ProfilerMarker PerfMarkerUnifiedAirCollect = new("Unified.Air.Collect");
 		private static readonly ProfilerMarker PerfMarkerUnifiedPublish = new("Unified.PublishContacts");
 
 		private UnifiedWorkspace _unified;
@@ -357,8 +361,12 @@ namespace VisualPinball.Unity
 			using (PerfMarkerUnifiedZonesBegin.Auto()) {
 				_unified.Zones.Begin(ref state, ref bodies);
 			}
-			_unified.Newton.Iron.Begin(ref state);
-			_unified.Newton.Iron.Interact(ref state, ref bodies);
+			using (PerfMarkerUnifiedIronBegin.Auto()) {
+				_unified.Newton.Iron.Begin(ref state);
+			}
+			using (PerfMarkerUnifiedIronInteract.Auto()) {
+				_unified.Newton.Iron.Interact(ref state, ref bodies);
+			}
 			var lastStep = duration;
 			var placements = 0;
 			_unified.BroadPhase.Begin(bodies.Length);
@@ -436,7 +444,11 @@ namespace VisualPinball.Unity
 						if (body.InvMass == 0) continue;
 						ref var ball = ref state.Balls.GetValueByEntryIndex(body.Entry);
 						if (ironActive) _unified.Newton.Iron.Limit(in ball, ref dt);
-						if (hasCoils) CollectCoils(in ball, i, ref dt);
+						if (hasCoils) {
+							using (PerfMarkerUnifiedAirCollect.Auto()) {
+								CollectCoils(in ball, i, ref dt);
+							}
+						}
 						ball.CollisionEvent.ClearCollider(dt);
 						var ballDevices = CollectSurfaces(ref state, ref state.Colliders, in state.Octree, ref overlaps, ref ball, i, remaining, ref dt);
 						if (hasKinematic) {
@@ -741,7 +753,11 @@ namespace VisualPinball.Unity
 						ref _unified.Slings, ref _unified.BandSegments);
 				}
 			}
-			if (solver.Iron.Active) solver.Iron.Prepare(ref state, ref _unified.Balls, dt * 0.01);
+			if (solver.Iron.Active) {
+				using (PerfMarkerUnifiedIronPrepare.Auto()) {
+					solver.Iron.Prepare(ref state, ref _unified.Balls, dt * 0.01);
+				}
+			}
 			while (true) {
 				PrepareDrives(ref state, dt * 0.01);
 				bool solved;
