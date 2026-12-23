@@ -945,6 +945,28 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void LiveDiscCalibrationPreservesPublishedSpeed()
+		{
+			var table = Turntable();
+			table.Speed = 100;
+			table.SpinUp = table.SpinDown = 0;
+			table.Disc.Configure(in table);
+			UnifiedDisc.Free(ref table, 0.001);
+			var angle = table.RotationAngle;
+			table.VisualSpeedFactor = 3;
+			table.Disc.Configure(in table);
+			UnifiedDisc.Free(ref table, 0.001);
+			Assert.That(table.Speed, Is.EqualTo(100).Within(1e-5));
+			Assert.That(table.RotationAngle, Is.EqualTo(angle + 0.3).Within(1e-5));
+			var rate = table.Disc.Rate;
+			table.VisualSpeedFactor = 0;
+			table.Disc.Configure(in table);
+			UnifiedDisc.Free(ref table, 0.001);
+			Assert.That(table.Disc.Rate, Is.EqualTo(rate).Within(1e-8));
+			Assert.That(table.Speed, Is.EqualTo(100).Within(1e-5));
+		}
+
+		[Test]
 		public void ZeroVisualSpeedLeavesTurntableArtStill()
 		{
 			var table = Turntable();
@@ -953,10 +975,10 @@ namespace VisualPinball.Unity.Test
 			table.Disc.Configure(in table);
 			for (var i = 0; i < 100; i++) UnifiedDisc.Free(ref table, 0.001);
 			Assert.That(table.RotationAngle, Is.EqualTo(42));
-			var rate = table.Disc.Rate;
-			Assert.That(rate, Is.GreaterThan(0));
+			Assert.That(table.Disc.Rate, Is.GreaterThan(0));
 			table.VisualSpeedFactor = 6;
 			table.Disc.Configure(in table);
+			var rate = table.Disc.Rate;
 			UnifiedDisc.Free(ref table, 0.001);
 			var step = math.degrees(0.0005 * (rate + table.Disc.Rate));
 			Assert.That(table.RotationAngle, Is.EqualTo(42 + step).Within(1e-5));

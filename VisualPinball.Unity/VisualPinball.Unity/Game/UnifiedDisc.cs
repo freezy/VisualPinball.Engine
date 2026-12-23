@@ -64,11 +64,15 @@ namespace VisualPinball.Unity
 
 		internal void Configure(in TurntableState table)
 		{
-			_scale = math.radians(table.VisualSpeedFactor > 0 ? (double)table.VisualSpeedFactor : 4);
-			if (!Ready) {
-				Rate = table.Speed * _scale;
-				_angle = math.radians((double)table.RotationAngle);
+			// Preserve the public speed across live calibration edits. Hiding
+			// the artwork keeps the last physical calibration of the shaft.
+			var scale = table.VisualSpeedFactor > 0 ? math.radians((double)table.VisualSpeedFactor)
+				: Ready ? _scale : math.radians(4.0);
+			if (!Ready || scale != _scale) {
+				_scale = scale;
+				Rate = table.Speed * scale;
 			}
+			if (!Ready) _angle = math.radians((double)table.RotationAngle);
 			var max = math.abs((double)table.MaxSpeed);
 			var rated = max > 0 ? max * _scale : 250 * (2 * math.PI / 60);
 			var up = table.SpinUp > 0 && max > 0 ? max / table.SpinUp : 1;
