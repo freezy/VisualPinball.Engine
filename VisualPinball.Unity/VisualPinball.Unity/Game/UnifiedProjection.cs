@@ -130,8 +130,15 @@ namespace VisualPinball.Unity
 					correction = limit * math.normalize(correction);
 					shift[i] = correction;
 				}
-				if (!recovery) state.Balls.GetValueByEntryIndex(b.Entry).Position += (float3)(correction / Length);
+				if (!recovery) CommitShift(ref state.Balls.GetValueByEntryIndex(b.Entry), correction);
 			}
+		}
+
+		private void CommitShift(ref BallState ball, double3 shift)
+		{
+			var from = ball.Position;
+			ball.Position += (float3)(shift / Length);
+			_unified.Zones.Projected(ball.Id, from, ball.Position);
 		}
 
 		private void CommitRecovery(ref PhysicsState state)
@@ -140,9 +147,7 @@ namespace VisualPinball.Unity
 				ref var b = ref _unified.Balls.GetElementAsRef(i);
 				if (!b.NeedsProjection || b.InvMass == 0) continue;
 				ref var ball = ref state.Balls.GetValueByEntryIndex(b.Entry);
-				var from = ball.Position;
-				ball.Position += (float3)(_unified.ProjectionShifts[i] / Length);
-				_unified.Zones.Projected(ball.Id, from, ball.Position);
+				CommitShift(ref ball, _unified.ProjectionShifts[i]);
 				ball.Velocity = (float3)(b.Velocity / Speed);
 			}
 			// The push-out itself is not travel through a switch or cup.

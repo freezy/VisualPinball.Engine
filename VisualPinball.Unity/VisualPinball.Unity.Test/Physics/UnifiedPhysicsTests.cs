@@ -633,6 +633,22 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void OverlapCleanupIsNotAVirtualKickerEntry()
+		{
+			using var rig = new Rig(floor: false, gravity: 0, kicker: true, kickerX: 45);
+			rig.Put(new float3(0, 0, 25));
+			rig.Put(new float3(0, 0, 25), id: 2);
+			var held = rig.Ball(2);
+			held.IsFrozen = true;
+			rig.Context.BallStates.Ref[2] = held;
+			rig.Run(2);
+			Assert.That(rig.Ball().Position.x, Is.EqualTo(50).Within(0.001));
+			Assert.That(rig.Ball().IsFrozen, Is.False);
+			Assert.That(rig.Context.KickerStates.Ref[10].Collision.HasBall, Is.False);
+			Assert.That(rig.Context.EventQueue.Ref.TryDequeue(out _), Is.False);
+		}
+
+		[Test]
 		public void CoincidentPlacementCannotPushThroughAnUnseenWall()
 		{
 			using var rig = new Rig(floor: false, gravity: 0, sideWall: true);
