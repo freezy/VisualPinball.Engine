@@ -83,6 +83,8 @@ namespace VisualPinball.Unity
 			return _insideOfs.TryGetValue(itemId, out var bits) && _bitLookup.TryGetValue(ballId, out var bitIndex) && bits.IsSet(bitIndex);
 		}
 
+		internal bool TryGetBits(int itemId, out BitField64 bits) => _insideOfs.TryGetValue(itemId, out bits);
+
 		internal bool IsOutsideOf(int itemId, int ballId) => !IsInsideOf(itemId, ballId);
 
 		/// <summary>Whether the ball is inside any item, such as a trigger or a kicker.</summary>

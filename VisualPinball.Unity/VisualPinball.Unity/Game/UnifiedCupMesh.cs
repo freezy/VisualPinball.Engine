@@ -24,7 +24,7 @@ namespace VisualPinball.Unity
 	// The outer wall belongs to the playfield cutout.
 	internal static class UnifiedCupMesh
 	{
-		internal static NativeArray<UnifiedCup.Face> Build()
+		internal static void Build(out NativeArray<UnifiedCup.Face> faces, out NativeArray<UnifiedCup.FaceBounds> bounds)
 		{
 			var vertices = new float3[] {
 				new(4.00000f, 0.00000f, -10.11091f),
@@ -230,11 +230,16 @@ namespace VisualPinball.Unity
 				122, 146, 147, 122, 147, 123, 123, 147, 148, 123, 148, 124, 124, 148, 149,
 				124, 149, 125, 125, 149, 150, 125, 150, 126, 126, 150, 127, 126, 127, 104,
 			};
-			var faces = new NativeArray<UnifiedCup.Face>(indices.Length / 3, Allocator.Persistent);
-			for (var i = 0; i < faces.Length; i++) {
-				faces[i] = new UnifiedCup.Face(vertices[indices[3 * i]], vertices[indices[3 * i + 1]], vertices[indices[3 * i + 2]]);
+			var count = indices.Length / 3;
+			faces = new NativeArray<UnifiedCup.Face>(count, Allocator.Persistent);
+			bounds = new NativeArray<UnifiedCup.FaceBounds>(count, Allocator.Persistent);
+			for (var i = 0; i < count; i++) {
+				var a = vertices[indices[3 * i]];
+				var b = vertices[indices[3 * i + 1]];
+				var c = vertices[indices[3 * i + 2]];
+				faces[i] = new UnifiedCup.Face(a, b, c, out var bnd);
+				bounds[i] = bnd;
 			}
-			return faces;
 		}
 	}
 }

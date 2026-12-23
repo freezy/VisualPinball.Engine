@@ -53,6 +53,15 @@ namespace VisualPinball.Unity
 			internal bool Inside;
 		}
 
+		internal struct CupInfo
+		{
+			internal int Item, Entry;
+			internal float3 Center;
+			internal float2x2 Rotation;
+		}
+
+		internal const int CupSweepSlots = 8;
+
 		private NativeParallelHashMap<int, int> _items;
 		private NativeList<Zone> _zones;
 		private NativeList<ZoneBounds> _bounds;
@@ -63,18 +72,28 @@ namespace VisualPinball.Unity
 		private NativeList<int2> _projectedInside;
 		private NativeList<OccupiedZone> _occupied;
 		private float3 _boundsLow, _boundsHigh;
-		internal NativeList<int> Cups;
+		internal NativeList<CupInfo> Cups;
 		internal NativeArray<UnifiedCup.Face> Faces;
-		internal NativeList<byte> CupCandidates;
-		internal float4 CupSweep;
+		internal NativeArray<UnifiedCup.FaceBounds> FaceBounds;
+		internal NativeArray<float4> CupSweeps;
+		internal NativeArray<int> CupCandidateCounts;
+		internal NativeArray<byte> CupCandidates;
+		internal int CupSweepNext;
+		internal float CupLawRadius;
+		internal UnifiedContactLaw CupLaw;
 
 		internal UnifiedZones(Allocator allocator)
 		{
 			_items = new NativeParallelHashMap<int, int>(16, allocator);
-			Cups = new NativeList<int>(2, allocator);
+			Cups = new NativeList<CupInfo>(2, allocator);
 			Faces = default;
+			FaceBounds = default;
+			CupSweeps = default;
+			CupCandidateCounts = default;
 			CupCandidates = default;
-			CupSweep = default;
+			CupSweepNext = 0;
+			CupLawRadius = -1f;
+			CupLaw = default;
 			_zones = new NativeList<Zone>(16, allocator);
 			_bounds = new NativeList<ZoneBounds>(16, allocator);
 			_edges = new NativeList<float4>(64, allocator);
@@ -93,6 +112,9 @@ namespace VisualPinball.Unity
 			_items.Dispose();
 			Cups.Dispose();
 			if (Faces.IsCreated) Faces.Dispose();
+			if (FaceBounds.IsCreated) FaceBounds.Dispose();
+			if (CupSweeps.IsCreated) CupSweeps.Dispose();
+			if (CupCandidateCounts.IsCreated) CupCandidateCounts.Dispose();
 			if (CupCandidates.IsCreated) CupCandidates.Dispose();
 			_zones.Dispose();
 			_bounds.Dispose();
@@ -124,12 +146,19 @@ namespace VisualPinball.Unity
 					k.UnifiedZone = true;
 					if (k.Static.PhysicalCup) {
 						if (!Faces.IsCreated) {
-							Faces = UnifiedCupMesh.Build();
-							CupCandidates = new NativeList<byte>(Faces.Length, Allocator.Persistent);
+							UnifiedCupMesh.Build(out Faces, out FaceBounds);
+							CupSweeps = new NativeArray<float4>(CupSweepSlots, Allocator.Persistent);
+							CupCandidateCounts = new NativeArray<int>(CupSweepSlots, Allocator.Persistent);
+							CupCandidates = new NativeArray<byte>(CupSweepSlots * Faces.Length, Allocator.Persistent);
 						}
 						k.Cup = new UnifiedCup(new float3(c.Center, c.ZLow), k.Static.Orientation);
 						_items[item] = -1;
-						Cups.Add(item);
+						Cups.Add(new CupInfo {
+							Item = item,
+							Entry = entry,
+							Center = k.Cup.Center,
+							Rotation = k.Cup.Rotation
+						});
 						continue;
 					}
 					var low = new float3(c.Center - c.Radius, c.ZLow);

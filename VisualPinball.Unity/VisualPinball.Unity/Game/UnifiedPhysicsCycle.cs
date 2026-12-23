@@ -180,11 +180,22 @@ namespace VisualPinball.Unity
 		private static readonly ProfilerMarker PerfMarkerUnifiedCapAdvance = new("Unified.Cap.Advance");
 		private static readonly ProfilerMarker PerfMarkerUnifiedZonesBegin = new("Unified.Zones.Begin");
 		private static readonly ProfilerMarker PerfMarkerUnifiedZonesFinish = new("Unified.Zones.Finish");
+		private static readonly ProfilerMarker PerfMarkerUnifiedCupCollect = new("Unified.Cup.Collect");
+		private static readonly ProfilerMarker PerfMarkerUnifiedCupAdvance = new("Unified.Cup.Advance");
 		private static readonly ProfilerMarker PerfMarkerUnifiedPublish = new("Unified.PublishContacts");
 
 		private UnifiedWorkspace _unified;
 		internal NativeParallelHashMap<int, UnifiedBandGeometry> Bands => _unified.Bands;
 		internal NativeParallelHashMap<int, UnifiedWire> Wires => _unified.Wires;
+		internal NativeList<UnifiedContact> Contacts => _unified.Current;
+		internal void ResetCupTest(int ballId)
+		{
+			_unified.Current.Clear();
+			_unified.Previous.Clear();
+			_unified.Balls.Clear();
+			_unified.Balls.Add(new UnifiedBall { Id = ballId, Entry = 0, InvMass = 1, PrevStart = 0, PrevEnd = 0 });
+		}
+		internal void AddContactForTest(ref UnifiedContact c) => AddContact(ref c);
 		internal void BeginDrops(ref PhysicsState state, uint timeMsec)
 			=> UnifiedDrop.Begin(ref state, ref _unified.MovingDrops, timeMsec);
 
@@ -350,8 +361,9 @@ namespace VisualPinball.Unity
 				if (_unified.MovingDrops.Length > 0) UnifiedDrop.Limit(ref state, ref _unified.MovingDrops, ref dt);
 				var cups = _unified.Zones.Cups;
 				for (var i = 0; i < cups.Length; i++) {
-					ref var cup = ref state.KickerStates.GetValueByRef(cups[i]).Cup;
-					if (cup.Carried == 0 || state.DisabledCollisionItems.Contains(cups[i])) continue;
+					var cupInfo = cups[i];
+					ref var cup = ref state.KickerStates.GetValueByEntryIndex(cupInfo.Entry).Cup;
+					if (cup.Carried == 0 || state.DisabledCollisionItems.Contains(cupInfo.Item)) continue;
 					cup.Limit(ref dt);
 					for (var j = 0; j < bodies.Length; j++) {
 						ref var held = ref bodies.GetElementAsRef(j);
@@ -424,7 +436,11 @@ namespace VisualPinball.Unity
 							ballDevices |= CollectSurfaces(ref state, ref state.KinematicColliders, in kinematicOctree, ref overlaps, ref ball, i, remaining, ref dt);
 						}
 						if (hasDiscs) CollectRaisedDiscs(ref state, in ball, i, ref dt);
-						if (hasCups) CollectCups(ref state, in ball, i, ref dt);
+						if (hasCups) {
+							using (PerfMarkerUnifiedCupCollect.Auto()) {
+								CollectCups(ref state, in ball, i, ref dt);
+							}
+						}
 						if (ballDevices) {
 							devices = true;
 							var sweepTime = dt;
@@ -823,9 +839,14 @@ namespace VisualPinball.Unity
 				_unified.Zones.Finish(ref state, ref _unified.Balls);
 			}
 			var cups = _unified.Zones.Cups;
-			for (var i = 0; i < cups.Length; i++) {
-				ref var k = ref state.KickerStates.GetValueByRef(cups[i]);
-				k.Cup.Advance(ref state, ref k.Collision, cups[i], ref _unified.Balls, dt);
+			if (cups.Length > 0) {
+				using (PerfMarkerUnifiedCupAdvance.Auto()) {
+					for (var i = 0; i < cups.Length; i++) {
+						var cupInfo = cups[i];
+						ref var k = ref state.KickerStates.GetValueByEntryIndex(cupInfo.Entry);
+						k.Cup.Advance(ref state, ref k.Collision, cupInfo.Item, ref _unified.Balls, dt);
+					}
+				}
 			}
 			if (_unified.MovingDrops.Length > 0) UnifiedDrop.Advance(ref state, ref _unified.MovingDrops, dt);
 			if (_unified.MovingCaps.Length > 0) {

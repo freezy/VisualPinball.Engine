@@ -4154,6 +4154,346 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void CupCollectAndAdvanceMatchReference()
+		{
+			// 1. Drive real production PhysicsCycle.CollectCups & InCupHole across 3 rotated System 7 cups,
+			// exercising mesh-contact cache hits, misses, FIFO evictions, dt shrinking between cups, and alternating radii.
+			UnifiedCupMesh.Build(out var refFaces, out var refBounds);
+			var transforms = new NativeParallelHashMap<int, float4x4>(4, Allocator.Temp);
+			var colRef = new ColliderReference(ref transforms, Allocator.Temp);
+			var colliders = default(NativeColliders);
+			var hasColliders = false;
+			var cycle = new PhysicsCycle(Allocator.Temp, useUnifiedPhysics: true);
+			var cycleRef = new PhysicsCycle(Allocator.Temp, useUnifiedPhysics: true);
+			var cycleCup0Only = new PhysicsCycle(Allocator.Temp, useUnifiedPhysics: true);
+			var transforms0 = new NativeParallelHashMap<int, float4x4>(2, Allocator.Temp);
+			var colRef0 = new ColliderReference(ref transforms0, Allocator.Temp);
+			var colliders0 = default(NativeColliders);
+			var hasColliders0 = false;
+			try {
+				Assert.That(refFaces.Length, Is.EqualTo(245));
+				Assert.That(refBounds.Length, Is.EqualTo(245));
+
+				// Cup 0 at (0,0,0) and Cup 1 at (14,0,0) share overlap so Cup 0 shrinks dt before Cup 1 runs;
+				// Cup 2 at (200,0,0) is isolated at 240 deg orientation.
+				var cupSpecs = new (int item, float3 center, float orient)[] {
+					(10, new float3(0f, 0f, 0f), 0f),
+					(11, new float3(14f, 0f, 0f), 120f),
+					(12, new float3(200f, 0f, 0f), 240f),
+				};
+				using var rigCups = new Rig(unified: true);
+				foreach (var (item, center, orient) in cupSpecs) {
+					var info = new ColliderInfo { ItemId = item, ItemType = ItemType.Kicker, FireEvents = true };
+					colRef.Add(new CircleCollider(center.xy, 10f, center.z, center.z + 35f, info, ColliderType.KickerCircle), float4x4.identity);
+					if (item == 10) {
+						colRef0.Add(new CircleCollider(center.xy, 10f, center.z, center.z + 35f, info, ColliderType.KickerCircle), float4x4.identity);
+					}
+					rigCups.Context.KickerStates.Ref[item] = new KickerState(
+						new KickerStaticState { FallThrough = false, PhysicalCup = true, Orientation = orient },
+						default,
+						new ColliderMeshData(new VisualPinball.Engine.Math.Vertex3DNoTex2[1], 10, default, Allocator.Persistent));
+				}
+				colliders = new NativeColliders(ref colRef, Allocator.Temp);
+				hasColliders = true;
+				colliders0 = new NativeColliders(ref colRef0, Allocator.Temp);
+				hasColliders0 = true;
+				cycle.BuildZones(ref colliders, ref rigCups.Context.KickerStates.Ref);
+				cycleCup0Only.BuildZones(ref colliders0, ref rigCups.Context.KickerStates.Ref);
+
+				// Verify production InCupHole across all 3 cups (inside, outside, and |delta.z| >= 0.01)
+				foreach (var (_, center, _) in cupSpecs) {
+					Assert.That(cycle.InCupHole(center + new float3(0f, 0f, 0.005f)), Is.True);
+					Assert.That(cycle.InCupHole(center + new float3(0f, 0f, 0.02f)), Is.False);
+					Assert.That(cycle.InCupHole(center + new float3(0f, UnifiedCup.Hole + 1f, 0f)), Is.False);
+				}
+
+				// Independent HEAD reference for CollectCups + CupContact + Near(ItemType.Primitive),
+				// feeding contacts through cycleRef.AddContactForTest so deduplication & ordering match exactly.
+				void RefCollectCups(in BallState ball, ref float dt, ref int meshContacts)
+				{
+					bool RefNear(double depth, double incoming, ref float curDt)
+					{
+						var gap = (float)(-depth / UnifiedContactLaw.Length);
+						var speed = (float)incoming;
+						if (gap > 0.001f) {
+							if (speed > 0 && gap <= speed * curDt) curDt = math.min(curDt, math.max(0.0005f, gap / speed));
+							return false;
+						}
+						if (math.abs(speed) > 0.25f || gap < -0.03f) curDt = math.min(curDt, 0.0025f);
+						return true;
+					}
+					bool RefCupContact(in BallState b, int item, float3 v, ref float curDt)
+					{
+						var dist = math.length(v);
+						if (dist < 1e-6f) return false;
+						var n = v / dist;
+						var depth = (b.Radius - dist) * UnifiedContactLaw.Length;
+						var incoming = -math.dot(n, b.Velocity);
+						if (!RefNear(depth, incoming, ref curDt)) return false;
+						var c = new UnifiedContact {
+							A = 0, B = -1, BallId = b.Id, ColliderId = -2, ItemId = item,
+							Normal = n, Depth = depth, IncomingSpeed = incoming,
+							Law = UnifiedContactLaw.Create(ItemType.Primitive, b.Radius * UnifiedContactLaw.Length)
+						};
+						cycleRef.AddContactForTest(ref c);
+						return true;
+					}
+					foreach (var (item, center, orient) in cupSpecs) {
+						var rot = float2x2.Rotate(math.radians(orient));
+						var delta = ball.Position - center;
+						var reach = ball.Radius + math.length(ball.Velocity) * dt + 0.001f;
+						var extent = UnifiedCup.Hole + reach;
+						if (delta.z > reach || delta.z < -extent || math.lengthsq(delta.xy) > extent * extent) continue;
+						var r = math.length(delta.xy);
+						if (r < UnifiedCup.Hole || delta.z < 0) {
+							var rim = new float3(math.normalizesafe(delta.xy, new float2(1, 0)) * UnifiedCup.Hole,
+								math.clamp(delta.z, -12.7f * UnifiedCup.Mm, 0));
+							RefCupContact(in ball, item, delta - rim, ref dt);
+						}
+						var local = new float3(math.mul(math.transpose(rot), delta.xy), delta.z);
+						var reachSq = reach * reach;
+						for (var i = 0; i < refFaces.Length; i++) {
+							var v = local - refFaces[i].Closest(local);
+							if (math.lengthsq(v) > reachSq) continue;
+							if (RefCupContact(in ball, item, new float3(math.mul(rot, v.xy), v.z), ref dt)) meshContacts++;
+						}
+					}
+				}
+
+				// Seated ball z for r=25 is ~5.27 VPE units (cup floor is at z ~ -18.5); for r=20, seat z ~ 1.0..3.5.
+				// Wave A: 5 poses near cup floor/walls revisited immediately -> guaranteed mesh-contact cache hits.
+				// Wave B: 6 distinct poses around Cup 2 -> forces FIFO eviction past 8 slots, then revisited -> hits again.
+				var probes = new System.Collections.Generic.List<(float3 pos, float3 vel, float rad, float dt)> {
+					// Probe 0: overlaps Cup 0 and Cup 1 at cup floor contact depth so Cup 0 shrinks dt before Cup 1 runs
+					(new float3(7f, 0f, 6.2f), new float3(0f, 0f, -15f), 25f, 0.05f),
+					// Probe 1: approaching cup floor just above gap=0.001 so Near(gap,speed) shrinks dt without adding contact
+					(new float3(200f, 0f, 7.6f), new float3(0f, 0f, -20f), 25f, 0.05f),
+					// Wave A (indices 2..5): real mesh-face contacts in Cup 0 & Cup 2 with alternating radii (25, 20, 22)
+					(new float3(0f, 0f, 5.2f), new float3(1f, 0f, -2f), 25f, 0.01f),
+					(new float3(2.5f, -1.5f, 1.8f), new float3(-2f, 1f, -1f), 20f, 0.015f),
+					(new float3(200f, 0f, 5.3f), new float3(0f, 2f, -3f), 25f, 0.01f),
+					(new float3(203f, 2f, 3.2f), new float3(-1f, -1f, -2f), 22f, 0.012f),
+				};
+				// Immediate jittered revisits of Wave A (must hit cache with real mesh contacts!)
+				for (var rev = 1; rev <= 2; rev++) {
+					for (var k = 2; k < 6; k++) {
+						var p = probes[k];
+						probes.Add((p.pos + new float3(0.01f * rev, -0.01f * rev, 0.005f * rev), p.vel * 0.9f, p.rad, p.dt * 0.8f));
+					}
+				}
+				// Wave B: 6 far-separated poses inside Cup 2 contacting cup walls/floor to force FIFO wrap-around (> 8 slots)
+				var waveBStart = probes.Count;
+				probes.Add((new float3(195f, -5f, 5.8f), new float3(2f, 0f, -1f), 25f, 0.01f));
+				probes.Add((new float3(205f, 5f, 5.8f), new float3(-2f, 0f, -1f), 25f, 0.01f));
+				probes.Add((new float3(195f, 5f, 2.0f), new float3(0f, -3f, -1f), 20f, 0.01f));
+				probes.Add((new float3(205f, -5f, 5.8f), new float3(0f, 3f, -1f), 25f, 0.01f));
+				probes.Add((new float3(200f, -6f, 6.0f), new float3(1f, 2f, -1f), 25f, 0.01f));
+				probes.Add((new float3(200f, 6f, 2.2f), new float3(-1f, -2f, -1f), 20f, 0.01f));
+				// Immediate jittered revisits of Wave B (must hit evicted-and-refilled slots with mesh contacts!)
+				for (var k = waveBStart; k < waveBStart + 6; k++) {
+					var p = probes[k];
+					probes.Add((p.pos + new float3(0.01f, 0.01f, 0f), p.vel, p.rad, p.dt));
+				}
+
+				// First verify Cup 0 alone shrinks dt on Probe 0 while Cup 1 is still in range
+				var p0 = probes[0];
+				var b0 = new BallState { Id = 1, Position = p0.pos, Velocity = p0.vel, Radius = p0.rad };
+				var dtCup0Only = p0.dt;
+				cycleCup0Only.ResetCupTest(1);
+				cycleCup0Only.CollectCups(in b0, 0, ref dtCup0Only);
+				Assert.That(dtCup0Only, Is.LessThan(p0.dt), "Cup 0 alone must shrink dt on Probe 0");
+				var reachAfterCup0 = p0.rad + math.length(p0.vel) * dtCup0Only + 0.001f;
+				Assert.That(math.length(p0.pos.xy - cupSpecs[1].center.xy), Is.LessThan(UnifiedCup.Hole + reachAfterCup0),
+					"Cup 1 must remain in range after Cup 0 shrinks dt");
+
+				int cacheHits = 0, cacheMisses = 0, meshContactsOnHit = 0, meshContactsOnMiss = 0;
+				for (var idx = 0; idx < probes.Count; idx++) {
+					var (pos, vel, rad, initDt) = probes[idx];
+					var ball = new BallState { Id = 1, Position = pos, Velocity = vel, Radius = rad };
+
+					// Predict cache hits/misses using production FindCupSweepSlot before CollectCups runs
+					var anyHit = false;
+					var anyMiss = false;
+					var reachPrev = rad + math.length(vel) * initDt + 0.001f;
+					var extPrev = UnifiedCup.Hole + reachPrev;
+					foreach (var (_, center, orient) in cupSpecs) {
+						var d = pos - center;
+						if (d.z > reachPrev || d.z < -extPrev || math.lengthsq(d.xy) > extPrev * extPrev) continue;
+						var local = new float3(math.mul(math.transpose(float2x2.Rotate(math.radians(orient))), d.xy), d.z);
+						if (cycle.FindCupSweepSlot(local, reachPrev) >= 0) { cacheHits++; anyHit = true; }
+						else { cacheMisses++; anyMiss = true; }
+					}
+
+					var dtFast = initDt;
+					cycle.ResetCupTest(1);
+					cycle.CollectCups(in ball, 0, ref dtFast);
+
+					var dtRef = initDt;
+					var probeMeshContacts = 0;
+					cycleRef.ResetCupTest(1);
+					RefCollectCups(in ball, ref dtRef, ref probeMeshContacts);
+					if (anyHit && !anyMiss) meshContactsOnHit += probeMeshContacts;
+					if (anyMiss && !anyHit) meshContactsOnMiss += probeMeshContacts;
+
+					Assert.That(dtFast, Is.EqualTo(dtRef).Within(1e-7f), $"Probe {idx} dt mismatch");
+					var got = cycle.Contacts;
+					var exp = cycleRef.Contacts;
+					Assert.That(got.Length, Is.EqualTo(exp.Length), $"Probe {idx} contact count mismatch");
+					for (var ci = 0; ci < got.Length; ci++) {
+						var gc = got[ci];
+						var ec = exp[ci];
+						Assert.That(gc.ItemId, Is.EqualTo(ec.ItemId), $"Probe {idx} contact {ci} ItemId");
+						Assert.That(math.length(gc.Normal - ec.Normal), Is.LessThan(1e-6), $"Probe {idx} contact {ci} Normal");
+						Assert.That(gc.GeometricDepth, Is.EqualTo(ec.GeometricDepth).Within(1e-10), $"Probe {idx} contact {ci} GeometricDepth");
+						Assert.That(gc.IncomingSpeed, Is.EqualTo(ec.IncomingSpeed).Within(1e-6), $"Probe {idx} contact {ci} IncomingSpeed");
+						Assert.That(gc.Law.Hertz, Is.EqualTo(ec.Law.Hertz).Within(1e-9 * ec.Law.Hertz), $"Probe {idx} contact {ci} Law.Hertz");
+					}
+				}
+				Assert.That(cacheHits, Is.GreaterThan(0), "Expected > 0 cache hits");
+				Assert.That(cacheMisses, Is.GreaterThan(UnifiedZones.CupSweepSlots), "Expected > 8 misses (evictions)");
+				Assert.That(meshContactsOnHit, Is.GreaterThan(0), "Expected mesh contacts on pure cache-hit probes");
+				Assert.That(meshContactsOnMiss, Is.GreaterThan(0), "Expected mesh contacts on pure cache-miss probes");
+			} finally {
+				cycleCup0Only.Dispose();
+				if (hasColliders0) colliders0.Dispose();
+				colRef0.Dispose();
+				transforms0.Dispose();
+				cycleRef.Dispose();
+				cycle.Dispose();
+				if (hasColliders) colliders.Dispose();
+				colRef.Dispose();
+				transforms.Dispose();
+				refFaces.Dispose();
+				refBounds.Dispose();
+			}
+
+			// 2. Verify UnifiedCup.Advance against independent HEAD reference (enter, occupied, frozen, NaN, hysteresis, exit) + carried Kick arc
+			using var rig = new Rig(unified: true);
+			using var rigRef = new Rig(unified: true);
+			rig.Put(new float3(0, 0, 25), id: 1);
+			rig.Put(new float3(0, 0, 25), id: 2);
+			rigRef.Put(new float3(0, 0, 25), id: 1);
+			rigRef.Put(new float3(0, 0, 25), id: 2);
+			ref var stFast = ref rig.Context.UpdateState();
+			ref var stRef = ref rigRef.Context.UpdateState();
+			Assert.That(stFast.Balls.TryGetEntryIndex(1, out var e1F), Is.True);
+			Assert.That(stFast.Balls.TryGetEntryIndex(2, out var e2F), Is.True);
+			Assert.That(stRef.Balls.TryGetEntryIndex(1, out var e1R), Is.True);
+			Assert.That(stRef.Balls.TryGetEntryIndex(2, out var e2R), Is.True);
+			var bodiesF = new NativeList<UnifiedBall>(2, Allocator.Temp);
+			try {
+				bodiesF.Add(new UnifiedBall { Id = 1, Entry = e1F, InvMass = 1 });
+				bodiesF.Add(new UnifiedBall { Id = 2, Entry = e2F, InvMass = 1 });
+				var cupFast = new UnifiedCup(new float3(0, 0, 0), 45f);
+				var cupRef = new UnifiedCup(new float3(0, 0, 0), 45f);
+				var colFast = default(KickerCollisionState);
+				var colRefState = default(KickerCollisionState);
+				const int item = 10;
+
+				void RunRefAdvance(ref UnifiedCup cup, ref KickerCollisionState col, ref PhysicsState st, int[] entries)
+				{
+					for (var i = 0; i < entries.Length; i++) {
+						ref var ball = ref st.Balls.GetValueByEntryIndex(entries[i]);
+						var delta = ball.Position - cup.Center;
+						var was = st.InsideOfs.IsInsideOf(item, ball.Id);
+						var now = math.lengthsq(delta.xy) < UnifiedCup.Hole * UnifiedCup.Hole && delta.z >= 0 &&
+							delta.z <= ball.Radius - (was ? 7.15f : 10.15f) * UnifiedCup.Mm;
+						if (was == now) continue;
+						if (now) {
+							if (col.HasBall || ball.IsFrozen) continue;
+							st.InsideOfs.SetInsideOf(item, ball.Id);
+							col.BallId = col.LastCapturedBallId = ball.Id;
+						} else {
+							st.InsideOfs.SetOutsideOf(item, ball.Id);
+							if (col.BallId == ball.Id) col.BallId = 0;
+						}
+						st.EventQueue.Enqueue(new EventData(now ? EventId.HitEventsHit : EventId.HitEventsUnhit, item, ball.Id, true));
+					}
+				}
+
+				var cases = new (float3 p1, bool f1, float3 p2, bool f2)[] {
+					// Both outside on playfield (empty cup fast path, must not pollute _bitLookup)
+					(new float3(0, 0, 25f), false, new float3(50, 0, 25f), false),
+					// NaN position on empty cup must NOT capture
+					(new float3(float.NaN, 0f, float.NaN), false, new float3(50, 0, 25f), false),
+					// Frozen ball 1 at seat depth (empty cup, must NOT capture)
+					(new float3(0, 0, 25f - UnifiedCup.Seat), true, new float3(50, 0, 25f), false),
+					// Ball 1 unfrozen at seat depth -> enters cup; ball 2 at seat depth -> blocked by HasBall
+					(new float3(0, 0, 25f - UnifiedCup.Seat), false, new float3(2, 0, 25f - UnifiedCup.Seat), false),
+					// Ball 1 rises into hysteresis band (between 10.15mm and 7.15mm) -> stays inside
+					(new float3(0, 0, 25f - 8.5f * UnifiedCup.Mm), false, new float3(50, 0, 25f), false),
+					// Ball 1 exits above 7.15mm -> fires Unhit and clears BallId; ball 2 enters on same step
+					(new float3(0, 0, 25f - 6.0f * UnifiedCup.Mm), false, new float3(0, 0, 25f - UnifiedCup.Seat), false),
+					// Ball 2 exits outside hole radius
+					(new float3(50, 0, 25f), false, new float3(UnifiedCup.Hole + 2f, 0, 25f - UnifiedCup.Seat), false),
+				};
+
+				for (var step = 0; step < cases.Length; step++) {
+					var (p1, f1, p2, f2) = cases[step];
+					stFast.Balls.GetValueByEntryIndex(e1F).Position = p1;
+					stFast.Balls.GetValueByEntryIndex(e1F).IsFrozen = f1;
+					stFast.Balls.GetValueByEntryIndex(e2F).Position = p2;
+					stFast.Balls.GetValueByEntryIndex(e2F).IsFrozen = f2;
+					stRef.Balls.GetValueByEntryIndex(e1R).Position = p1;
+					stRef.Balls.GetValueByEntryIndex(e1R).IsFrozen = f1;
+					stRef.Balls.GetValueByEntryIndex(e2R).Position = p2;
+					stRef.Balls.GetValueByEntryIndex(e2R).IsFrozen = f2;
+
+					cupFast.Advance(ref stFast, ref colFast, item, ref bodiesF, 0.01f);
+					RunRefAdvance(ref cupRef, ref colRefState, ref stRef, new[] { e1R, e2R });
+
+					Assert.That(colFast.BallId, Is.EqualTo(colRefState.BallId), $"Step {step} BallId");
+					Assert.That(stFast.InsideOfs.IsInsideOfReadOnly(item, 1), Is.EqualTo(stRef.InsideOfs.IsInsideOfReadOnly(item, 1)), $"Step {step} Inside(1)");
+					Assert.That(stFast.InsideOfs.IsInsideOfReadOnly(item, 2), Is.EqualTo(stRef.InsideOfs.IsInsideOfReadOnly(item, 2)), $"Step {step} Inside(2)");
+					Assert.That(rig.Context.EventQueue.Ref.Count, Is.EqualTo(rigRef.Context.EventQueue.Ref.Count), $"Step {step} EventCount");
+					while (rig.Context.EventQueue.Ref.TryDequeue(out var evF)) {
+						Assert.That(rigRef.Context.EventQueue.Ref.TryDequeue(out var evR), Is.True);
+						Assert.That(evF.EventId, Is.EqualTo(evR.EventId), $"Step {step} EventId");
+						Assert.That(evF.BallId, Is.EqualTo(evR.BallId), $"Step {step} BallId");
+					}
+					if (step == 0) {
+						Assert.That(stFast.InsideOfs.TryGetBitIndex(1, out _), Is.False);
+						Assert.That(stFast.InsideOfs.TryGetBitIndex(2, out _), Is.False);
+					}
+				}
+
+				// Verify carried Kick arc advances ball smoothly to launch velocity and releases IsFrozen
+				ref var kickBall = ref stFast.Balls.GetValueByEntryIndex(e1F);
+				kickBall.Position = new float3(0, 0, 25f - UnifiedCup.Seat);
+				kickBall.IsFrozen = false;
+				var launch = new float3(0, -12f, 12f);
+				cupFast.Kick(ref kickBall, launch);
+				Assert.That(cupFast.Carried, Is.EqualTo(1));
+				Assert.That(kickBall.IsFrozen, Is.True);
+				for (var s = 0; s < 50 && cupFast.Carried != 0; s++) {
+					var stepDt = 0.05f;
+					cupFast.Limit(ref stepDt);
+					cupFast.Advance(ref stFast, ref colFast, item, ref bodiesF, stepDt);
+				}
+				Assert.That(cupFast.Carried, Is.EqualTo(0));
+				Assert.That(stFast.Balls.GetValueByEntryIndex(e1F).IsFrozen, Is.False);
+				Assert.That(math.length(stFast.Balls.GetValueByEntryIndex(e1F).Velocity - launch), Is.LessThan(1e-5f));
+			} finally {
+				bodiesF.Dispose();
+			}
+
+			// 3. Full simulation smoke check: ball rolls into physical cup, settles, then kicks out
+			using var simRig = new Rig(cup: true);
+			simRig.Put(new float3(0, -15, 25), new float3(0, 4, 0), id: 1);
+			simRig.Run(180);
+			Assert.That(simRig.Ball().Position.z, Is.LessThan(25f - 9f * UnifiedCup.Mm));
+			Assert.That(simRig.Context.KickerStates.Ref[10].Collision.BallId, Is.EqualTo(1));
+			var kickedBall = simRig.Ball();
+			var kState = simRig.Context.KickerStates.Ref[10];
+			kState.Cup.Kick(ref kickedBall, new float3(0, -15f, 10f));
+			simRig.Context.KickerStates.Ref[10] = kState;
+			simRig.Context.BallStates.Ref[1] = kickedBall;
+			simRig.Run(60);
+			Assert.That(simRig.Ball().IsFrozen, Is.False);
+			Assert.That(simRig.Context.KickerStates.Ref[10].Collision.BallId, Is.EqualTo(0));
+		}
+
+		[Test]
 		public void BackedRubberEnergyMatchesForce()
 		{
 			var law = UnifiedContactLaw.Create(ItemType.Flipper, 25 * UnifiedContactLaw.Length);

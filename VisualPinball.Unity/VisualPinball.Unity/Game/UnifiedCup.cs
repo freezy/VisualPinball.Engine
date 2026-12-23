@@ -45,22 +45,29 @@ namespace VisualPinball.Unity
 			Rotation = float2x2.Rotate(math.radians(orientation));
 		}
 
+		internal struct FaceBounds
+		{
+			internal float3 Low, High;
+
+			internal bool Near(float3 p, float radiusSq) => math.distancesq(p, math.clamp(p, Low, High)) <= radiusSq;
+		}
+
 		internal struct Face
 		{
-			private float3 _a, _b, _c, _ab, _ac, _low, _high;
+			private float3 _a, _b, _c, _ab, _ac;
 
-			internal Face(float3 a, float3 b, float3 c)
+			internal Face(float3 a, float3 b, float3 c, out FaceBounds bounds)
 			{
 				_a = a * Mm;
 				_b = b * Mm;
 				_c = c * Mm;
 				_ab = _b - _a;
 				_ac = _c - _a;
-				_low = math.min(_a, math.min(_b, _c));
-				_high = math.max(_a, math.max(_b, _c));
+				bounds = new FaceBounds {
+					Low = math.min(_a, math.min(_b, _c)),
+					High = math.max(_a, math.max(_b, _c))
+				};
 			}
-
-			internal bool Near(float3 p, float radiusSq) => math.distancesq(p, math.clamp(p, _low, _high)) <= radiusSq;
 
 			// Closest feature of one sampled triangle, including the open lip
 			// and slot edges. The caller merges coincident vertex contacts.
@@ -163,13 +170,26 @@ namespace VisualPinball.Unity
 					}
 				}
 			}
+			const float holeSq = Hole * Hole;
+			const float enterMargin = 10.15f * Mm;
+			const float exitMargin = 7.15f * Mm;
+			var hasItemBits = state.InsideOfs.TryGetBits(item, out var itemBits);
 			for (var i = 0; i < bodies.Length; i++) {
 				ref var ball = ref state.Balls.GetValueByEntryIndex(bodies[i].Entry);
 				if (collision.BallId == ball.Id && ball.IsFrozen && !ball.OnCupArm) Park(ref ball, enabled);
 				var delta = ball.Position - Center;
-				var was = state.InsideOfs.IsInsideOf(item, ball.Id);
-				var now = enabled && math.lengthsq(delta.xy) < Hole * Hole && delta.z >= 0 &&
-					delta.z <= ball.Radius - (was ? 7.15f : 10.15f) * Mm;
+				if (!hasItemBits) {
+					if (!enabled || !(delta.z >= 0 && delta.z <= ball.Radius - enterMargin && math.lengthsq(delta.xy) < holeSq)) continue;
+					if (collision.HasBall || ball.IsFrozen) continue;
+					state.InsideOfs.SetInsideOf(item, ball.Id);
+					collision.BallId = collision.LastCapturedBallId = ball.Id;
+					state.EventQueue.Enqueue(new EventData(EventId.HitEventsHit, item, ball.Id, true));
+					hasItemBits = state.InsideOfs.TryGetBits(item, out itemBits);
+					continue;
+				}
+				var was = state.InsideOfs.TryGetBitIndex(ball.Id, out var bit) && itemBits.IsSet(bit);
+				var now = enabled && delta.z >= 0 && delta.z <= ball.Radius - (was ? exitMargin : enterMargin) &&
+					math.lengthsq(delta.xy) < holeSq;
 				if (was == now) continue;
 				if (now) {
 					if (collision.HasBall || ball.IsFrozen) continue;
@@ -180,62 +200,106 @@ namespace VisualPinball.Unity
 					if (collision.BallId == ball.Id && !ball.IsFrozen) collision.BallId = 0;
 				}
 				state.EventQueue.Enqueue(new EventData(now ? EventId.HitEventsHit : EventId.HitEventsUnhit, item, ball.Id, true));
+				hasItemBits = state.InsideOfs.TryGetBits(item, out itemBits);
 			}
 		}
 	}
 
 	public partial struct PhysicsCycle
 	{
-		private bool InCupHole(ref PhysicsState state, float3 p)
+		internal bool InCupHole(ref PhysicsState state, float3 p)
 		{
 			var cups = _unified.Zones.Cups;
+			var hasDisabled = !state.DisabledCollisionItems.IsEmpty;
+			const float holeSq = UnifiedCup.Hole * UnifiedCup.Hole;
 			for (var i = 0; i < cups.Length; i++) {
-				if (state.DisabledCollisionItems.Contains(cups[i])) continue;
-				var delta = p - state.KickerStates.GetValueByRef(cups[i]).Cup.Center;
-				if (math.abs(delta.z) < 0.01f && math.lengthsq(delta.xy) < UnifiedCup.Hole * UnifiedCup.Hole) return true;
+				var cup = cups[i];
+				if (hasDisabled && state.DisabledCollisionItems.Contains(cup.Item)) continue;
+				var delta = p - cup.Center;
+				if (math.abs(delta.z) < 0.01f && math.lengthsq(delta.xy) < holeSq) return true;
 			}
 			return false;
 		}
 
-		private void CollectCups(ref PhysicsState state, in BallState ball, int index, ref float dt)
+		internal int FindCupSweepSlot(float3 local, float reach)
+		{
+			var sweeps = _unified.Zones.CupSweeps;
+			for (var s = 0; s < UnifiedZones.CupSweepSlots; s++) {
+				var sw = sweeps[s];
+				var reserve = sw.w - reach;
+				if (reserve >= 0 && math.distancesq(local, sw.xyz) <= reserve * reserve) return s;
+			}
+			return -1;
+		}
+
+		internal void CollectCups(ref PhysicsState state, in BallState ball, int index, ref float dt)
 		{
 			var cups = _unified.Zones.Cups;
 			var faces = _unified.Zones.Faces;
+			var faceBounds = _unified.Zones.FaceBounds;
+			var sweeps = _unified.Zones.CupSweeps;
+			var counts = _unified.Zones.CupCandidateCounts;
+			var candidates = _unified.Zones.CupCandidates;
+			var faceCount = faces.Length;
+			var hasDisabled = !state.DisabledCollisionItems.IsEmpty;
+			var ballSpeed = math.length(ball.Velocity);
+			var reachDt = dt;
+			var reach = ball.Radius + ballSpeed * reachDt + 0.001f;
+			var extent = UnifiedCup.Hole + reach;
+			var extentSq = extent * extent;
+			const float holeSq = UnifiedCup.Hole * UnifiedCup.Hole;
 			for (var j = 0; j < cups.Length; j++) {
-				var item = cups[j];
-				if (state.DisabledCollisionItems.Contains(item)) continue;
-				ref var cup = ref state.KickerStates.GetValueByRef(item).Cup;
+				var cup = cups[j];
+				if (hasDisabled && state.DisabledCollisionItems.Contains(cup.Item)) continue;
+				if (dt != reachDt) {
+					reachDt = dt;
+					reach = ball.Radius + ballSpeed * reachDt + 0.001f;
+					extent = UnifiedCup.Hole + reach;
+					extentSq = extent * extent;
+				}
 				var delta = ball.Position - cup.Center;
-				var reach = ball.Radius + math.length(ball.Velocity) * dt + 0.001f;
-				var extent = UnifiedCup.Hole + reach;
-				if (delta.z > reach || delta.z < -extent || math.lengthsq(delta.xy) > extent * extent) continue;
-				var r = math.length(delta.xy);
-				if (r < UnifiedCup.Hole || delta.z < 0) {
+				if (delta.z > reach || delta.z < -extent) continue;
+				var xySq = math.lengthsq(delta.xy);
+				if (xySq > extentSq) continue;
+				var item = cup.Item;
+				if (xySq < holeSq || delta.z < 0) {
 					var rim = new float3(math.normalizesafe(delta.xy, new float2(1, 0)) * UnifiedCup.Hole,
 						math.clamp(delta.z, -12.7f * UnifiedCup.Mm, 0));
 					CupContact(in ball, index, item, delta - rim, ref dt);
 				}
 				var local = new float3(math.mul(math.transpose(cup.Rotation), delta.xy), delta.z);
-				// All cups share the same local mesh. Reuse its shortlist only
-				// while the new swept sphere is entirely within the old one.
-				ref var sweep = ref _unified.Zones.CupSweep;
-				var candidates = _unified.Zones.CupCandidates;
-				var reserve = sweep.w - reach;
-				if (reserve < 0 || math.distancesq(local, sweep.xyz) > reserve * reserve) {
-					var radius = reach + 0.1f + math.min(1, reach - ball.Radius);
-					sweep = new float4(local, radius);
-					candidates.Clear();
-					for (var i = 0; i < faces.Length; i++) {
-						var f = faces[i];
-						if (f.Near(local, radius * radius) && math.distancesq(local, f.Closest(local)) <= radius * radius)
-							candidates.Add((byte)i);
+				var reachSq = reach * reach;
+				// All cups share the same local mesh. Search an 8-slot sweep cache so
+				// multiple balls/cups don't thrash a single global shortlist.
+				var hitSlot = FindCupSweepSlot(local, reach);
+				if (hitSlot >= 0) {
+					var baseIdx = hitSlot * faceCount;
+					var count = counts[hitSlot];
+					for (var i = 0; i < count; i++) {
+						var face = faces[candidates[baseIdx + i]];
+						var v = local - face.Closest(local);
+						if (math.lengthsq(v) > reachSq) continue;
+						CupContact(in ball, index, item, new float3(math.mul(cup.Rotation, v.xy), v.z), ref dt);
 					}
-				}
-				for (var i = 0; i < candidates.Length; i++) {
-					var face = faces[candidates[i]];
-					var v = local - face.Closest(local);
-					if (math.lengthsq(v) > reach * reach) continue;
-					CupContact(in ball, index, item, new float3(math.mul(cup.Rotation, v.xy), v.z), ref dt);
+				} else {
+					var slot = _unified.Zones.CupSweepNext;
+					_unified.Zones.CupSweepNext = (slot + 1) & (UnifiedZones.CupSweepSlots - 1);
+					var radius = reach + 0.1f + math.min(1, reach - ball.Radius);
+					var radiusSq = radius * radius;
+					sweeps[slot] = new float4(local, radius);
+					var baseIdx = slot * faceCount;
+					var count = 0;
+					for (var i = 0; i < faceCount; i++) {
+						if (!faceBounds[i].Near(local, radiusSq)) continue;
+						var v = local - faces[i].Closest(local);
+						var dSq = math.lengthsq(v);
+						if (dSq > radiusSq) continue;
+						candidates[baseIdx + count++] = (byte)i;
+						if (dSq <= reachSq) {
+							CupContact(in ball, index, item, new float3(math.mul(cup.Rotation, v.xy), v.z), ref dt);
+						}
+					}
+					counts[slot] = count;
 				}
 			}
 		}
@@ -245,12 +309,20 @@ namespace VisualPinball.Unity
 			var distance = math.length(v);
 			if (distance < 1e-6f) return;
 			var n = v / distance;
+			var depth = (ball.Radius - distance) * Length;
+			var incoming = -math.dot(n, ball.Velocity);
+			var gap = (float)(-depth / Length);
+			var speed = (float)incoming;
+			if (!Near(gap, speed, ref dt)) return;
+			if (math.abs(speed) > 0.25f || gap < -0.03f) dt = math.min(dt, 0.0025f);
+			if (_unified.Zones.CupLawRadius != ball.Radius) {
+				_unified.Zones.CupLawRadius = ball.Radius;
+				_unified.Zones.CupLaw = UnifiedContactLaw.Create(ItemType.Primitive, ball.Radius * Length);
+			}
 			var contact = new UnifiedContact {
 				A = index, B = -1, BallId = ball.Id, ColliderId = -2, ItemId = item, Normal = n,
-				Depth = (ball.Radius - distance) * Length, IncomingSpeed = -math.dot(n, ball.Velocity)
+				Depth = depth, IncomingSpeed = incoming, Law = _unified.Zones.CupLaw
 			};
-			if (!Near(ref contact, ItemType.Primitive, ref dt)) return;
-			contact.Law = UnifiedContactLaw.Create(ItemType.Primitive, ball.Radius * Length);
 			AddContact(ref contact);
 		}
 	}
