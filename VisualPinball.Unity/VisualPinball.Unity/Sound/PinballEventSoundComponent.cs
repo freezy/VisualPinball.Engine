@@ -45,7 +45,11 @@ namespace VisualPinball.Unity
 					name, EventName, sources.Length, string.Join(", ", sources.Select(s => s.GetType().Name)));
 			return source != null;
 		}
-		protected override void Subscribe(IPinballEventEmitter s) => s.OnPinballEvent += OnEvent;
+		protected override void Subscribe(IPinballEventEmitter s) {
+			s.OnPinballEvent += OnEvent;
+			if (s is IPinballEventState state && state.TryGetEventState(EventName, out var current))
+				OnEvent(s, current);
+		}
 		protected override void Unsubscribe(IPinballEventEmitter s) => s.OnPinballEvent -= OnEvent;
 		protected override void OnEvent(object sender, PinballEventArgs e) {
 			if (e.Name != EventName)

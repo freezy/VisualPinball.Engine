@@ -3902,6 +3902,7 @@ namespace VisualPinball.Unity
 						Friction = _terminalPhysicsMaterial.Friction,
 						ScatterAngleRad = math.radians(_terminalPhysicsMaterial.ScatterAngle),
 					};
+					if (physicsEngine && physicsEngine.UseUnifiedPhysics) UnifiedFriction.Apply(ref terminalInfo.Material);
 				}
 				using var terminalIndices = new NativeArray<int>(_colliderMesh.GetIndices(1),
 					Allocator.TempJob);

@@ -152,7 +152,7 @@ namespace VisualPinball.Unity
 	[PackAs("Actuator")]
 	[AddComponentMenu("Pinball/Mechs/Motion Controller")]
 	[HelpURL("https://docs.visualpinball.org/creators-guide/manual/mechanisms/motion-controllers.html")]
-	public class MotionControllerComponent : MonoBehaviour, ICoilDeviceComponent, ISwitchDeviceComponent, IAnimationValueProvider<float>, IPinballEventEmitter, ISerializationCallbackReceiver, IPackable
+	public class MotionControllerComponent : MonoBehaviour, ICoilDeviceComponent, ISwitchDeviceComponent, IAnimationValueProvider<float>, IPinballEventEmitter, IPinballEventState, ISerializationCallbackReceiver, IPackable
 	{
 		public const string MotionCoilItem = "actuator_coil";
 
@@ -210,6 +210,12 @@ namespace VisualPinball.Unity
 		public PinballEvent[] Events => new[] { new PinballEvent(MovingEvent, PinballEventUnit.None) };
 		public event EventHandler<PinballEventArgs> OnPinballEvent;
 		private bool _reportedMoving;
+
+		bool IPinballEventState.TryGetEventState(string name, out PinballEventArgs current)
+		{
+			current = new PinballEventArgs(MovingEvent, _reportedMoving ? 1 : 0, PinballEventUnit.None);
+			return name == MovingEvent;
+		}
 
 		// Position commands can start or reverse travel without a coil edge.
 		private void ReportMotion(bool moving)

@@ -8,6 +8,12 @@ namespace VisualPinball.Unity
 		public event EventHandler<PinballEventArgs> OnPinballEvent;
 	}
 
+	// Continuous signals can already be active when a listener is enabled.
+	internal interface IPinballEventState
+	{
+		bool TryGetEventState(string name, out PinballEventArgs current);
+	}
+
 	public readonly struct PinballEvent
 	{
 		public readonly string Name;

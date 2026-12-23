@@ -30,7 +30,7 @@ namespace VisualPinball.Unity
 		private const double Eos = math.PI / 30, Preload = 0.5;
 		internal int Id;
 		private float _voltage;
-		private double _stop, _offset, _rest, _minimum, _slop, _spring;
+		private double _preload, _stop, _offset, _rest, _minimum, _slop, _spring;
 		private readonly double _linkStiffness, _tautDrag, _slackDrag;
 		private double _x, _velocity, _power, _hold;
 		private bool _rigid, _shorted, _on, _pinned;
@@ -78,6 +78,7 @@ namespace VisualPinball.Unity
 		// at release and avoids simulating thousands of calibration ticks.
 		private double ReturnSpring(double returnTime)
 		{
+			_preload = Preload;
 			var lo = 1.0;
 			var hi = 50000.0;
 			var stroke = _rest - _minimum;
@@ -89,6 +90,14 @@ namespace VisualPinball.Unity
 					var x = Position(_stop * (1 - t * t), out var lever, out _);
 					var twiceEnergy = (2 * Preload + k * (stroke + _rest - x)) * (x - _minimum);
 					seconds += 2 * _stop * t / 16 * math.sqrt((Inertia + Mass * lever * lever) / math.max(1e-18, twiceEnergy));
+				}
+				// For a slow return even the weakest spring can be too
+				// fast at nominal preload. Scaling both forces by r^2
+				// stretches the entire energy integral by 1/r.
+				if (n == 21 && lo == 1 && seconds < returnTime) {
+					var ratio = seconds / returnTime;
+					_preload *= ratio * ratio;
+					return k * ratio * ratio;
 				}
 				if (seconds > returnTime) lo = k;
 				else hi = k;
@@ -221,7 +230,7 @@ namespace VisualPinball.Unity
 			var mean = _rigid ? 2 * i0 * i1 / (i0 + i1) : Inertia;
 			var p0 = i0 * _omega;
 			var p1 = mean * (_omega + _direction * world) - p0;
-			var torque = -lm * (Preload + _spring * (_rest - 0.5 * (_at + at)));
+			var torque = -lm * (_preload + _spring * (_rest - 0.5 * (_at + at)));
 			var tangent = mean + half * h * 0.5 * _spring * lm * lm;
 			if (_rigid) {
 				var slope = math.abs(da) > 1e-9 ? (1 / i1 - 1 / i0) / da : -2 * Mass * lm * _slope / (i0 * i0);

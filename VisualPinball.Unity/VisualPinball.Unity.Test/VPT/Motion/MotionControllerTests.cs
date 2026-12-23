@@ -442,6 +442,8 @@ namespace VisualPinball.Unity.Test.VPT.Motion
 				};
 				api.MoveTo(0.4f);
 				api.MoveTo(0.8f);
+				Assert.That(((IPinballEventState)controller).TryGetEventState(MotionControllerComponent.MovingEvent, out var current), Is.True);
+				Assert.That(current.Value, Is.EqualTo(1));
 				api.SnapTo(0.5f);
 				api.SnapTo(0.1f);
 				Assert.That(values, Is.EqualTo(new[] { 1f, 0f }));

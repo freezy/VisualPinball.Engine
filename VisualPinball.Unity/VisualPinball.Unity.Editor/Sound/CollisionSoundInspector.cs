@@ -37,7 +37,7 @@ namespace VisualPinball.Unity.Editor
 			var sound = (CollisionSoundComponent)target;
 			if (sound.SoundAsset && sound.SoundAsset is not CollisionSoundAsset)
 				EditorGUILayout.HelpBox("Assign a collision sound profile, including its impact rules and samples.", MessageType.Error);
-			if (!sound.GetComponent<ItemComponent>())
+			if (sound.GetRequiredType() is { } requiredType && !sound.GetComponent(requiredType))
 				EditorGUILayout.HelpBox("Place this component on the collider's item, or on the table for ball collisions.", MessageType.Error);
 		}
 	}

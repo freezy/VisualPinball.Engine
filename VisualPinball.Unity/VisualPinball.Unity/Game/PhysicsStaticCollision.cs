@@ -138,6 +138,8 @@ namespace VisualPinball.Unity
 				case ColliderType.SpringHinge:
 					ref var springHingeState = ref state.GetSpringHingeState(colliderId, ref colliders);
 					ref var springHingeCollider = ref colliders.SpringHinge(colliderId);
+					// The hinge sweep includes angular velocity at the witness point.
+					impactSpeed = -ball.CollisionEvent.HitOrgNormalVelocity;
 					springHingeCollider.Collide(ref ball, ref springHingeState, in ball.CollisionEvent, ref state);
 					break;
 

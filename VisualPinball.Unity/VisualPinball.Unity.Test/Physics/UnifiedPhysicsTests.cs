@@ -43,7 +43,7 @@ namespace VisualPinball.Unity.Test
 				bool rod = false, bool? sling = null, bool guided = false, float slope = 0, int points = 0, bool curved = false, int fan = 0,
 				bool backstop = false, bool? spinner = null, bool? bumper = null, bool mesh = false, bool selfWired = true, int wire = 0,
 				int sensors = 0, bool kicker = false, bool fallIn = true, bool drop = false, bool blade = false, bool cup = false, bool fallThrough = false,
-				SupportFace support = SupportFace.None)
+				SupportFace support = SupportFace.None, bool sideWall = false)
 			{
 				kicker |= cup;
 				_root.SetActive(false);
@@ -72,6 +72,11 @@ namespace VisualPinball.Unity.Test
 						};
 					}
 					var targetId = -1;
+					if (sideWall) {
+						var wall = new ColliderInfo { ItemId = 45, ItemType = ItemType.Surface };
+						targetId = colliders.Lookups.Length;
+						colliders.Add(new LineCollider(new float2(30, -100), new float2(30, 100), 0, 50, wall), float4x4.identity);
+					}
 					if (target || drop || blade) {
 						var info = new ColliderInfo { ItemId = 4, ItemType = ItemType.HitTarget, FireEvents = true };
 						targetId = colliders.Add(new TriangleCollider(new float3(0, -100, 0), new float3(0, 0, 100),
@@ -611,6 +616,21 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void CoincidentPlacementCannotPushThroughAnUnseenWall()
+		{
+			using var rig = new Rig(floor: false, gravity: 0, sideWall: true);
+			rig.Put(new float3(0, 0, 25));
+			rig.Put(new float3(0, 0, 25), id: 2);
+			var b = rig.Ball(2);
+			b.IsFrozen = true;
+			rig.Context.BallStates.Ref[2] = b;
+			rig.Run(2);
+			Assert.That(rig.Ball().Position.x, Is.LessThanOrEqualTo(5.001f));
+			Assert.That(math.distance(rig.Ball().Position, b.Position), Is.GreaterThanOrEqualTo(49.999f));
+			Assert.That(rig.Ball().Velocity, Is.EqualTo(float3.zero));
+		}
+
+		[Test]
 		public void TeleportPastTheBatLayerCannotStallAnotherBall()
 		{
 			using var rig = new Rig(gravity: 0, floor: false, bat: 1);
@@ -838,6 +858,7 @@ namespace VisualPinball.Unity.Test
 			Assert.That(Stroke(40, 60).x, Is.GreaterThan(nominal.x));
 			Assert.That(Stroke(28, 60, 0.6).x, Is.GreaterThan(nominal.x));
 			Assert.That(Stroke(28, 45).y, Is.LessThan(nominal.y));
+			Assert.That(Stroke(28, 120).y, Is.GreaterThan(Stroke(28, 100).y));
 		}
 
 		[TestCase(1)]
