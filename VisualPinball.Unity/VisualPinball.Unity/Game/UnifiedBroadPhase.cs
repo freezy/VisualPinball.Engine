@@ -97,7 +97,7 @@ namespace VisualPinball.Unity
 
 		internal Range Query(int index, in BallState ball, float dt, float remaining, in NativeOctree<int> tree,
 			ref NativeColliders colliders, ref PhysicsState state, ref NativeParallelHashSet<int> overlaps,
-			ref NativeList<int> sorted, ref NativeList<UnifiedSling> slings, ref PhysicsCounters counters)
+			ref NativeList<int> sorted, ref NativeList<UnifiedSling> slings, ref NativeList<UnifiedContact> previous, ref PhysicsCounters counters)
 		{
 			var moving = colliders.IsKinematic && !state.KinematicItemsOutOfOctree.IsEmpty;
 			ref var range = ref _ranges.GetElementAsRef(2 * index + (colliders.IsKinematic ? 1 : 0));
@@ -124,6 +124,15 @@ namespace VisualPinball.Unity
 				ref var plate = ref slings.GetElementAsRef(i);
 				if (plate.Kinematic == colliders.IsKinematic && plate.Active)
 					overlaps.Add(plate.Guide > 0 ? plate.Guide - 1 : plate.ColliderId);
+			}
+			// A stretched cord can follow the ball outside its rest bounds.
+			// Re-sample loaded spans until they actually lose contact.
+			if (!colliders.IsKinematic) {
+				for (var i = 0; i < previous.Length; i++) {
+					ref var c = ref previous.GetElementAsRef(i);
+					if (c.BallId == ball.Id && c.BandIndex > 0 && c.LoadImpulse > 0 && !c.Kinematic && c.ColliderId >= 0)
+						overlaps.Add(c.ColliderId);
+				}
 			}
 			PhysicsStaticNarrowPhase.SortCandidates(ref colliders, ref overlaps, ref sorted, ref state, includeDisabled: !colliders.IsKinematic);
 			if (!colliders.IsKinematic) {

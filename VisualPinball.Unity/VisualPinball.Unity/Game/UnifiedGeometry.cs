@@ -210,9 +210,7 @@ namespace VisualPinball.Unity
 				}
 				case ColliderType.Line3D: {
 					ref var line = ref colliders.Line3D(id);
-					var axis = line.End - line.Start;
-					var t = math.dot(p - line.Start, axis) / math.max(math.lengthsq(axis), 1e-12f);
-					return t >= 0 && t <= 1 && Radial(p - (line.Start + axis * t), radius);
+					return Segment(p, travel, line.Start, line.End, radius);
 				}
 				case ColliderType.Point:
 					return Radial(p - colliders.Point(id).P, radius);
@@ -243,6 +241,17 @@ namespace VisualPinball.Unity
 				default:
 					return false;
 			}
+		}
+
+		// Test the infinite cylinder first. The centre can move past
+		// an endpoint before the radial gap closes.
+		internal bool Segment(float3 p, float3 travel, float3 a, float3 b, float radius)
+		{
+			var axis = b - a;
+			var t = math.dot(p - a, axis) / math.max(math.lengthsq(axis), 1e-12f);
+			if (!Radial(p - a - t * axis, radius)) return false;
+			var q = p + travel * Arrival(travel);
+			return math.dot(q - a, axis) >= 0 && math.dot(b - q, axis) >= 0;
 		}
 
 		private float Arrival(float3 travel) => Gap <= 0 ? 0 : math.saturate(Gap / math.max(1e-9f, -math.dot(travel, Normal)));

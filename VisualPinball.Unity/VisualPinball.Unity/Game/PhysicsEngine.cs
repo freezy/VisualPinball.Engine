@@ -1385,6 +1385,14 @@ namespace VisualPinball.Unity
 			var sw = Stopwatch.StartNew();
 			var playfield = GetComponentInChildren<PlayfieldComponent>();
 
+			// Turntable Awake may have run before the rolling controller was prepared.
+			if (UseUnifiedPhysics && !_ctx.TurntableStates.Ref.IsEmpty) {
+				foreach (var disc in GetComponentsInChildren<TurntableComponent>()) {
+					if (_ctx.TurntableStates.Ref.TryGetEntryIndex(disc.ItemId, out var entry))
+						_ctx.TurntableStates.Ref.GetValueByEntryIndex(entry).RollingSurfaceId = RollingSoundComponent.SurfaceId(disc, null);
+				}
+			}
+
 			// Collect collidables and kinematics in Start() after every item's Awake() has run,
 			// so components created dynamically during Awake() (such as flipper correction triggers)
 			// are always included regardless of Awake() execution order.

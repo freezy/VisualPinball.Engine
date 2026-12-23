@@ -158,6 +158,7 @@ namespace VisualPinball.Unity
 				synced.MotorOn = turntable.MotorOn;
 				synced.SpinClockwise = turntable.SpinClockwise;
 				synced.RotationAngle = turntable.RotationAngle;
+				synced.RollingSurfaceId = turntable.RollingSurfaceId;
 				TurntablePhysics.RefreshTargetSpeed(ref synced);
 				turntable = synced;
 			});
@@ -210,8 +211,7 @@ namespace VisualPinball.Unity
 				SpinClockwise = SpinClockwise,
 				IsKinematic = IsKinematic,
 				RotationAngle = 0f,
-				VisualSpeedFactor = VisualSpeedFactor,
-				RollingSurfaceId = RollingSoundComponent.SurfaceId(this, null)
+				VisualSpeedFactor = VisualSpeedFactor
 			};
 			TurntablePhysics.RefreshTargetSpeed(ref state);
 			return state;
