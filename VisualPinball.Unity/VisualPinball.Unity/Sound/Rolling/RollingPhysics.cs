@@ -127,12 +127,103 @@ namespace VisualPinball.Unity
 				&& math.dot(math.normalizesafe(normal), -math.normalizesafe(gravity)) > 0.1f;
 		}
 
+		private static void ObserveContact(ref PhysicsState state, in BallState ball, in ContactBufferElement contact,
+			ref NativeList<RollingCandidate> candidates, NativeList<int> owners, float step,
+			bool accumulate, bool hasDisabled, bool hasSupportFrames, float3 defaultGravity, float defaultGravityLen)
+		{
+			var evt = contact.CollEvent;
+			ref var colliders = ref (evt.IsKinematic ? ref state.KinematicColliders : ref state.Colliders);
+			ref var header = ref state.GetColliderHeader(ref colliders, evt.ColliderId);
+			if (hasDisabled && state.DisabledCollisionItems.Contains(header.ItemId)) return;
+			var normal = math.normalizesafe(evt.HitNormal);
+			var point = ball.Position - normal * ball.Radius;
+			float3 surfaceVelocity;
+			if (!header.IsTransformed && (evt.IsKinematic || header.Type == ColliderType.Flipper || header.Type == ColliderType.SpringHinge)) {
+				ref var matrix = ref state.GetNonTransformableColliderMatrix(evt.ColliderId, ref colliders);
+				var localPoint = math.inverse(matrix).MultiplyPoint(point);
+				surfaceVelocity = matrix.MultiplyVector(SurfaceVelocity(ref state, ref colliders, in evt, localPoint));
+			} else surfaceVelocity = SurfaceVelocity(ref state, ref colliders, in evt, point);
+			var velocity = ball.Velocity - surfaceVelocity;
+			var gravity = defaultGravity;
+			if (hasSupportFrames && state.Rolling.SupportFrames.TryGetValue(header.ItemId, out var frame)) {
+				var direction = frame.StaticDirection;
+				if (evt.IsKinematic && state.KinematicTransforms.TryGetValue(header.ItemId, out var matrix)) direction = matrix.MultiplyVector(frame.LocalDirection);
+				// Acoustic frames own their baked direction; the non-transformable collider map is not their registry.
+				gravity = math.normalizesafe(direction) * defaultGravityLen;
+			}
+			// Eligibility uses the post-collision, pre-contact snapshot: support impulses can add a separating normal velocity.
+			// Rolling speed still uses the resolved ball-center velocity, projected into the support tangent.
+			if (!math.all(math.isfinite(velocity)) || !IsSupport(normal, gravity, evt.HitDistance, math.dot(contact.FrictionVelocity - surfaceVelocity, normal))) return;
+			var weight = math.max(0, -math.dot(gravity, normal)) * step;
+			var speed = math.length(velocity - normal * math.dot(velocity, normal));
+			var index = -1;
+			var count = 0;
+			for (var c = 0; c < candidates.Length; c++) {
+				if (accumulate && owners[c] != ball.Id) continue;
+				count++;
+				if (candidates.GetElementAsRef(c).Surface == header.RollingSurfaceId) { index = c; break; }
+			}
+			if (index >= 0) {
+				ref var candidate = ref candidates.GetElementAsRef(index);
+				candidate.Weight += weight;
+				if (accumulate) {
+					candidate.Speed = speed;
+					candidate.Velocity = velocity;
+					candidate.ItemId = header.ItemId;
+				}
+			} else if (count < MaxCandidates) {
+				if (accumulate) owners.Add(ball.Id);
+				candidates.Add(new RollingCandidate { Surface = header.RollingSurfaceId,
+					ItemId = header.ItemId, Weight = weight, Speed = speed, Velocity = velocity });
+			}
+		}
+
 		internal static void Observe(ref PhysicsState state, ref NativeList<ContactBufferElement> contacts, ref NativeList<RollingCandidate> candidates, float step, double time, NativeList<int> owners = default, bool finish = true)
 		{
-			if (!state.Rolling.IsCreated) return;
+			if (!state.Rolling.IsCreated || state.Rolling.Balls.IsEmpty) return;
 			// Unified physics keeps candidates across substeps. Track owners separately
 			// so the per-ball candidate size and limit are identical in both modes.
 			var accumulate = owners.IsCreated;
+			var hasDisabled = !state.DisabledCollisionItems.IsEmpty;
+			var hasSupportFrames = !state.Rolling.SupportFrames.IsEmpty;
+			var defaultGravity = state.Env.Gravity;
+			var defaultGravityLen = math.length(defaultGravity);
+			if (accumulate) {
+				// Unified physics calls Observe per substep; iterate contacts once in O(C)
+				// instead of scanning all contacts for every ball in O(B * C).
+				var lastBallId = -1;
+				var lastBallEntry = -1;
+				var lastBallValid = false;
+				for (var i = 0; i < contacts.Length; i++) {
+					ref var contact = ref contacts.GetElementAsRef(i);
+					if (contact.IsDuplicate || contact.CollEvent.ColliderId < 0 || !contact.CollEvent.IsContact) continue;
+					if (contact.BallId != lastBallId) {
+						lastBallId = contact.BallId;
+						lastBallValid = state.Balls.TryGetEntryIndex(lastBallId, out lastBallEntry)
+							&& state.Rolling.Balls.ContainsKey(lastBallId);
+					}
+					if (!lastBallValid) continue;
+					ref var ball = ref state.Balls.GetValueByEntryIndex(lastBallEntry);
+					if (ball.IsFrozen) continue;
+					ObserveContact(ref state, in ball, in contact, ref candidates, owners, step, true, hasDisabled, hasSupportFrames, defaultGravity, defaultGravityLen);
+				}
+				if (!finish) return;
+				using var finalBalls = state.Balls.GetEnumerator();
+				while (finalBalls.MoveNext()) {
+					ref var ball = ref finalBalls.Current.Value;
+					if (!state.Rolling.Balls.TryGetEntryIndex(ball.Id, out var rollingEntryIndex)) continue;
+					ref var rolling = ref state.Rolling.Balls.GetValueByEntryIndex(rollingEntryIndex);
+					rolling.Position = ball.Position;
+					rolling.Frozen = ball.IsFrozen;
+					if (ball.IsFrozen) {
+						rolling.Supported = rolling.ReservedSupport = false; rolling.SupportItemId = 0;
+						rolling.Surface = rolling.ReservedSurface = 0; rolling.Speed = 0; rolling.Velocity = default; rolling.History.Clear();
+						continue;
+					}
+					Reduce(ref rolling, ref candidates, time, ref state.Rolling.Transitions, owners);
+				}
+				return;
+			}
 			using var balls = state.Balls.GetEnumerator();
 			while (balls.MoveNext()) {
 				ref var ball = ref balls.Current.Value;
@@ -146,36 +237,13 @@ namespace VisualPinball.Unity
 					rolling.Surface = rolling.ReservedSurface = 0; rolling.Speed = 0; rolling.Velocity = default; rolling.History.Clear();
 					continue;
 				}
-				if (!accumulate) candidates.Clear();
+				candidates.Clear();
 				for (var i = 0; i < contacts.Length; i++) {
 					ref var contact = ref contacts.GetElementAsRef(i);
 					if (contact.BallId != ball.Id || contact.IsDuplicate || contact.CollEvent.ColliderId < 0 || !contact.CollEvent.IsContact) continue;
-					ref var evt = ref contact.CollEvent;
-					ref var colliders = ref (evt.IsKinematic ? ref state.KinematicColliders : ref state.Colliders);
-					ref var header = ref state.GetColliderHeader(ref colliders, evt.ColliderId);
-					if (state.DisabledCollisionItems.Contains(header.ItemId)) continue;
-					var normal = math.normalizesafe(evt.HitNormal);
-					var point = ball.Position - normal * ball.Radius;
-					float3 surfaceVelocity;
-					if (!header.IsTransformed && (evt.IsKinematic || header.Type == ColliderType.Flipper || header.Type == ColliderType.SpringHinge)) {
-						ref var matrix = ref state.GetNonTransformableColliderMatrix(evt.ColliderId, ref colliders);
-						var localPoint = math.inverse(matrix).MultiplyPoint(point);
-						surfaceVelocity = matrix.MultiplyVector(SurfaceVelocity(ref state, ref colliders, in evt, localPoint));
-					} else surfaceVelocity = SurfaceVelocity(ref state, ref colliders, in evt, point);
-					var velocity = ball.Velocity - surfaceVelocity;
-					var gravity = state.Env.Gravity;
-					if (state.Rolling.SupportFrames.TryGetValue(header.ItemId, out var frame)) {
-						var direction = frame.StaticDirection;
-						if (evt.IsKinematic && state.KinematicTransforms.TryGetValue(header.ItemId, out var matrix)) direction = matrix.MultiplyVector(frame.LocalDirection);
-						// Acoustic frames own their baked direction; the non-transformable collider map is not their registry.
-						gravity = math.normalizesafe(direction) * math.length(state.Env.Gravity);
-					}
-					// Eligibility uses the post-collision, pre-contact snapshot: support impulses can add a separating normal velocity.
-					// Rolling speed still uses the resolved ball-center velocity, projected into the support tangent.
-					if (!math.all(math.isfinite(velocity)) || !IsSupport(normal, gravity, evt.HitDistance, math.dot(contact.FrictionVelocity - surfaceVelocity, normal))) continue;
-					RecordSupport(ref candidates, owners, ball.Id, header.ItemId, header.RollingSurfaceId, velocity, normal, gravity, step);
+					ObserveContact(ref state, in ball, in contact, ref candidates, owners, step, false, hasDisabled, hasSupportFrames, defaultGravity, defaultGravityLen);
 				}
-				if (finish) Reduce(ref rolling, ref candidates, time, ref state.Rolling.Transitions, owners);
+				if (finish) Reduce(ref rolling, ref candidates, time, ref state.Rolling.Transitions);
 			}
 		}
 

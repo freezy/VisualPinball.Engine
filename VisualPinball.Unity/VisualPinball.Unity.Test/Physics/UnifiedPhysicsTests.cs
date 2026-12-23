@@ -2860,6 +2860,102 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void CarryReturnsFalseWhenBandModeChanges()
+		{
+			var law = UnifiedContactLaw.Create(ItemType.Rubber, 25 * UnifiedContactLaw.Length);
+			var prevBand = new UnifiedContact { BandIndex = 1, LoadImpulse = 0.01, Normal = new double3(0, 1, 0), Law = law };
+			var nextSolid = new UnifiedContact { BandIndex = 0, Normal = new double3(0, 1, 0) };
+			Assert.That(nextSolid.Carry(in prevBand), Is.False);
+			Assert.That(nextSolid.Continuing, Is.True);
+			Assert.That(nextSolid.Law.Hertz, Is.Zero);
+
+			var prevSolid = new UnifiedContact { BandIndex = 0, LoadImpulse = 0.01, Normal = new double3(0, 1, 0), Law = law };
+			var nextBand = new UnifiedContact { BandIndex = 1, Normal = new double3(0, 1, 0) };
+			Assert.That(nextBand.Carry(in prevSolid), Is.False);
+			Assert.That(nextBand.Continuing, Is.True);
+
+			var sameSolid = new UnifiedContact { BandIndex = 0, Normal = new double3(0, 1, 0) };
+			Assert.That(sameSolid.Carry(in prevSolid), Is.True);
+			Assert.That(sameSolid.Law.Hertz, Is.EqualTo(law.Hertz));
+		}
+
+		[Test]
+		public void NormalLoadOnlyAndTangentLoadMatchFullLoad()
+		{
+			var r = 25 * UnifiedContactLaw.Length;
+			var sqrtMass = math.sqrt(UnifiedContactLaw.Mass);
+			var laws = new[] {
+				UnifiedContactLaw.Create(ItemType.Playfield, r, 0.23),
+				UnifiedContactLaw.Create(ItemType.Ball, r * 0.5),
+				UnifiedContactLaw.Create(ItemType.Flipper, r),
+				UnifiedContactLaw.Create(ItemType.Primitive, r),
+				UnifiedContactLaw.Hinge(r, 1e-6, 5e-7),
+			};
+			var cases = new[] {
+				(1e-5, 1e-5 + 1e-12, 1e-3), // short move
+				(1e-5, 1.8e-5, 1e-4),       // long compression
+				(2e-5, 1.2e-5, 1e-4),       // long unloading
+				(0.0, 5e-6, 1e-4),          // fresh entry
+			};
+			foreach (var law in laws) {
+				foreach (var (start, end, h) in cases) {
+					var sFull = new UnifiedContactLaw.Start(in law, start);
+					var full = law.Load(ref sFull, start, end, sqrtMass, h);
+					var sLazy = default(UnifiedContactLaw.Start);
+					var nOnly = law.NormalLoadOnly(ref sLazy, start, end, sqrtMass, h, out var dnOnly);
+					Assert.That(nOnly, Is.EqualTo(full.Normal).Within(1e-10 * math.max(1, full.Normal)));
+					Assert.That(dnOnly, Is.EqualTo(full.Slope).Within(1e-9 * math.max(1, math.abs(full.Slope))));
+					if (full.Normal > 0) {
+						law.TangentLoad(ref sLazy, start, end, nOnly, out var mean, out var patch, out var rolling);
+						Assert.That(math.length(mean - full.Mean), Is.LessThan(1e-12 * math.max(1, math.length(full.Mean))));
+						Assert.That(patch, Is.EqualTo(full.Radius).Within(1e-12 * math.max(1, full.Radius)));
+						Assert.That(rolling, Is.EqualTo(full.Rolling).Within(1e-12));
+					}
+				}
+			}
+		}
+
+		[Test]
+		public void RollingObserveAccumulateMatchesPerBallPath()
+		{
+			using var rig = new Rig(unified: true);
+			for (var i = 1; i <= 3; i++) {
+				rig.Put(new float3(i * 120, 200, 25), new float3(8 * i, 5, 0), id: i);
+				rig.Context.Rolling.RegisterBall(i, 1);
+			}
+			ref var state = ref rig.Context.UpdateState();
+			var contacts = new NativeList<ContactBufferElement>(4, Allocator.Temp);
+			var candAcc = new NativeList<RollingCandidate>(8, Allocator.Temp);
+			var owners = new NativeList<int>(8, Allocator.Temp);
+			var candRef = new NativeList<RollingCandidate>(8, Allocator.Temp);
+			try {
+				for (var id = 1; id <= 3; id++) {
+					var evt = new CollisionEventData { HitNormal = new float3(0, 0, 1), HitDistance = 0f, IsContact = true };
+					evt.SetCollider(0, false);
+					contacts.Add(new ContactBufferElement(id, evt));
+				}
+				RollingPhysics.Observe(ref state, ref contacts, ref candAcc, 0.05f, 0.001, owners, finish: false);
+				RollingPhysics.Observe(ref state, ref contacts, ref candAcc, 0.05f, 0.002, owners, finish: true);
+				var accBalls = new RollingBallState[3];
+				for (var i = 0; i < 3; i++) accBalls[i] = state.Rolling.Balls[i + 1];
+
+				for (var id = 1; id <= 3; id++) state.Rolling.Balls[id] = new RollingBallState { BallId = id, Generation = 1 };
+				RollingPhysics.Observe(ref state, ref contacts, ref candRef, 0.1f, 0.002, default, finish: true);
+				for (var i = 0; i < 3; i++) {
+					var refBall = state.Rolling.Balls[i + 1];
+					Assert.That(accBalls[i].Supported, Is.EqualTo(refBall.Supported));
+					Assert.That(accBalls[i].Surface, Is.EqualTo(refBall.Surface));
+					Assert.That(accBalls[i].Speed, Is.EqualTo(refBall.Speed).Within(1e-4f));
+				}
+			} finally {
+				contacts.Dispose();
+				candAcc.Dispose();
+				owners.Dispose();
+				candRef.Dispose();
+			}
+		}
+
+		[Test]
 		public void BackedRubberEnergyMatchesForce()
 		{
 			var law = UnifiedContactLaw.Create(ItemType.Flipper, 25 * UnifiedContactLaw.Length);

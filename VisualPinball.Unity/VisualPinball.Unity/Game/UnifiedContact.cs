@@ -23,10 +23,11 @@ namespace VisualPinball.Unity
 	{
 		internal int Id;
 		internal int Parent, Offset, Head;
+		internal int PrevStart, PrevEnd;
 		internal bool NeedsProjection;
 		internal int Entry;
 		internal float3 Rotation;
-		internal double Radius, InvMass, InvInertia;
+		internal double Radius, InvMass, InvInertia, SqrtMass, SqrtTangentMass;
 		internal double3 Velocity, Spin, StartVelocity, StartSpin;
 		internal float3 Acceleration;
 		internal double3 LastAcceleration, LastSpinAcceleration;
@@ -37,10 +38,13 @@ namespace VisualPinball.Unity
 			Entry = -1;
 			Rotation = default;
 			Parent = Offset = Head = -1;
+			PrevStart = PrevEnd = 0;
 			NeedsProjection = false;
 			Radius = ball.Radius * Length;
 			InvMass = ball.IsFrozen ? 0 : 1 / (ball.Mass * Mass);
 			InvInertia = 2.5 * InvMass / (Radius * Radius);
+			SqrtMass = InvMass > 0 ? math.sqrt(1 / InvMass) : 0;
+			SqrtTangentMass = InvMass > 0 ? math.sqrt(1 / (InvMass + Radius * Radius * InvInertia)) : 0;
 			Velocity = StartVelocity = ball.IsFrozen ? double3.zero : (double3)ball.Velocity * Speed;
 			Spin = StartSpin = ball.IsFrozen ? double3.zero : (double3)ball.AngularMomentum * (100.0 / ball.Inertia);
 			Acceleration = acceleration;
@@ -142,6 +146,7 @@ namespace VisualPinball.Unity
 
 		internal void Turn(double3 from, double3 to)
 		{
+			if (math.all(from == to)) return;
 			Shear = Transport(Shear, from, to);
 			Roll = Transport(Roll, from, to);
 		}
@@ -152,18 +157,21 @@ namespace VisualPinball.Unity
 		// velocity. Tilt and twist return to their caps along the trial torque.
 		// The stored stretch is changed only in the trial patch.
 		private static double3 Spring(ref double3 stretch, double oldK, double k, double dk, double damping, double dd,
-			double3 rate, double3x3 projection, double limit, double dLimit, double h, bool grip, ref UnifiedFrictionEdge edge, double3 normal,
+			double3 rate, double3x3 projection, double limit, double dLimit, double h, bool grip, bool jacobian, ref UnifiedFrictionEdge edge, double3 normal,
 			out double3x3 rateSlope, out double3 depthSlope)
 		{
 			if (k > oldK) stretch *= oldK / k;
 			var drag = 0.5 * k * h + damping;
 			var trial = k * stretch + drag * rate;
-			var dTrial = (0.5 * dk * h + dd) * rate;
-			if (k <= oldK) dTrial += dk * stretch;
 			var sq = math.lengthsq(trial);
 			if (grip ? !edge.Read(trial, rate, drag, limit, dLimit, normal) : sq <= limit * limit) {
-				rateSlope = projection * drag;
-				depthSlope = dTrial;
+				if (jacobian) {
+					rateSlope = projection * drag;
+					depthSlope = (0.5 * dk * h + dd) * rate + (k <= oldK ? dk * stretch : double3.zero);
+				} else {
+					rateSlope = default;
+					depthSlope = default;
+				}
 				stretch += h * rate;
 				if (grip && sq > limit * limit && k * k * math.lengthsq(stretch) > limit * limit)
 					stretch *= limit / (k * math.length(stretch));
@@ -175,8 +183,13 @@ namespace VisualPinball.Unity
 				var speed = math.length(rate);
 				if (speed > 1e-14) {
 					var direction = rate / speed;
-					rateSlope = (projection - Outer(direction, direction)) * (limit / speed);
-					depthSlope = dLimit * direction;
+					if (jacobian) {
+						rateSlope = (projection - Outer(direction, direction)) * (limit / speed);
+						depthSlope = dLimit * direction;
+					} else {
+						rateSlope = default;
+						depthSlope = default;
+					}
 					return limit * direction;
 				}
 				rateSlope = default;
@@ -185,15 +198,79 @@ namespace VisualPinball.Unity
 			}
 			var norm = math.sqrt(sq);
 			var axis = trial / norm;
-			rateSlope = (projection - Outer(axis, axis)) * (drag * limit / norm);
-			depthSlope = dLimit * axis + (limit / norm) * (dTrial - axis * math.dot(axis, dTrial));
+			if (jacobian) {
+				var dTrial = (0.5 * dk * h + dd) * rate + (k <= oldK ? dk * stretch : double3.zero);
+				rateSlope = (projection - Outer(axis, axis)) * (drag * limit / norm);
+				depthSlope = dLimit * axis + (limit / norm) * (dTrial - axis * math.dot(axis, dTrial));
+			} else {
+				rateSlope = default;
+				depthSlope = default;
+			}
 			var value = limit * axis;
 			stretch += (value - k * stretch) * (h / drag);
 			return value;
 		}
 
+		// 2D tangent-plane spring for SolveTangent (normal = (0,0,+-1), constant load/depth).
+		internal static double2 Spring2D(ref double2 stretch, double oldK, double k, double drag,
+			double2 rate, double limit, double h, bool grip, ref UnifiedFrictionEdge edge, double3 normal,
+			out double2x2 rateSlope)
+		{
+			if (k > oldK) stretch *= oldK / k;
+			var trial = k * stretch + drag * rate;
+			var sq = math.lengthsq(trial);
+			if (grip ? !edge.Read(new double3(trial, 0), new double3(rate, 0), drag, limit, 0, normal) : sq <= limit * limit) {
+				rateSlope = new double2x2(drag, 0, 0, drag);
+				stretch += h * rate;
+				if (grip && sq > limit * limit && k * k * math.lengthsq(stretch) > limit * limit)
+					stretch *= limit / (k * math.length(stretch));
+				return trial;
+			}
+			if (grip) {
+				var held = k * math.length(stretch);
+				if (held > limit) stretch *= limit / held;
+				var speed = math.length(rate);
+				if (speed > 1e-14) {
+					var dir = rate / speed;
+					var s = limit / speed;
+					rateSlope = new double2x2(
+						(1 - dir.x * dir.x) * s, -dir.x * dir.y * s,
+						-dir.y * dir.x * s, (1 - dir.y * dir.y) * s);
+					return limit * dir;
+				}
+				rateSlope = default;
+				return default;
+			}
+			var norm = math.sqrt(sq);
+			var axis = trial / norm;
+			var sc = drag * limit / norm;
+			rateSlope = new double2x2(
+				(1 - axis.x * axis.x) * sc, -axis.x * axis.y * sc,
+				-axis.y * axis.x * sc, (1 - axis.y * axis.y) * sc);
+			var value = limit * axis;
+			stretch += (value - k * stretch) * (h / drag);
+			return value;
+		}
+
+		internal void FinalizeTangent(in UnifiedContactLaw law, double kt, double kr, double end, bool sliding)
+		{
+			HasMode = true;
+			Sliding = sliding;
+			if (end <= 0) {
+				this = default;
+				return;
+			}
+			var root = math.sqrt(end);
+			Stiffness = law.ShearUnit * root;
+			TiltStiffness = law.TiltUnit * root * end;
+			Shear *= math.min(1, kt / Stiffness);
+			var scale = math.min(1, kr / TiltStiffness);
+			Roll *= scale;
+			Twist *= scale;
+		}
+
 		internal void Evaluate(in UnifiedContactLaw law, in UnifiedLoad load, double3 normal, double3 slip,
-			double3 spin, double mass, double tangentMass, double arm, double h, double end, ref UnifiedResponse result, ref UnifiedFrictionEdge edge)
+			double3 spin, double sqrtMass, double sqrtTangentMass, double arm, double h, double end, bool jacobian, ref UnifiedResponse result, ref UnifiedFrictionEdge edge)
 		{
 			var mean = load.Mean;
 			if (mean.y <= 0) {
@@ -201,49 +278,53 @@ namespace VisualPinball.Unity
 				return;
 			}
 			var dp = load.MeanSlope;
-			var axial = Outer(normal, normal);
-			var plane = double3x3.identity - axial;
+			var axial = jacobian ? Outer(normal, normal) : default;
+			var plane = jacobian ? double3x3.identity - axial : default;
 			var shearUnit = law.ShearUnit;
-			var tiltUnit = law.Hertz * law.Radius;
+			var tiltUnit = law.TiltUnit;
 			var kt = shearUnit * mean.y;
 			var kr = tiltUnit * mean.w;
 			var grip = law.Friction * load.Normal;
 			var dg = law.Friction * load.Slope;
-			var drag = law.ShearLoss * math.sqrt(shearUnit * tangentMass);
+			var drag = law.ShearDragUnit * sqrtTangentMass;
 			var force = Spring(ref Shear, Stiffness, kt, shearUnit * dp.y, drag * mean.x, drag * dp.x,
-				slip, plane, grip, dg, h, true, ref edge, normal, out result.SlipSlope, out var df);
+				slip, plane, grip, dg, h, true, jacobian, ref edge, normal, out result.SlipSlope, out var df);
 			HasMode = true;
 			Sliding = edge.Sliding;
 			var twistRate = math.dot(spin, normal);
-			var tiltDrag = law.ShearLoss * arm * math.sqrt(tiltUnit * 1.4 * mass);
+			var tiltDrag = law.TiltDragUnit * arm * sqrtMass;
 			var limit = load.Normal * arm * load.Rolling;
-			var dLimit = arm * (load.Slope * load.Rolling + load.Normal * load.RollingSlope);
+			var dLimit = jacobian ? arm * (load.Slope * load.Rolling + load.Normal * load.RollingSlope) : 0;
 			var torque = Spring(ref Roll, TiltStiffness, kr, tiltUnit * dp.w, tiltDrag * mean.z, tiltDrag * dp.z,
-				spin - twistRate * normal, plane, limit, dLimit, h, false, ref edge, normal, out result.SpinSlope, out var dm);
+				spin - twistRate * normal, plane, limit, dLimit, h, false, jacobian, ref edge, normal, out result.SpinSlope, out var dm);
 			// Twist is scalar along the normal. A capped torque has no
 			// derivative with respect to rate in this one-dimensional space.
-			var twDrag = law.ShearLoss * arm * math.sqrt(TwistStiffness * tiltUnit * 0.4 * mass);
+			var twDrag = law.TwistDragUnit * arm * sqrtMass;
 			var k = kr * TwistStiffness;
-			var dk = tiltUnit * TwistStiffness * dp.w;
 			if (kr > TiltStiffness) Twist *= TiltStiffness / kr;
 			var dragTwist = 0.5 * k * h + twDrag * mean.z;
 			var trial = k * Twist + dragTwist * twistRate;
 			var cap = TwistLimit * grip * load.Radius;
-			double dtw;
+			double dtw = 0;
 			if (math.abs(trial) <= cap) {
-				dtw = (0.5 * dk * h + twDrag * dp.z) * twistRate + (kr <= TiltStiffness ? dk * Twist : 0);
-				result.SpinSlope += axial * dragTwist;
+				if (jacobian) {
+					var dk = tiltUnit * TwistStiffness * dp.w;
+					dtw = (0.5 * dk * h + twDrag * dp.z) * twistRate + (kr <= TiltStiffness ? dk * Twist : 0);
+					result.SpinSlope += axial * dragTwist;
+				}
 				Twist += h * twistRate;
 			} else {
 				trial = math.sign(trial) * cap;
-				dtw = math.sign(trial) * TwistLimit * (dg * load.Radius + grip * load.RadiusSlope);
+				if (jacobian) dtw = math.sign(trial) * TwistLimit * (dg * load.Radius + grip * load.RadiusSlope);
 				Twist += (trial - k * Twist) * (h / dragTwist);
 			}
 			torque += normal * trial;
 			result.Force -= force;
 			result.Moment = -torque;
-			result.ForceSlope -= df;
-			result.MomentSlope = -dm - normal * dtw;
+			if (jacobian) {
+				result.ForceSlope -= df;
+				result.MomentSlope = -dm - normal * dtw;
+			}
 
 			if (end <= 0) {
 				this = default;
@@ -292,16 +373,17 @@ namespace VisualPinball.Unity
 		internal int Next, Drive;
 		internal double LoadImpulse;
 
-		internal void Carry(in UnifiedContact previous)
+		internal bool Carry(in UnifiedContact previous)
 		{
 			_zero = previous._zero;
 			if (Kinematic) KinematicEndDepth = previous.KinematicEndDepth;
 			Continuing = previous.LoadImpulse > 0;
-			if (!Continuing) return;
-			if ((BandIndex > 0) != (previous.BandIndex > 0)) return;
+			if (!Continuing) return false;
+			if ((BandIndex > 0) != (previous.BandIndex > 0)) return false;
 			Law = previous.Law;
 			Initial = previous.Patch;
 			Initial.Turn(previous.Normal, Normal);
+			return true;
 		}
 
 		// Initial overlap at spawn or a seam is not stored elastic energy.
@@ -315,9 +397,9 @@ namespace VisualPinball.Unity
 		// Each Newton evaluation starts from the accepted patch. Writing a
 		// trial here never changes the last accepted contact buffer.
 		internal UnifiedResponse Evaluate(double end, double3 normal, double3 slip, double3 spin,
-			double mass, double tangentMass, double radius, double h, ref UnifiedFrictionEdge edge)
+			double sqrtMass, double sqrtTangentMass, double radius, double h, bool jacobian, ref UnifiedFrictionEdge edge)
 		{
-			var load = Law.Load(in Start, Depth, end, mass, h);
+			var load = Law.Load(ref Start, Depth, end, sqrtMass, h);
 			if (MeshGradient > 0) {
 				load.Normal *= MeshGradient;
 				load.Slope *= MeshGradient;
@@ -333,7 +415,7 @@ namespace VisualPinball.Unity
 			response.Force = load.Normal * normal;
 			response.ForceSlope = load.Slope * normal;
 			if (B >= 0) Patch.Turn(Normal, normal);
-			Patch.Evaluate(in Law, in load, normal, slip, spin, mass, tangentMass, radius, h, end, ref response, ref edge);
+			Patch.Evaluate(in Law, in load, normal, slip, spin, sqrtMass, sqrtTangentMass, radius, h, end, jacobian, ref response, ref edge);
 			if (B >= 0) Patch.Turn(normal, Normal);
 			return response;
 		}

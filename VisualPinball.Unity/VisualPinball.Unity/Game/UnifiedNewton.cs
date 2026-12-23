@@ -125,6 +125,11 @@ namespace VisualPinball.Unity
 				b[i].Offset = b[i].Head = -1;
 				b[i].Velocity = b[i].StartVelocity + (double3)b[i].Acceleration * (100 * Speed * h);
 				b[i].Spin = b[i].StartSpin;
+				var invM = b[i].InvMass;
+				if (invM > 0 && b[i].SqrtMass == 0) {
+					b[i].SqrtMass = math.sqrt(1 / invM);
+					b[i].SqrtTangentMass = math.sqrt(1 / (invM + b[i].Radius * b[i].Radius * b[i].InvInertia));
+				}
 			}
 			for (var i = 0; i < contacts.Length; i++) {
 				if (c[i].B >= 0 && b[c[i].B].InvMass > 0) Join(b, c[i].A, c[i].B);
@@ -134,7 +139,7 @@ namespace VisualPinball.Unity
 			for (var i = contacts.Length - 1; i >= 0; i--) {
 				edges[i].Begin(in c[i].Initial);
 				edges[i].Fresh = c[i].Depth <= 0;
-				if (c[i].BandIndex == 0) c[i].Start = new UnifiedContactLaw.Start(in c[i].Law, c[i].Depth);
+				c[i].Start.Ready = false;
 				var root = Root(b, c[i].A);
 				c[i].Next = b[root].Head;
 				b[root].Head = i;
@@ -247,11 +252,12 @@ namespace VisualPinball.Unity
 			var free = ball.Velocity.z;
 			var v = ball.StartVelocity.z;
 			var mass = 1 / ball.InvMass;
+			var sqrtMass = ball.SqrtMass;
 			for (var round = 0; round < 12; round++) {
 				Rounds++;
 				var end = c.Depth - 0.5 * h * (ball.StartVelocity.z + v) * c.Normal.z;
 				if (!c.Law.InRange(end)) return false;
-				c.LoadImpulse = h * c.Law.NormalLoad(in c.Start, c.Depth, end, mass, h, out var slope);
+				c.LoadImpulse = h * c.Law.NormalLoadOnly(ref c.Start, c.Depth, end, sqrtMass, h, out var slope);
 				var dv = (mass * (free - v) + c.Normal.z * c.LoadImpulse) / (mass + 0.5 * h * h * slope);
 				if (math.abs(dv) <= 1e-10) {
 					ball.Velocity.z = v;
@@ -270,29 +276,74 @@ namespace VisualPinball.Unity
 		private bool SolveTangent(ref UnifiedBall ball, ref UnifiedContact c, double h, ref UnifiedFrictionEdge edge)
 		{
 			var end = c.Depth - 0.5 * h * (ball.StartVelocity.z + ball.Velocity.z) * c.Normal.z;
-			var mass = 1 / ball.InvMass;
-			var load = c.Law.Load(in c.Start, c.Depth, end, mass, h);
+			var normalLoad = c.LoadImpulse / h;
+			c.Law.TangentLoad(ref c.Start, c.Depth, end, normalLoad, out var mean, out var patchRadius, out var rolling);
 			var radius = ball.Radius;
-			var mt = 1 / (ball.InvMass + radius * radius * ball.InvInertia);
 			var arm = -(radius - 0.25 * math.max(0, end + c.Depth)) * c.Normal.z;
 			if (math.abs(arm) < 1e-9) return false;
+			if (mean.y <= 0) {
+				// No shear support: ball keeps free tangential velocity and start spin.
+				c.Patch = default;
+				ball.Spin = ball.StartSpin;
+				return true;
+			}
+			var nz = c.Normal.z;
 			var v = ball.StartVelocity.xy;
 			var w = ball.StartSpin;
 			var hv = h * ball.InvMass;
 			var hw = h * ball.InvInertia;
+			var kt = c.Law.ShearUnit * mean.y;
+			var kr = c.Law.TiltUnit * mean.w;
+			var grip = c.Law.Friction * normalLoad;
+			var drag = 0.5 * kt * h + c.Law.ShearDragUnit * ball.SqrtTangentMass * mean.x;
+			var tiltDrag = 0.5 * kr * h + c.Law.TiltDragUnit * radius * ball.SqrtMass * mean.z;
+			var limit = normalLoad * radius * rolling;
+			var kTwist = kr * TwistStiffness;
+			var dragTwist = 0.5 * kTwist * h + c.Law.TwistDragUnit * radius * ball.SqrtMass * mean.z;
+			var cap = TwistLimit * grip * patchRadius;
+			var initShear = c.Initial.Shear.xy;
+			var initRoll = c.Initial.Roll.xy;
+			var initTwist = c.Initial.Twist;
+			var oldK = c.Initial.Stiffness;
+			var oldTiltK = c.Initial.TiltStiffness;
+			if (kr > oldTiltK) initTwist *= oldTiltK / kr;
+			var invArm = 1.0 / arm;
+			var halfHv = 0.5 * hv;
+			var halfHw = 0.5 * hw;
+			var halfHwArm2 = halfHw * arm * arm;
+
 			for (var i = 0; i < 12; i++) {
 				Rounds++;
 				var omega = 0.5 * (ball.StartSpin + w);
 				var slip = 0.5 * (ball.StartVelocity.xy + v) + arm * new double2(omega.y, -omega.x);
-				var response = new UnifiedResponse();
-				c.Patch = c.Initial;
-				c.Patch.Evaluate(in c.Law, in load, c.Normal, new double3(slip, 0), omega, mass, mt, radius, h, end, ref response, ref edge);
-				var f = response.Force.xy;
+				var shear = initShear;
+				var roll = initRoll;
+				var shearForce = UnifiedPatch.Spring2D(ref shear, oldK, kt, drag, slip, grip, h, true, ref edge, c.Normal, out var k);
+				var rollTorque = UnifiedPatch.Spring2D(ref roll, oldTiltK, kr, tiltDrag, omega.xy, limit, h, false, ref edge, c.Normal, out var s);
+				var twistRate = omega.z * nz;
+				var trialTwist = kTwist * initTwist + dragTwist * twistRate;
+				double twistSlope;
+				double nextTwist;
+				if (math.abs(trialTwist) <= cap) {
+					twistSlope = dragTwist;
+					nextTwist = initTwist + h * twistRate;
+				} else {
+					trialTwist = math.sign(trialTwist) * cap;
+					twistSlope = 0;
+					nextTwist = initTwist + (trialTwist - kTwist * initTwist) * (h / dragTwist);
+				}
+
+				var f = -shearForce;
+				var moment = new double3(-rollTorque, -nz * trialTwist);
 				var rv = ball.Velocity.xy - v + hv * f;
-				var rw = ball.StartSpin - w + hw * (response.Moment + arm * new double3(-f.y, f.x, 0));
+				var rw = ball.StartSpin - w + hw * (moment + arm * new double3(-f.y, f.x, 0));
 				if (math.lengthsq(rv) + radius * radius * math.lengthsq(rw) < 1e-18) {
 					ball.Velocity.xy = v;
 					ball.Spin = w;
+					c.Patch.Shear = new double3(shear, 0);
+					c.Patch.Roll = new double3(roll, 0);
+					c.Patch.Twist = nextTwist;
+					c.Patch.FinalizeTangent(in c.Law, kt, kr, end, edge.Sliding);
 					return true;
 				}
 
@@ -300,20 +351,20 @@ namespace VisualPinball.Unity
 				// Eliminate dv, leaving a 2x2 system. Rotate the tilt stiffness
 				// into rim coordinates, so the result is valid during sliding too.
 				var ru = arm * new double2(rw.y, -rw.x);
-				var k = new double2x2(response.SlipSlope.c0.xy, response.SlipSlope.c1.xy);
-				var s = response.SpinSlope;
-				var t = double2x2.identity + (0.5 * hw) * new double2x2(s.c1.y, -s.c0.y, -s.c1.x, s.c0.x);
-				var a = (0.5 * hv) * k;
-				var j = math.mul(t, double2x2.identity + a) + (0.5 * hw * arm * arm) * k;
-				var d = math.mul(math.inverse(j), math.mul(t, rv) + ru);
+				var t = new double2x2(1 + halfHw * s.c1.y, -halfHw * s.c0.y, -halfHw * s.c1.x, 1 + halfHw * s.c0.x);
+				var a = halfHv * k;
+				var j = math.mul(t, double2x2.identity + a) + halfHwArm2 * k;
+				var det = j.c0.x * j.c1.y - j.c1.x * j.c0.y;
+				var rhs = math.mul(t, rv) + ru;
+				var d = new double2(j.c1.y * rhs.x - j.c1.x * rhs.y, -j.c0.y * rhs.x + j.c0.x * rhs.y) / det;
 				if (!math.all(math.isfinite(d))) return false;
 				var dv = rv - math.mul(a, d);
 				var du = d - dv;
 				var fraction = math.min(1, edge.Find(new double3(0.5 * d, 0), 0));
 				if (fraction < 1) edge.Apply(fraction);
 				v += fraction * dv;
-				w.xy += fraction * new double2(-du.y, du.x) / arm;
-				w.z += fraction * rw.z / (1 + 0.5 * hw * s.c2.z);
+				w.xy += (fraction * invArm) * new double2(-du.y, du.x);
+				w.z += fraction * rw.z / (1 + halfHw * twistSlope);
 			}
 			return false;
 		}
@@ -428,13 +479,15 @@ namespace VisualPinball.Unity
 			var end = c.Depth;
 			var mid = end;
 			var wb = double3.zero;
-			var inv = a.InvMass;
-			var invT = inv + a.Radius * a.Radius * a.InvInertia;
+			var sqrtMass = a.SqrtMass;
+			var sqrtTangentMass = a.SqrtTangentMass;
 			if (pair) {
 				v -= rows.MidVelocity(in b);
 				wb = rows.MidSpin(in b);
-				inv += b.InvMass;
-				invT += b.InvMass + b.Radius * b.Radius * b.InvInertia;
+				var inv = a.InvMass + b.InvMass;
+				var invT = inv + a.Radius * a.Radius * a.InvInertia + b.Radius * b.Radius * b.InvInertia;
+				sqrtMass = math.sqrt(1 / inv);
+				sqrtTangentMass = math.sqrt(1 / invT);
 				// The depth change is the difference of distances, even for a
 				// glancing pair. Evaluate friction in the mid-step contact plane.
 				var separation = a.Radius + b.Radius - c.Depth;
@@ -471,7 +524,7 @@ namespace VisualPinball.Unity
 				? routes[c.BandIndex - 1].Response(ref bands[c.BandIndex - 1], n, v, w, a.Radius, h, out c.LoadImpulse)
 				: c.BandIndex > 0
 				? bands[c.BandIndex - 1].Evaluate(c.Depth, end, h, n, v, w - wb, a.Radius, out c.LoadImpulse)
-				: c.Evaluate(end, n, slip, w - wb, 1 / inv, 1 / invT, a.Radius, h, ref edge);
+				: c.Evaluate(end, n, slip, w - wb, sqrtMass, sqrtTangentMass, a.Radius, h, jacobian, ref edge);
 			if (c.LoadImpulse == 0 && !edge.Active) return true;
 
 			var ia = a.Offset;
@@ -775,6 +828,7 @@ namespace VisualPinball.Unity
 		// Skip zero multipliers, common in the angular and normal rows.
 		internal static bool SolveLinear([NoAlias] double* a, [NoAlias] double* b, int n)
 		{
+			if (n <= 12) return SolveLinearDense(a, b, n);
 			var nonzero = stackalloc int[96];
 			for (var col = 0; col < n; col++) {
 				var pivot = col;
@@ -799,6 +853,7 @@ namespace VisualPinball.Unity
 				}
 				if (math.abs(p[col]) < 1e-300) return false;
 				var reciprocal = 1 / p[col];
+				p[col] = reciprocal;
 				var count = 0;
 				var sparse = n - col > 12 && n <= 96;
 				if (sparse) {
@@ -822,8 +877,52 @@ namespace VisualPinball.Unity
 			}
 			for (var i = n - 1; i >= 0; i--) {
 				var value = b[i];
-				for (var j = i + 1; j < n; j++) value -= a[i * n + j] * b[j];
-				b[i] = value / a[i * n + i];
+				var r = a + i * n;
+				for (var j = i + 1; j < n; j++) value -= r[j] * b[j];
+				b[i] = value * r[i];
+			}
+			return true;
+		}
+
+		private static bool SolveLinearDense([NoAlias] double* a, [NoAlias] double* b, int n)
+		{
+			for (var col = 0; col < n; col++) {
+				var pivot = col;
+				var big = math.abs(a[col * n + col]);
+				for (var row = col + 1; row < n; row++) {
+					var size = math.abs(a[row * n + col]);
+					if (size <= big) continue;
+					big = size;
+					pivot = row;
+				}
+				var p = a + col * n;
+				if (pivot != col) {
+					var q = a + pivot * n;
+					for (var j = col; j < n; j++) {
+						var swap = p[j];
+						p[j] = q[j];
+						q[j] = swap;
+					}
+					var rhs = b[col];
+					b[col] = b[pivot];
+					b[pivot] = rhs;
+				}
+				if (math.abs(p[col]) < 1e-300) return false;
+				var reciprocal = 1 / p[col];
+				p[col] = reciprocal;
+				for (var row = col + 1; row < n; row++) {
+					var r = a + row * n;
+					if (r[col] == 0) continue;
+					var f = r[col] * reciprocal;
+					for (var j = col + 1; j < n; j++) r[j] -= f * p[j];
+					b[row] -= f * b[col];
+				}
+			}
+			for (var i = n - 1; i >= 0; i--) {
+				var value = b[i];
+				var r = a + i * n;
+				for (var j = i + 1; j < n; j++) value -= r[j] * b[j];
+				b[i] = value * r[i];
 			}
 			return true;
 		}

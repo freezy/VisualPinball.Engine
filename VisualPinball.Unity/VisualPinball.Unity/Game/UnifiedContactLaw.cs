@@ -30,7 +30,8 @@ namespace VisualPinball.Unity
 		internal const double TwistStiffness = 16.0 / 3 * 0.35 * 0.75;
 
 		internal readonly double Radius, Hertz, ShearUnit, Friction, ShearLoss;
-		private readonly double _alpha, _loss, _rolling, _young, _gamma, _layer, _layerForce, _lossTangent;
+		internal readonly double ShearDragUnit, TiltDragUnit, TwistDragUnit, TiltUnit;
+		private readonly double _alpha, _loss, _rolling, _rollingFactor, _gamma, _layer, _layerForce;
 		private readonly double _compliance, _across;
 
 		private UnifiedContactLaw(double radius, double young, double nu, double friction, double alpha,
@@ -39,20 +40,24 @@ namespace VisualPinball.Unity
 			_compliance = compliance;
 			_across = across;
 			Radius = radius;
-			_young = young;
+			var sqrtRadius = math.sqrt(radius);
 			var eStar = young / (1 - nu * nu);
 			var gStar = young / (2 * (1 + nu) * (2 - nu));
-			Hertz = (4.0 / 3) * eStar * math.sqrt(radius) * (pair ? 0.5 : 1);
-			ShearUnit = 8 * gStar * (pair ? 0.5 : bat ? 0.33 : rubber ? 0.1 : 1) * math.sqrt(radius);
+			Hertz = (4.0 / 3) * eStar * sqrtRadius * (pair ? 0.5 : 1);
+			ShearUnit = 8 * gStar * (pair ? 0.5 : bat ? 0.33 : rubber ? 0.1 : 1) * sqrtRadius;
+			TiltUnit = Hertz * radius;
 			_alpha = alpha;
-			_gamma = gamma * math.sqrt(radius);
-			_lossTangent = loss;
+			_gamma = gamma * sqrtRadius;
 			_loss = rubber ? 0 : loss * math.sqrt(1.5 * Hertz);
 			ShearLoss = rubber ? loss : 0.4;
+			ShearDragUnit = ShearLoss * math.sqrt(ShearUnit);
+			TiltDragUnit = ShearLoss * math.sqrt(TiltUnit * 1.4);
+			TwistDragUnit = ShearLoss * math.sqrt(TwistStiffness * TiltUnit * 0.4);
 			Friction = friction;
 			_rolling = rolling;
+			_rollingFactor = 2.34 * loss / (math.PI * young);
 			_layer = bat ? 0.0032 : tip ? UnifiedPlunger.TipRadius : layer;
-			_layerForce = _layer > 0 ? Hertz * 0.33 * radius * math.sqrt(radius) : 0;
+			_layerForce = _layer > 0 ? Hertz * 0.33 * radius * sqrtRadius : 0;
 		}
 
 		// The viscoelastic coefficients are the results of RubberContact::CalibrateKK at
@@ -193,15 +198,30 @@ namespace VisualPinball.Unity
 			return math.abs(to - from) < 1e-11 ? Force(0.5 * (from + to)) : (Energy(to) - Energy(from)) / (to - from);
 		}
 
-		internal readonly struct Start
+		internal struct Start
 		{
-			internal readonly double4 Powers;
-			internal readonly double Energy;
+			internal double4 Powers;
+			internal double Energy;
+			internal bool Ready;
 
 			internal Start(in UnifiedContactLaw law, double depth)
 			{
-				Energy = law.Energy(depth);
-				Powers = depth > 0 ? UnifiedContactLaw.Powers(depth) * depth : default;
+				Ready = true;
+				if (depth <= 0) {
+					Energy = 0;
+					Powers = default;
+					return;
+				}
+				var s = math.sqrt(depth);
+				var q = math.sqrt(s);
+				Powers = new double4(q, s, q * s, depth * s) * depth;
+				if (law._compliance > 0) {
+					var u = law.Squash(depth);
+					Energy = law.Hertz * u * math.sqrt(u) * (0.4 * u + 0.5 * (depth - u));
+				} else {
+					var v = 0.4 * law.Hertz * depth * depth * s;
+					Energy = law._layer > 0 ? v + law._layerForce * law.LayerEnergy(depth) : v;
+				}
 			}
 		}
 
@@ -282,9 +302,9 @@ namespace VisualPinball.Unity
 
 		// Group::GroupLoad. Differentiate the discrete energy gradient and
 		// both integrated dampers with respect to the trial end depth.
-		internal UnifiedLoad Load(in Start initial, double start, double end, double mass, double h)
+		internal UnifiedLoad Load(ref Start initial, double start, double end, double sqrtMass, double h)
 		{
-			var n = NormalLoad(in initial, start, end, mass, h, out var dn, out var elastic, out var k, out var mean, out var slope);
+			var n = NormalLoad(ref initial, start, end, sqrtMass, h, out var dn, out var elastic, out var k, out var mean, out var slope);
 			// A separating patch can lose its compressive load before the
 			// end of the chord. Keep its integrated shear for a grip reversal.
 			if (n <= 0) return new UnifiedLoad { Mean = mean, MeanSlope = slope };
@@ -297,7 +317,7 @@ namespace VisualPinball.Unity
 			} else {
 				patch = PatchRadius(elastic, k, out dp, start, end);
 			}
-			var mu = 2.34 * n * _lossTangent / (math.PI * patch * patch * _young);
+			var mu = _rollingFactor * n / (patch * patch);
 			var dr = mu > _rolling && mu < 0.3 ? mu * (dn / n - 2 * dp / patch) : 0;
 			return new UnifiedLoad {
 				Normal = n, Slope = dn, Mean = mean, MeanSlope = slope, Radius = patch, RadiusSlope = dp,
@@ -305,10 +325,132 @@ namespace VisualPinball.Unity
 			};
 		}
 
-		internal double NormalLoad(in Start initial, double start, double end, double mass, double h, out double dn)
-			=> NormalLoad(in initial, start, end, mass, h, out dn, out _, out _, out _, out _);
+		// Lightweight load evaluation for SolveTangent: reuses normal load n
+		// already computed by SolveNormal and skips all depth-derivative slopes.
+		internal void TangentLoad(ref Start initial, double start, double end, double n,
+			out double4 mean, out double patch, out double rolling)
+		{
+			var a = math.max(0, start);
+			var b = math.max(0, end);
+			var delta = end - start;
+			var mid = 0.5 * (start + end);
+			if (_compliance == 0 && a + b > 0 && math.abs(delta) <= 1e-5 * math.abs(mid) && math.abs(delta) < 1e-5 * (a + b)) {
+				mean = Powers(0.5 * (a + b));
+				patch = math.sqrt(Radius * mid);
+				rolling = math.clamp(_rollingFactor * n / (patch * patch), _rolling, 0.3);
+				return;
+			}
+			if (_compliance > 0) {
+				var sa = Squash(start);
+				var sb = Squash(end);
+				var c = 1.5 * _compliance * Hertz;
+				var exponents = new double4(0.25, 0.5, 0.75, 1.5);
+				var shortMove = math.abs(delta) <= 1e-5 * math.abs(mid);
+				if (shortMove) {
+					mean = Powers(0.5 * (sa + sb));
+				} else {
+					var left = sa * Powers(sa);
+					var right = sb * Powers(sb);
+					mean = ((right - left) / (1 + exponents) +
+						c * (math.sqrt(sb) * right - math.sqrt(sa) * left) / (1.5 + exponents)) / delta;
+				}
+				if (_across > 1e-12) {
+					var t = ShearUnit * _across;
+					mean.y = shortMove ? mean.y / (1 + t * mean.y) : (ShearIntegral(sb, t, c) - ShearIntegral(sa, t, c)) / delta;
+					mean.x = math.sqrt(math.max(0, mean.y));
+				}
+				if (!shortMove && !initial.Ready) initial = new Start(in this, start);
+				var elasticC = shortMove ? Force(mid) : (Energy(end) - initial.Energy) / delta;
+				patch = PatchRadius(elasticC, 0, out _, start, end);
+				rolling = math.clamp(_rollingFactor * n / (patch * patch), _rolling, 0.3);
+				return;
+			}
+			if (a + b == 0) {
+				mean = default;
+				patch = 0;
+				rolling = _rolling;
+				return;
+			}
+			var shortPatch = math.abs(delta) < 1e-5 * (a + b);
+			if (!shortPatch) {
+				if (!initial.Ready) initial = new Start(in this, start);
+				var last = Powers(b);
+				mean = (b * last - initial.Powers) / (delta * (1 + new double4(0.25, 0.5, 0.75, 1.5)));
+			} else {
+				mean = Powers(0.5 * (a + b));
+			}
+			var shortElastic = math.abs(delta) <= 1e-5 * mid;
+			if (shortElastic) {
+				patch = math.sqrt(Radius * mid);
+			} else {
+				if (!initial.Ready) initial = new Start(in this, start);
+				var elastic = (Energy(end) - initial.Energy) / delta;
+				patch = PatchRadius(elastic, 0, out _, start, end);
+			}
+			rolling = math.clamp(_rollingFactor * n / (patch * patch), _rolling, 0.3);
+		}
 
-		private double NormalLoad(in Start initial, double start, double end, double mass, double h, out double dn,
+		// Scalar normal load used by SolveNormal: skips unused z/w patch moments
+		// and avoids PatchMeans entirely when both _gamma and _loss are zero.
+		internal double NormalLoadOnly(ref Start initial, double start, double end, double sqrtMass, double h, out double dn)
+		{
+			if (_compliance > 0) return NormalLoad(ref initial, start, end, sqrtMass, h, out dn, out _, out _, out _, out _);
+			dn = 0;
+			if (start <= 0 && end <= 0) return 0;
+			var delta = end - start;
+			var mid = (start + end) * 0.5;
+			var shortMove = math.abs(delta) <= 1e-5 * math.abs(mid);
+			if (!shortMove && !initial.Ready) initial = new Start(in this, start);
+			var elastic = shortMove ? Force(mid) : (Energy(end) - initial.Energy) / delta;
+			if (elastic <= 0) return 0;
+			var k = shortMove ? 0.5 * Stiffness(mid) : (Force(end) - elastic) / delta;
+			var damping = 1.5 * _alpha * elastic;
+			var dDamping = 1.5 * _alpha * k;
+			if (_gamma != 0 || _loss != 0) {
+				var a = math.max(0, start);
+				var b = math.max(0, end);
+				if (a + b > 0) {
+					var loss = _loss * sqrtMass;
+					if (math.abs(delta) < 1e-5 * (a + b)) {
+						var m = 0.5 * (a + b);
+						var s = math.sqrt(m);
+						var inv2m = 0.5 / m;
+						if (loss != 0) {
+							var q = math.sqrt(s);
+							damping += loss * q;
+							dDamping += loss * q * 0.25 * inv2m;
+						}
+						if (_gamma != 0) {
+							damping += _gamma * s;
+							dDamping += _gamma * s * 0.5 * inv2m;
+						}
+					} else {
+						if (!initial.Ready) initial = new Start(in this, start);
+						var s = math.sqrt(b);
+						var invDelta = 1.0 / delta;
+						if (loss != 0) {
+							var q = math.sqrt(s);
+							var mx = (b * q - initial.Powers.x) * (invDelta / 1.25);
+							var sx = (q - mx) * invDelta;
+							damping += loss * mx;
+							dDamping += loss * sx;
+						}
+						if (_gamma != 0) {
+							var my = (b * s - initial.Powers.y) * (invDelta / 1.5);
+							var sy = (s - my) * invDelta;
+							damping += _gamma * my;
+							dDamping += _gamma * sy;
+						}
+					}
+				}
+			}
+			var n = elastic + damping * delta / h;
+			if (n <= 0) return 0;
+			dn = k + (damping + delta * dDamping) / h;
+			return n;
+		}
+
+		private double NormalLoad(ref Start initial, double start, double end, double sqrtMass, double h, out double dn,
 			out double elastic, out double k, out double4 mean, out double4 slope)
 		{
 			dn = elastic = k = 0;
@@ -317,6 +459,7 @@ namespace VisualPinball.Unity
 			var delta = end - start;
 			var mid = (start + end) * 0.5;
 			var shortMove = math.abs(delta) <= 1e-5 * math.abs(mid);
+			if (!shortMove && !initial.Ready) initial = new Start(in this, start);
 			elastic = shortMove ? Force(mid) : (Energy(end) - initial.Energy) / delta;
 			if (elastic <= 0) return 0;
 			k = shortMove ? 0.5 * Stiffness(mid) : (Force(end) - elastic) / delta;
@@ -360,9 +503,12 @@ namespace VisualPinball.Unity
 				dn = k + (1.5 * _alpha * (elastic + k * delta) + _gamma * rate) / h;
 				return force;
 			}
+			var pa = math.max(0, start);
+			var pb = math.max(0, end);
+			if (pa + pb > 0 && math.abs(delta) >= 1e-5 * (pa + pb) && !initial.Ready) initial = new Start(in this, start);
 			mean = PatchMeans(in initial, start, end, out slope);
 			var kk = _gamma;
-			var loss = _loss * math.sqrt(mass);
+			var loss = _loss * sqrtMass;
 			var damping = 1.5 * _alpha * elastic + kk * mean.y + loss * mean.x;
 			var n = elastic + damping * delta / h;
 			if (n <= 0) return 0;
