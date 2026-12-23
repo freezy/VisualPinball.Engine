@@ -24,6 +24,9 @@ namespace VisualPinball.Unity
 		private readonly HashSet<string> _unknownBuses = new();
 		private readonly float[] _busLevels = { 1, 1, 1, 1, 1, 1, 1 };
 		private readonly float[] _meters = new float[12];
+		private readonly float[] _profileStream = new float[6];
+		private float _nextAudioReport, _lastUnderruns, _lastOverruns, _lastDeviceGlitches, _lastDiscontinuities, _lastDrops;
+		private bool _reportedAudio;
 		private readonly float[] _processingMeters = new float[16];
 		private readonly float[] _outputMetrics = new float[NativePcmSession.OutputMetricCount];
 		private readonly System.Collections.Generic.List<PcmAudioStream> _streams = new();
@@ -216,6 +219,8 @@ namespace VisualPinball.Unity
 			try {
 				if (AudioSettings.GetConfiguration().speakerMode != AudioSpeakerMode.Stereo) throw new InvalidOperationException("Central playback currently requires Stereo; discrete output is not yet enabled.");
 				_session = new NativePcmSession(); _rate = AudioSettings.outputSampleRate;
+				_reportedAudio = false;
+				_nextAudioReport = 0;
 				_prepareProcessing = _session.ProcessingSupported && !_session.PrepareProcessing(_rate);
 				_pendingProcessing = GlobalProcessing.ToNative();
 				if (!_prepareProcessing && _session.SetProcessing(_pendingProcessing)) _pendingProcessing = null;
@@ -590,6 +595,25 @@ namespace VisualPinball.Unity
 			SoundPlayback.Synchronize(this);
 			NativePcmSession.VpePcmMetrics(_session.Context, _meters, _meters.Length);
 			_session.ProcessingMeters(_processingMeters);
+			if (VpeProfiler.ReportsIncidents && Time.unscaledTime >= _nextAudioReport) ReportAudio();
+		}
+
+		// Read the mixer's counters on the main thread. Empty reads by a polling
+		// emulator pump don't necessarily mean the output actually ran dry.
+		private void ReportAudio()
+		{
+			_nextAudioReport = Time.unscaledTime + .25f;
+			if (!_session.StreamMetrics(0, _profileStream)) return;
+			if (_reportedAudio && _lastUnderruns == _profileStream[2] && _lastOverruns == _profileStream[3]
+				&& _lastDiscontinuities == _profileStream[4] && _lastDrops == _profileStream[5]
+				&& _lastDeviceGlitches == DeviceOutputUnderruns) return;
+			_reportedAudio = true;
+			_lastUnderruns = _profileStream[2];
+			_lastOverruns = _profileStream[3];
+			_lastDiscontinuities = _profileStream[4];
+			_lastDrops = _profileStream[5];
+			_lastDeviceGlitches = DeviceOutputUnderruns;
+			Logger.Info($"PCM profile: ROM queued={_profileStream[0]} target={_profileStream[1]} frames, underruns={_lastUnderruns} overruns={_lastOverruns} discontinuities={_lastDiscontinuities} drops={_lastDrops}, output={ActiveOutputMode} glitches={_lastDeviceGlitches} maxWakeGapMs={_outputMetrics[12]:F2}");
 		}
 		internal bool TryClip(AudioSource source, out int clip, bool listener = false)
 		{
