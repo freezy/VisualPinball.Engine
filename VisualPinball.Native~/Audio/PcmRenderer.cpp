@@ -44,6 +44,7 @@ struct StreamInput {
 	std::uint64_t flushed = 0;
 	double fraction = 0;
 	bool priming = true;
+	std::uint64_t shortStartWrite = 0;
 	// The queue the renderer steers to (drift correction, catch-up). 0 leaves the stream uncontrolled.
 	int Control() const {
 		const int configured = target.load(std::memory_order_relaxed);
@@ -307,7 +308,7 @@ int VpePcmStreamOpen(void* context, int bus) {
 		// The renderer skips closed slots, so its own fields can be reset here; opening publishes them.
 		s.rate.store(0); s.gain.store(1); s.bus.store(bus); s.target.store(-1); s.largestPush.store(0); s.largestPull.store(0); s.enabled.store(1);
 		s.underflows.store(0); s.overflows.store(0); s.discontinuities.store(0); s.drops.store(0); s.sequence = 0;
-		s.read.store(s.write.load()); s.flushed = s.flush.load(); s.fraction = 0; s.priming = true; s.currentGain = -1;
+		s.read.store(s.write.load()); s.flushed = s.flush.load(); s.fraction = 0; s.priming = true; s.shortStartWrite = 0; s.currentGain = -1;
 		s.open.store(1, std::memory_order_release);
 		return id;
 	}
@@ -450,7 +451,7 @@ Routing RenderBlock(Context& c, int frames, int rate, int paused) {
 		const bool enabled = s.enabled.load(std::memory_order_acquire) != 0;
 		if (paused || !enabled || flush != s.flushed) {
 			s.read.store(s.write.load(std::memory_order_acquire), std::memory_order_release);
-			s.fraction = 0; s.flushed = flush; s.priming = true;
+			s.fraction = 0; s.flushed = flush; s.priming = true; s.shortStartWrite = 0;
 		}
 		if (paused || !enabled) { s.currentGain = -1; continue; }
 		auto read = s.read.load(std::memory_order_relaxed); const auto written = s.write.load(std::memory_order_acquire);
@@ -460,7 +461,19 @@ Routing RenderBlock(Context& c, int frames, int rate, int paused) {
 		if (pull > s.largestPull.load(std::memory_order_relaxed)) s.largestPull.store(std::min(pull, StreamSize / 2), std::memory_order_relaxed);
 		const auto target = static_cast<std::uint64_t>(s.Control());
 		if (s.priming) {
-			if (written - read < std::max<std::uint64_t>(2, static_cast<std::uint64_t>(s.Prime()))) continue; // still filling the jitter buffer
+			const auto available = written - read;
+			const auto prime = static_cast<std::uint64_t>(s.Prime());
+			if (available < std::max<std::uint64_t>(2, prime)) continue;
+			// Adaptive ROM playback starts immediately if the first block can fill a
+			// device period, including the interpolator's lookahead. Otherwise fill
+			// the jitter buffer while data keeps arriving. A short isolated sound
+			// must still play if the producer stops before reaching the target.
+			if (!prime && target && available < target && written != s.shortStartWrite
+				&& (s.shortStartWrite || available <= static_cast<std::uint64_t>(pull))) {
+				s.shortStartWrite = written;
+				continue;
+			}
+			s.shortStartWrite = 0;
 			s.priming = false;
 		} else if (target && written - read > target * 2 + 256) {
 			// The producer ran far ahead (a burst after a stall, or a stalled output): skip back to the target instead of
