@@ -827,6 +827,7 @@ namespace VisualPinball.Unity.Simulation
 				last = t;
 				b.Total[n] = t.TotalUsec;
 				b.Execute[n] = t.ExecuteUsec;
+				if (t.ExecuteUsec > s.PeakPhysics.ExecuteUsec) s.PeakPhysics = t;
 				b.LockWait[n] = t.LockWaitUsec;
 				b.SnapshotLock[n] = t.SnapshotLockUsec;
 				b.Late[n] = (int)(t.StartUsec - t.TargetUsec);
@@ -855,6 +856,17 @@ namespace VisualPinball.Unity.Simulation
 				return w.ToString();
 			}
 
+			ref var peak = ref s.PeakPhysics;
+			if (peak.ExecuteUsec > 0) {
+				ref var stats = ref peak.Counters;
+				w.Append("session peak physics: ").AppendInt(peak.ExecuteUsec).Append(" us at +").AppendInt((peak.StartUsec - s.BeginUsec) / 1000)
+					.Append(" ms, advance=").AppendInt(peak.PhysicsAdvanceUsec).Append(" us, iterations=").AppendInt(stats.Iterations)
+					.Append(" tests=").AppendInt(stats.HitTests).Append(" contacts=").AppendInt(stats.Contacts)
+					.Append(" mesh faces=").AppendInt(stats.MaxMeshFaces).Append(" item=").AppendInt(stats.MaxMeshItemId)
+					.Append(" collider=").AppendInt(stats.MaxMeshColliderId).Append(" ball=(").AppendInt((int)math.round(stats.MaxMeshBallPosition.x))
+					.Append(", ").AppendInt((int)math.round(stats.MaxMeshBallPosition.y)).Append(", ").AppendInt((int)math.round(stats.MaxMeshBallPosition.z))
+					.AppendLine(")");
+			}
 			var wallUsec = last.StartUsec - first.StartUsec;
 			var simUsec = last.SimTimeUsec - first.SimTimeUsec;
 			w.Append("wall time: ").AppendInt(wallUsec / 1000).Append(" ms, sim time advanced: ").AppendInt(simUsec / 1000)
@@ -889,7 +901,7 @@ namespace VisualPinball.Unity.Simulation
 			// slowest ticks
 			w.AppendLine();
 			w.AppendLine("slowest ticks:");
-			w.AppendLine("  start_ms_rel  total_us  lock_wait_us  kinematic_us  rebuild_us  execute_us  advance_us  plumb_us  fence_us  writer_us  diag_us  snapshot_lock_us  snapshot_us  switches_us  input_us  outputs_us  balls  iterations  hit_tests  ball_tests  contacts  bp_visits");
+			w.AppendLine("  start_ms_rel  total_us  lock_wait_us  kinematic_us  rebuild_us  execute_us  advance_us  plumb_us  fence_us  writer_us  diag_us  snapshot_lock_us  snapshot_us  switches_us  input_us  outputs_us  balls  iterations  hit_tests  ball_tests  contacts  bp_visits  mesh_faces  mesh_item  mesh_collider  ball_x  ball_y  ball_z");
 			for (var k = 0; k < slowCount; k++) {
 				ref var cur = ref b.SlowTicks[k];
 				ref var c = ref cur.Counters;
@@ -900,7 +912,10 @@ namespace VisualPinball.Unity.Simulation
 					.AppendPadded(cur.SnapshotLockUsec, 16).Append("  ").AppendPadded(cur.SnapshotUsec, 11).Append("  ").AppendPadded(cur.SwitchesUsec, 11).Append("  ")
 					.AppendPadded(cur.InputUsec, 8).Append("  ").AppendPadded(cur.OutputsUsec, 10).Append("  ").AppendPadded(cur.BallCount, 5).Append("  ")
 					.AppendPadded(c.Iterations, 10).Append("  ").AppendPadded(c.HitTests, 9).Append("  ").AppendPadded(c.BallTests, 10).Append("  ")
-					.AppendPadded(c.Contacts, 8).Append("  ").AppendPadded(c.BroadPhaseVisits, 9).AppendLine();
+					.AppendPadded(c.Contacts, 8).Append("  ").AppendPadded(c.BroadPhaseVisits, 9).Append("  ")
+					.AppendPadded(c.MaxMeshFaces, 10).Append("  ").AppendPadded(c.MaxMeshItemId, 9).Append("  ").AppendPadded(c.MaxMeshColliderId, 13).Append("  ")
+					.AppendPadded((int)math.round(c.MaxMeshBallPosition.x), 6).Append("  ").AppendPadded((int)math.round(c.MaxMeshBallPosition.y), 6).Append("  ")
+					.AppendPadded((int)math.round(c.MaxMeshBallPosition.z), 6).AppendLine();
 			}
 
 			// frames
@@ -1052,6 +1067,9 @@ namespace VisualPinball.Unity.Simulation
 			public readonly long* TickSeq, FrameSeq, LockSeq;
 			public long TickCount, FrameCount, LockCount;
 			public readonly object ReaderLock = new();
+			// Only the summary reader touches this, under ReaderLock. Keep the
+			// worst observed solve when a later refresh rolls the tick ring.
+			public TickRecord PeakPhysics;
 			public bool Freed;
 			public volatile bool Ended;
 			public bool FinalPublished;
@@ -1111,7 +1129,7 @@ namespace VisualPinball.Unity.Simulation
 		private static unsafe void WriteTicks(TraceSession s, string path)
 		{
 			using var writer = new StreamWriter(path, false, Encoding.ASCII, 1 << 16);
-			writer.WriteLine("index,start_us,target_us,late_us,sim_time_us,synced_clock_us,physics_time_us,clock_jump_us,dropped_us,wait_requested_us,wait_us,wait_mode,switches_us,input_us,outputs_us,lock_wait_us,kinematic_us,rebuild_us,execute_us,physics_advance_us,physics_us,plumb_us,fence_us,writer_us,diag_us,snapshot_lock_us,snapshot_us,total_us,balls,kinematic_updates,moving_items,gc0,iterations,hit_tests,ball_tests,contacts,max_ball_tests,max_ball_id,max_ball_x,max_ball_y,max_ball_z,tests_triangle,tests_line3d,tests_line,tests_point,tests_plane,tests_circle,tests_flipper,tests_other,ball_octree_refits,broad_phase_visits,deepest_dist,deepest_collider,deepest_item,deepest_type,deepest_contact,deepest_ball,deepest_nx,deepest_ny,deepest_nz,deepest_bx,deepest_by,deepest_bz,deepest_vx,deepest_vy,deepest_vz");
+			writer.WriteLine("index,start_us,target_us,late_us,sim_time_us,synced_clock_us,physics_time_us,clock_jump_us,dropped_us,wait_requested_us,wait_us,wait_mode,switches_us,input_us,outputs_us,lock_wait_us,kinematic_us,rebuild_us,execute_us,physics_advance_us,physics_us,plumb_us,fence_us,writer_us,diag_us,snapshot_lock_us,snapshot_us,total_us,balls,kinematic_updates,moving_items,gc0,iterations,hit_tests,ball_tests,contacts,max_ball_tests,max_ball_id,max_ball_x,max_ball_y,max_ball_z,tests_triangle,tests_line3d,tests_line,tests_point,tests_plane,tests_circle,tests_flipper,tests_other,ball_octree_refits,broad_phase_visits,deepest_dist,deepest_collider,deepest_item,deepest_type,deepest_contact,deepest_ball,deepest_nx,deepest_ny,deepest_nz,deepest_bx,deepest_by,deepest_bz,deepest_vx,deepest_vy,deepest_vz,mesh_faces,mesh_item,mesh_collider,mesh_ball_x,mesh_ball_y,mesh_ball_z");
 			var sb = new StringBuilder(512);
 			for (var index = math.max(0, s.TickCount - s.TickCapacity); index < s.TickCount; index++) {
 				ref var t = ref s.Ticks[index % s.TickCapacity];
@@ -1147,7 +1165,11 @@ namespace VisualPinball.Unity.Simulation
 					.Append(c.DeepestHitBallPosition.z.ToString("F2", CultureInfo.InvariantCulture)).Append(',')
 					.Append(c.DeepestHitBallVelocity.x.ToString("F3", CultureInfo.InvariantCulture)).Append(',')
 					.Append(c.DeepestHitBallVelocity.y.ToString("F3", CultureInfo.InvariantCulture)).Append(',')
-					.Append(c.DeepestHitBallVelocity.z.ToString("F3", CultureInfo.InvariantCulture));
+					.Append(c.DeepestHitBallVelocity.z.ToString("F3", CultureInfo.InvariantCulture)).Append(',')
+					.Append(c.MaxMeshFaces).Append(',').Append(c.MaxMeshItemId).Append(',').Append(c.MaxMeshColliderId).Append(',')
+					.Append(c.MaxMeshBallPosition.x.ToString("F2", CultureInfo.InvariantCulture)).Append(',')
+					.Append(c.MaxMeshBallPosition.y.ToString("F2", CultureInfo.InvariantCulture)).Append(',')
+					.Append(c.MaxMeshBallPosition.z.ToString("F2", CultureInfo.InvariantCulture));
 				writer.WriteLine(sb.ToString());
 			}
 		}

@@ -205,6 +205,12 @@ namespace VisualPinball.Unity
 				}
 				var count = dents.Faces.Length;
 				if (count == 0) continue;
+				if (count > Counters.MaxMeshFaces) {
+					Counters.MaxMeshFaces = count;
+					Counters.MaxMeshItemId = first.ItemId;
+					Counters.MaxMeshColliderId = first.ColliderId;
+					Counters.MaxMeshBallPosition = ball.Position;
+				}
 				if (count == 1 && dents.Faces[0].Count == 0) {
 					EmitMesh(ref colliders, in ball, ref mesh.GetElementAsRef(dents.Faces[0].Region));
 					continue;
