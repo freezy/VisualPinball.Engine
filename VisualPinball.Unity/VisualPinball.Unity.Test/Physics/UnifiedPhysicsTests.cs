@@ -914,11 +914,19 @@ namespace VisualPinball.Unity.Test
 			using var rig = new Rig();
 			var table = Turntable(height);
 			table.TargetSpeed *= sign;
+			table.RollingSurfaceId = 17;
+			rig.Context.Rolling.RegisterBall(1, 1);
 			rig.Context.TurntableStates.Ref[9] = table;
 			rig.Put(new float3(75, 0, 25 + height));
 			rig.Put(new float3(-75, 0, 45 + height), id: 2);
 			rig.Run(25);
 			var loaded = rig.Context.TurntableStates.Ref[9];
+			if (height > 0) {
+				var rolling = rig.Context.Rolling.Balls[1];
+				Assert.That(rolling.Supported, Is.True);
+				Assert.That(rolling.SupportItemId, Is.EqualTo(9));
+				Assert.That(rolling.Surface, Is.EqualTo(17));
+			}
 			table.Disc.Configure(in table);
 			for (var i = 0; i < 25; i++) UnifiedDisc.Free(ref table, 0.001);
 			Assert.That(sign * rig.Ball().Velocity.y, Is.GreaterThan(0.01f));
@@ -1050,6 +1058,22 @@ namespace VisualPinball.Unity.Test
 			var m = rig.Context.PlungerStates.Ref[5].Movement;
 			Assert.That((-60 - m.Position) * UnifiedContactLaw.Length, Is.EqualTo(distance).Within(0.00005));
 			Assert.That(-m.Speed * UnifiedContactLaw.Speed, Is.EqualTo(speed).Within(0.01));
+		}
+
+		[Test]
+		public void AutomaticCarriageReportsThePhysicalForwardStop()
+		{
+			using var rig = new Rig(rod: true);
+			var rod = rig.Context.PlungerStates.Ref[5];
+			rod.Static.IsAutoPlunger = true;
+			rod.Static.RestPosition = 0.5f;
+			PlungerCommands.Fire(1, ref rod.Velocity, ref rod.Movement, in rod.Static);
+			rig.Context.PlungerStates.Ref[5] = rod;
+			rig.Run(16);
+			var hits = 0;
+			while (rig.Context.EventQueue.Ref.TryDequeue(out var e))
+				if (e.EventId == EventId.LimitEventsEos && e.ItemId == 5) hits++;
+			Assert.That(hits, Is.EqualTo(1));
 		}
 
 		[Test]

@@ -1042,7 +1042,18 @@ namespace VisualPinball.Unity
 				}
 				if (c.Disc) {
 					MagnetPhysics.ReleaseOwnedAttachmentForUnsupportedInteraction(ref state, ref ball, c.ItemId);
-					if (c.ColliderId < 0) continue;
+					if (c.ColliderId < 0) {
+						// An elevated disc has no backing mesh or collider header.
+						// Measure rolling relative to its rotating face.
+						if (state.Rolling.IsCreated && state.Rolling.Balls.ContainsKey(ball.Id)
+							&& RollingPhysics.IsSupport(normal, state.Env.Gravity, (float)(-c.Depth / Length), math.dot(incoming, normal))) {
+							ref var table = ref state.TurntableStates.GetValueByRef(c.ItemId);
+							var velocity = ball.Velocity - (float3)(c.Lever * (table.Disc.Rate / Speed));
+							RollingPhysics.RecordSupport(ref _rollingCandidates, _unified.RollingOwners, ball.Id, c.ItemId,
+								table.RollingSurfaceId, velocity, normal, state.Env.Gravity, (float)(h * 100));
+						}
+						continue;
+					}
 				}
 				ref var colliders = ref (c.Kinematic ? ref state.KinematicColliders : ref state.Colliders);
 				ref var header = ref colliders.GetHeader(c.ColliderId);
