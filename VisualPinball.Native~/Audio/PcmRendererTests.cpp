@@ -208,6 +208,38 @@ int main(int argc, char** argv) {
 		Check(m[2] <= 1 && m[5] == 0, "drift compensation keeps a slow producer from running dry");
 	}
 	{
+		// A bursty producer starts with less than one output period. Starting
+		// immediately would splice a silent tail onto the first audible block.
+		Session s; VpePcmStreamSetBuffer(s.c, 0, -2); VpePcmEnableStream(s.c, 1);
+		std::array<float, 384 * 2> block{}; block.fill(.25f);
+		std::array<float, 512 * 2> out{}; std::array<float, 6> m{};
+		for (int i = 1; i <= 3; ++i) {
+			VpePcmStreamPush(s.c, block.data(), 384, 2, 44100, 1, i);
+			VpePcmRender(s.c, out.data(), 512, 2, 48000, 0);
+			VpePcmStreamMetrics(s.c, 0, m.data(), 6);
+			Check(m[2] == 0, "short startup bursts are buffered before the ROM stream runs dry");
+			Check(Near(out[0], out.back()), "the first output period is never partially silent");
+		}
+		Check(Near(out[0], .25f), "the initial burst starts once the adaptive buffer is full");
+	}
+	{
+		Session s; VpePcmStreamSetBuffer(s.c, 0, -2); VpePcmEnableStream(s.c, 1);
+		std::array<float, 128 * 2> block{}; block.fill(.25f);
+		std::array<float, 512 * 2> out{};
+		VpePcmStreamPush(s.c, block.data(), 128, 2, 44100, 1, 1);
+		VpePcmRender(s.c, out.data(), 512, 2, 48000, 0);
+		VpePcmRender(s.c, out.data(), 512, 2, 48000, 0);
+		Check(Near(out[0], .25f), "a short isolated sound is not held indefinitely");
+	}
+	{
+		Session s; VpePcmStreamSetBuffer(s.c, 0, -2); VpePcmEnableStream(s.c, 1);
+		std::array<float, 800 * 2> block{}; block.fill(.25f);
+		std::array<float, 512 * 2> out{};
+		VpePcmStreamPush(s.c, block.data(), 800, 2, 48000, 1, 1);
+		VpePcmRender(s.c, out.data(), 512, 2, 48000, 0);
+		Check(Near(out[0], .25f) && Near(out.back(), .25f), "full ROM blocks still start on the first callback");
+	}
+	{
 		// The ROM stream with PinMAME's shape: 800-frame blocks every 16.7 ms, 480-frame pulls, and a 4000-frame catch-up
 		// burst at start. The adaptive buffer must bound the queue instead of carrying the burst as latency.
 		Session s; VpePcmStreamSetBuffer(s.c, 0, -2); VpePcmEnableStream(s.c, 1);
