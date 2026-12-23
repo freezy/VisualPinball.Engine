@@ -161,6 +161,12 @@ That work is still correct, but it is fundamentally tied to frame cadence rather
 - **Catch-up is bounded** - `PhysicsUpdate.Execute()` caps catch-up work through `PhysicsConstants.MaxSubSteps`. Under heavy load, VPE prefers dropping excess catch-up rather than letting a long stall cascade into even worse latency.
 - **PinMAME shutdown avoids blocking Unity** - PinMAME stop can block while the native emulator thread joins, so `PinMameGamelogicEngine` pushes shutdown work onto `Task.Run()` instead of doing it on Unity's main thread.
 
+## Diagnosing a slow simulation tick
+
+When the main clock gets ahead, the simulation corrects its clock by at most one physics step per tick. It starts another tick immediately if a full tick of lag remains. This lets input, coil outputs, the emulation fence and snapshots make progress between batches.
+
+With `--vpe-profile`, check the session peaks in the simulation trace even if the slow tick has left the rolling window. The physics peak includes the largest mesh contact group for that tick. The output peak includes the number of coils dispatched and the time spent inside simulation handlers. Dispatch is part of the output total. If the output total is large and dispatch is short, check the game logic feed at the same timestamp.
+
 ## Practical guidance for contributors
 
 - If code touches `GameObject`, `Transform`, or other Unity APIs, keep it on the main thread.

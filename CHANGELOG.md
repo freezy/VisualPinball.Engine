@@ -241,6 +241,9 @@ Built with Unity 6.5
 
 ### Fixed
 
+- The simulation polls input and coil outputs between short clock corrections after a stall. Unified physics also spends less time calculating coupled contacts on dense meshes.
+- Adaptive ROM audio buffers short startup bursts to avoid a partially silent first output period.
+
 - Moving platforms in unified physics can lift resting balls together without launching them or pushing them through closed gates.
 - A motor at rest no longer plays its stop sound when the table loads or a sound component is re-enabled. Looping sounds still resume when their condition is active.
 - Rolling sounds follow the ball when the Player is on an ancestor of the playfield.
