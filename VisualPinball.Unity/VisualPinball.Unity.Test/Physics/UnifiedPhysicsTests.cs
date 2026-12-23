@@ -3336,6 +3336,126 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void DiscClosedFormAndProbeMatchReference()
+		{
+			// 1. Verify UnifiedDisc.Free closed-form and Evaluate() against an independent 5-iteration
+			// reference using UnifiedPin.Spring directly (checking Rate, Speed, RotationAngle & ShaftPin).
+			const double friction = 0.02, shaft = 0.003175;
+			const double torsion = 79e9 * 0.5 * math.PI * shaft * shaft * shaft * shaft / 0.030;
+
+			var cases = new (float speed, bool motorOn, bool cw, float radius, double h, int steps)[] {
+				(0f, true, true, 120f, 1e-3, 30),    // spin-up from rest crossing stick -> slide
+				(40f, true, true, 120f, 2e-4, 8),    // spinning motor on (slide)
+				(0.5f, false, true, 120f, 1e-3, 30), // coasting through zero crossing slide -> stick
+				(25f, false, true, 300f, 1e-3, 12),  // plate-dominated disc with non-zero viscous coast drag
+				(0f, false, true, 120f, 2e-4, 4),    // idle at rest early return
+			};
+
+			foreach (var (initSpeed, motorOn, cw, radius, h, steps) in cases) {
+				var fastTable = new TurntableState {
+					Position = new float2(300, 600),
+					Height = 6f,
+					Radius = radius,
+					Speed = initSpeed,
+					MaxSpeed = 100f,
+					SpinUp = 15f,
+					SpinDown = 4f,
+					MotorOn = motorOn,
+					SpinClockwise = cw,
+					VisualSpeedFactor = 4f
+				};
+				TurntablePhysics.RefreshTargetSpeed(ref fastTable);
+				fastTable.Disc.Configure(in fastTable);
+
+				var refRate = fastTable.Disc.Rate;
+				var refAngle = math.radians((double)fastTable.RotationAngle);
+				var refPin = default(UnifiedPin);
+				var inertia = fastTable.Disc.Inertia;
+				var drive = fastTable.Disc.Drive;
+				var damping = fastTable.Disc.Damping;
+				var scale = math.radians(4.0);
+
+				for (var step = 0; step < steps; step++) {
+					UnifiedDisc.Free(ref fastTable, h);
+
+					if (!(refRate == 0 && drive == 0 && refPin.Stretch == 0)) {
+						var end = refRate;
+						var accepted = refPin;
+						for (var i = 0; i < 5; i++) {
+							var move = 0.5 * h * (refRate + end);
+							var torque = refPin.Spring(move, h, torsion, inertia, friction, out accepted, out var slope);
+							var tan = 0.5 * h * (damping + h * slope);
+							var imp = h * (drive + torque) - damping * move;
+							var res = inertia * (refRate - end) + imp;
+							if (math.abs(res) < 1e-14 || i == 4) break;
+							end += res / (inertia + tan);
+						}
+						refPin = accepted;
+						refAngle += 0.5 * h * (refRate + end);
+						refAngle -= (2 * math.PI) * math.floor(refAngle / (2 * math.PI));
+						refRate = end;
+					}
+
+					Assert.That(fastTable.Disc.Rate, Is.EqualTo(refRate).Within(1e-12));
+					Assert.That(fastTable.Speed, Is.EqualTo((float)(refRate / scale)).Within(1e-5f));
+					Assert.That(fastTable.RotationAngle, Is.EqualTo((float)math.degrees(refAngle)).Within(1e-4f));
+					Assert.That(fastTable.Disc.ShaftPin.Sliding, Is.EqualTo(refPin.Sliding));
+					Assert.That(fastTable.Disc.ShaftPin.Stiffness, Is.EqualTo(refPin.Stiffness).Within(1e-6));
+					Assert.That(fastTable.Disc.ShaftPin.Stretch, Is.EqualTo(refPin.Stretch).Within(1e-12));
+				}
+
+				// Also verify Evaluate() directly matches UnifiedPin.Spring
+				var impFast = fastTable.Disc.Evaluate(fastTable.Disc.Rate * 0.9, h, out var pinEval, out var tanEval);
+				var mv = 0.5 * h * (refRate + refRate * 0.9);
+				var tqRef = refPin.Spring(mv, h, torsion, inertia, friction, out var pinEvalRef, out var slpRef);
+				var impRef = h * (drive + tqRef) - damping * mv;
+				var tanRef = 0.5 * h * (damping + h * slpRef);
+				Assert.That(impFast, Is.EqualTo(impRef).Within(1e-12));
+				Assert.That(tanEval, Is.EqualTo(tanRef).Within(1e-12));
+				Assert.That(pinEval.Sliding, Is.EqualTo(pinEvalRef.Sliding));
+				Assert.That(pinEval.Stretch, Is.EqualTo(pinEvalRef.Stretch).Within(1e-12));
+			}
+
+			// 2. Verify ProbeGeometry + RimEffectiveRadius against original Probe math
+			var disc = new TurntableState { Position = new float2(300, 600), Height = 6f, Radius = 120f };
+			var probeBalls = new[] {
+				new BallState { Position = new float3(300, 600, 31f), Velocity = new float3(5, 0, -1), Radius = 25f },   // dead center (delta=0)
+				new BallState { Position = new float3(360, 620, 31f), Velocity = new float3(10, -4, 0), Radius = 25f },  // flat face
+				new BallState { Position = new float3(430, 600, 22f), Velocity = new float3(-15, 0, 0), Radius = 25f },  // rim corner (full blend)
+				new BallState { Position = new float3(423, 600, 25f), Velocity = new float3(-10, 0, 0), Radius = 25f },  // partial rim blend (5-15 deg)
+				new BallState { Position = new float3(700, 600, 25f), Velocity = new float3(0, 0, 0), Radius = 25f },    // outside rejection
+			};
+			foreach (var b in probeBalls) {
+				var ok = UnifiedDisc.ProbeGeometry(in disc, in b, 0.02f, out var hit);
+				var delta = b.Position.xy - disc.Position;
+				var outer = disc.Radius + b.Radius + 0.02f * math.length(b.Velocity.xy);
+				var refOk = math.lengthsq(delta) <= outer * outer;
+				Assert.That(ok, Is.EqualTo(refOk));
+				if (!ok) continue;
+				var r = math.length(delta);
+				var radial = math.normalizesafe(delta, new float2(1, 0));
+				var top = disc.Height;
+				var bottom = top - (float)(shaft / UnifiedContactLaw.Length);
+				var pt = new float3(disc.Position + radial * math.min(r, disc.Radius), math.clamp(b.Position.z, bottom, top));
+				var dist = math.distance(b.Position, pt);
+				var n = math.normalizesafe(b.Position - pt, new float3(0, 0, 1));
+				Assert.That(math.length(hit.Point - pt), Is.LessThan(1e-5f));
+				Assert.That(math.length(hit.Normal - n), Is.LessThan(1e-5f));
+				Assert.That(hit.Depth, Is.EqualTo((b.Radius - dist) * UnifiedContactLaw.Length).Within(1e-9));
+				Assert.That(hit.IncomingSpeed, Is.EqualTo(-math.dot(b.Velocity, n)).Within(1e-5));
+				var refRim = r > disc.Radius && (b.Position.z > top || b.Position.z < bottom);
+				Assert.That(hit.RimBlend, Is.EqualTo(refRim));
+				if (refRim) {
+					var rad = b.Radius * UnifiedContactLaw.Length;
+					var ang = math.acos(math.min(1, math.max(math.abs(n.z), math.length(n.xy))));
+					var blend = math.saturate((math.degrees(ang) - 5) / 10);
+					Assert.That(UnifiedDisc.RimEffectiveRadius(rad, hit.Normal),
+						Is.EqualTo(rad / math.sqrt(1 + blend * rad / 0.001)).Within(1e-12));
+				}
+			}
+		}
+
+		[Test]
 		public void BackedRubberEnergyMatchesForce()
 		{
 			var law = UnifiedContactLaw.Create(ItemType.Flipper, 25 * UnifiedContactLaw.Length);
