@@ -668,7 +668,7 @@ namespace VisualPinball.Unity
 						continue;
 					}
 					if (d.Skirt) {
-						var impulse = d.Model.Jet.TiltImpulse(new double2(rows.X[j], rows.X[j + 1]), h, out var slope);
+						var impulse = d.Model.Jet.TiltImpulse(new double2(rows.X[j], rows.X[j + 1]), h, out var slope, !checkOnly);
 						rows.Step[j] = impulse.x;
 						rows.Step[next] = impulse.y;
 						if (!checkOnly) {
