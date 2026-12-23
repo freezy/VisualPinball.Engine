@@ -482,8 +482,9 @@ namespace VisualPinball.Unity
 				if (state.KinematicColliders.Length != 0)
 					devices |= CollectSurfaces(ref state, ref state.KinematicColliders, in kinematicOctree, ref overlaps, ref trial, i, dt, ref horizon, true);
 				ball.CollisionEvent = trial.CollisionEvent;
-				ApplyStaticTime(ref horizon, ref staticCounts, in trial);
-				earliest = math.min(earliest, horizon);
+				var deviceTime = horizon;
+				ApplyStaticTime(ref deviceTime, ref staticCounts, in trial);
+				earliest = math.min(earliest, math.min(horizon, deviceTime));
 			}
 			return earliest;
 		}
@@ -709,7 +710,7 @@ namespace VisualPinball.Unity
 		}
 
 		private bool CollectSurfaces(ref PhysicsState state, ref NativeColliders colliders, in NativeOctree<int> tree,
-			ref NativeParallelHashSet<int> overlaps, ref BallState ball, int index, float remaining, ref float dt, bool devicesOnly = false)
+			ref NativeParallelHashSet<int> overlaps, ref BallState ball, int index, float remaining, ref float dt, bool recoverySweep = false)
 		{
 			ref var cache = ref _unified.BroadPhase;
 			var range = cache.Query(index, in ball, dt, remaining, in tree, ref colliders, ref state, ref overlaps,
@@ -737,7 +738,7 @@ namespace VisualPinball.Unity
 					ref var trigger = ref state.GetTriggerState(id, ref colliders);
 					if (trigger.Static.Shape == TriggerShape.TriggerButton || trigger.Static.Shape == TriggerShape.TriggerStar) {
 						ref var circle = ref colliders.Circle(id);
-						if (devicesOnly || circle.Radius <= 0) continue;
+						if (recoverySweep || circle.Radius <= 0) continue;
 						if (!trigger.Cap.Ready) trigger.Cap.Build(circle.Radius * Length, trigger.Static.Shape == TriggerShape.TriggerStar);
 						var c = new UnifiedContact { A = index, B = -1, BallId = ball.Id, ColliderId = id, ItemId = header.ItemId };
 						trigger.Cap.Probe(in circle, in ball, ref c);
@@ -747,18 +748,18 @@ namespace VisualPinball.Unity
 				}
 				if (header.ItemType == ItemType.Trigger && header.Type == ColliderType.Line3D && !colliders.IsKinematic
 					&& _unified.Wires.TryGetEntryIndex(header.ItemId, out var wireIndex)) {
-					if (devicesOnly) continue;
+					if (recoverySweep) continue;
 					ref var wire = ref _unified.Wires.GetValueByEntryIndex(wireIndex);
 					var c = new UnifiedContact { A = index, B = -1, BallId = ball.Id, ColliderId = id, ItemId = header.ItemId };
 					if (wire.Probe(in ball, ref c, ref dt)) AddContact(ref c);
 					continue;
 				}
 				if (!colliders.IsKinematic && header.IsTransformed && (header.Type == ColliderType.Spinner || header.Type == ColliderType.Gate)) {
-					if (!devicesOnly) CollectHinge(ref state, ref colliders, in ball, index, id, header.ItemId, header.Type == ColliderType.Spinner, ref dt);
+					if (!recoverySweep) CollectHinge(ref state, ref colliders, in ball, index, id, header.ItemId, header.Type == ColliderType.Spinner, ref dt);
 					continue;
 				}
 				if (header.Type == ColliderType.Bumper && header.IsTransformed && !colliders.IsKinematic) {
-					if (!devicesOnly) CollectBumper(ref state, in colliders.Circle(id), in ball, index, id, header.ItemId, ref dt);
+					if (!recoverySweep) CollectBumper(ref state, in colliders.Circle(id), in ball, index, id, header.ItemId, ref dt);
 					continue;
 				}
 				var rod = header.Type == ColliderType.Plunger && UnifiedPlunger.Released(in state.GetPlungerState(id, ref colliders));
@@ -766,7 +767,8 @@ namespace VisualPinball.Unity
 					_sortedColliders.Add(id);
 					continue;
 				}
-				if (devicesOnly) continue;
+				if (recoverySweep && (rod || drop || header.Type == ColliderType.Flipper
+					|| header.ItemType == ItemType.Rubber || header.ItemType == ItemType.HitTarget)) continue;
 				Counters.CountHitTest(header.Type);
 				if (rod && state.GetPlungerState(id, ref colliders).Static.IsAutoPlunger) {
 					CollectFork(ref state, ref colliders, in ball, index, id, header.ItemId, ref dt);
@@ -799,6 +801,20 @@ namespace VisualPinball.Unity
 						}
 						continue;
 					}
+				}
+				if (recoverySweep) {
+					// The projection changes the start of the sweep. Split at the
+					// first wall ahead and let the next solve build its contacts.
+					if (sample.Gap <= 0.001f) continue;
+					var centrePoint = ball.Position - ball.Radius * sample.Normal;
+					var surfaceSpeed = colliders.IsKinematic ? state.GetKinematicVelocityAt(header.ItemId, centrePoint) : float3.zero;
+					var closing = -math.dot(ball.Velocity - surfaceSpeed, sample.Normal);
+					if (closing > 0 && sample.Gap < closing * dt
+						&& !(header.ItemType == ItemType.Playfield && sample.Normal.z > 0.99999f && _unified.Zones.Cups.Length > 0
+							&& InCupHole(ref state, centrePoint - sample.Gap * sample.Normal))) {
+						dt = sample.Gap / closing;
+					}
+					continue;
 				}
 				if (!drop && !blade.Ready && !colliders.IsKinematic && !rod && !sample.Bat && band.Sling == 0 && header.Type != ColliderType.LineSlingShot) {
 					// Don't use a radial bound on a deformable span or a
