@@ -49,6 +49,7 @@ namespace VisualPinball.Unity
 		private NativeList<float3> _start;
 		private NativeList<double> _cuts;
 		private NativeList<Crossing> _crossings;
+		private NativeList<int2> _projectedInside;
 		internal NativeList<int> Cups;
 		internal NativeArray<UnifiedCup.Face> Faces;
 		internal NativeList<byte> CupCandidates;
@@ -66,6 +67,7 @@ namespace VisualPinball.Unity
 			_start = new NativeList<float3>(8, allocator);
 			_cuts = new NativeList<double>(8, allocator);
 			_crossings = new NativeList<Crossing>(8, allocator);
+			_projectedInside = new NativeList<int2>(2, allocator);
 		}
 
 		public void Dispose()
@@ -80,6 +82,7 @@ namespace VisualPinball.Unity
 			_start.Dispose();
 			_cuts.Dispose();
 			_crossings.Dispose();
+			_projectedInside.Dispose();
 		}
 
 		internal bool Contains(int item) => _items.ContainsKey(item);
@@ -214,9 +217,32 @@ namespace VisualPinball.Unity
 			if (held != final) Queue(index, in ball, 1, final);
 		}
 
+		// A push-out into a virtual kicker is not a capture. Suppress
+		// the synthetic entry until the ball leaves this convex zone.
+		internal void Projected(int id, float3 from, float3 to)
+		{
+			for (var j = 0; j < _zones.Length; j++) {
+				ref var z = ref _zones.GetElementAsRef(j);
+				if (!z.Kicker || !Inside(in z, to) || Inside(in z, from)) continue;
+				_projectedInside.Add(new int2(id, j));
+			}
+		}
+
+		private void ClearExitedProjections(ref PhysicsState state)
+		{
+			for (var i = _projectedInside.Length - 1; i >= 0; i--) {
+				var p = _projectedInside[i];
+				ref var z = ref _zones.GetElementAsRef(p.y);
+				if (!state.Balls.TryGetEntryIndex(p.x, out var entry)
+					|| !Inside(in z, state.Balls.GetValueByEntryIndex(entry).Position))
+					_projectedInside.RemoveAtSwapBack(i);
+			}
+		}
+
 		internal void Begin(ref PhysicsState state, ref NativeList<UnifiedBall> bodies)
 		{
 			if (_zones.Length == 0) return;
+			if (_projectedInside.Length > 0) ClearExitedProjections(ref state);
 			_start.ResizeUninitialized(bodies.Length);
 			for (var i = 0; i < bodies.Length; i++) {
 				ref var body = ref bodies.GetElementAsRef(i);
@@ -251,7 +277,16 @@ namespace VisualPinball.Unity
 					ref var z = ref _zones.GetElementAsRef(j);
 					if (math.any(hi < z.Low) || math.any(lo > z.High)) continue;
 					if (z.Kicker && body.InvMass == 0 || state.DisabledCollisionItems.Contains(z.Item)) continue;
-					Chord(j, in body, a, b, state.InsideOfs.IsInsideOf(z.Item, body.Id));
+					var held = state.InsideOfs.IsInsideOf(z.Item, body.Id);
+					if (z.Kicker && !held) {
+						for (var k = 0; k < _projectedInside.Length; k++) {
+							if (math.all(_projectedInside[k] == new int2(body.Id, j))) {
+								held = true;
+								break;
+							}
+						}
+					}
+					Chord(j, in body, a, b, held);
 				}
 			}
 			for (var i = 0; i < _crossings.Length; i++) {
@@ -280,6 +315,7 @@ namespace VisualPinball.Unity
 				state.EventQueue.Enqueue(new EventData(e.Inside ? EventId.HitEventsHit : EventId.HitEventsUnhit, z.Item, e.Ball, true));
 				if (z.Kicker && e.Inside) ReconcileParkedTriggers(ref state, in ball);
 			}
+			if (_projectedInside.Length > 0) ClearExitedProjections(ref state);
 		}
 
 		private static void SetTriggerMembership(ref PhysicsState state, int item, int ball, bool inside)

@@ -140,7 +140,9 @@ namespace VisualPinball.Unity
 				ref var b = ref _unified.Balls.GetElementAsRef(i);
 				if (!b.NeedsProjection || b.InvMass == 0) continue;
 				ref var ball = ref state.Balls.GetValueByEntryIndex(b.Entry);
+				var from = ball.Position;
 				ball.Position += (float3)(_unified.ProjectionShifts[i] / Length);
+				_unified.Zones.Projected(ball.Id, from, ball.Position);
 				ball.Velocity = (float3)(b.Velocity / Speed);
 			}
 			// The push-out itself is not travel through a switch or cup.
