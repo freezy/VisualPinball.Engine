@@ -252,10 +252,27 @@ namespace VisualPinball.Unity
 		}
 
 		private static bool Touches(float3 p, float3 a, float3 b, float r)
+			=> math.lengthsq(EdgeOffset(p, a, b, out _, out _)) < r * r;
+
+		// Evaluate both end planes from their own vertex. Comparing the first
+		// dot with |AB|² can round past B even when B's dot is still inside.
+		// Include ties because a standalone line may have no point collider.
+		internal static float3 EdgeOffset(float3 p, float3 a, float3 b, out float t, out bool inside)
 		{
 			var e = b - a;
-			var t = math.saturate(math.dot(p - a, e) / math.max(1e-12f, math.lengthsq(e)));
-			return math.lengthsq(p - a - t * e) < r * r;
+			var fromA = math.dot(p - a, e);
+			var fromB = math.dot(b - p, e);
+			inside = fromA >= 0 && fromB >= 0;
+			if (fromA <= 0) {
+				t = 0;
+				return p - a;
+			}
+			if (fromB <= 0) {
+				t = 1;
+				return p - b;
+			}
+			t = math.saturate(fromA / math.max(1e-12f, math.lengthsq(e)));
+			return p - a - t * e;
 		}
 
 		// Test the infinite cylinder first. The centre can move past

@@ -428,6 +428,29 @@ namespace VisualPinball.Unity.Test.VPT.Motion
 		}
 
 		[Test]
+		public void MovingEventFollowsTravelAcrossRetargetAndSnap()
+		{
+			var go = new GameObject("Motion Controller");
+			try {
+				var controller = go.AddComponent<MotionControllerComponent>();
+				var api = new MotionControllerApi(go);
+				controller.ActivationDuration = 1;
+				var values = new List<float>();
+				controller.OnPinballEvent += (_, e) => {
+					Assert.That(e.Name, Is.EqualTo(MotionControllerComponent.MovingEvent));
+					values.Add(e.Value);
+				};
+				api.MoveTo(0.4f);
+				api.MoveTo(0.8f);
+				api.SnapTo(0.5f);
+				api.SnapTo(0.1f);
+				Assert.That(values, Is.EqualTo(new[] { 1f, 0f }));
+			} finally {
+				Object.DestroyImmediate(go);
+			}
+		}
+
+		[Test]
 		public void MotionControllerApiAcceptsArbitraryPositionCommand()
 		{
 			var gameObject = new GameObject("Motion Controller");

@@ -33,6 +33,12 @@ Physics materials are a way to group common behavior among certain objects, but 
 > [!note]
 > In Visual Pinball, the physical parameters are part of the rendered material, so there is only one notion of material.
 
+### Flipper rubber in unified physics
+
+When unified physics is enabled, open **Physics Engine → Unified Drives** to tune the flippers together. **Flipper Rubber Modulus** controls how strongly the rubber resists compression and shear. **Flipper Rubber Damping** controls speed-dependent energy loss during compression and rebound. The defaults are 2 MPa and 0.05 s/m. These settings leave guided rubbers, slings and the plunger tip unchanged.
+
+Check an unloaded flip first. **Flipper Link Play** is the free rotation available in the mechanical linkage. **Flipper Link Stiffness** and **Flipper Link Damping** control its response when engaged. The defaults are 6°, 20 N/mm and a damping ratio of 0.12. Adjusting the play leaves the electrical end-of-stroke switch angle unchanged. Check catches with the flipper raised, then check passive rebounds with the flipper down. **Flipper Rest Stiffness** (15 N·m/rad) and **Flipper Rest Damping** (0.45) control the lower stop and affect those rebounds and how the ball rolls out of a cradle.
+
 ## Conversion from Visual Pinball
 
 As mentioned above, there are two differences between Visual Pinball and VPE how materials are handled:

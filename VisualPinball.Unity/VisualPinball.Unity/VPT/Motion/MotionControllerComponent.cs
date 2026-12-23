@@ -152,7 +152,7 @@ namespace VisualPinball.Unity
 	[PackAs("Actuator")]
 	[AddComponentMenu("Pinball/Mechs/Motion Controller")]
 	[HelpURL("https://docs.visualpinball.org/creators-guide/manual/mechanisms/motion-controllers.html")]
-	public class MotionControllerComponent : MonoBehaviour, ICoilDeviceComponent, ISwitchDeviceComponent, IAnimationValueProvider<float>, ISerializationCallbackReceiver, IPackable
+	public class MotionControllerComponent : MonoBehaviour, ICoilDeviceComponent, ISwitchDeviceComponent, IAnimationValueProvider<float>, IPinballEventEmitter, ISerializationCallbackReceiver, IPackable
 	{
 		public const string MotionCoilItem = "actuator_coil";
 
@@ -205,6 +205,19 @@ namespace VisualPinball.Unity
 		public float AnimationValue => Position;
 
 		public event Action<float> OnAnimationValueChanged;
+
+		public const string MovingEvent = "Moving";
+		public PinballEvent[] Events => new[] { new PinballEvent(MovingEvent, PinballEventUnit.None) };
+		public event EventHandler<PinballEventArgs> OnPinballEvent;
+		private bool _reportedMoving;
+
+		// Position commands can start or reverse travel without a coil edge.
+		private void ReportMotion(bool moving)
+		{
+			if (moving == _reportedMoving) return;
+			_reportedMoving = moving;
+			OnPinballEvent?.Invoke(this, new PinballEventArgs(MovingEvent, moving ? 1 : 0, PinballEventUnit.None));
+		}
 
 		private readonly MotionState _motion = new();
 		private bool _initialized;
@@ -259,7 +272,11 @@ namespace VisualPinball.Unity
 			PublishChanges(previousPosition, previousReachedSequence);
 		}
 
-		private void OnDisable() => MotionControllerApi?.CancelPulses();
+		private void OnDisable()
+		{
+			ReportMotion(false);
+			MotionControllerApi?.CancelPulses();
+		}
 
 		private void OnValidate()
 		{
@@ -322,6 +339,7 @@ namespace VisualPinball.Unity
 			EnsureInitialized();
 			var previousPosition = _motion.Position;
 			_motion.SnapTo(position);
+			ReportMotion(false);
 			if (!Approximately(previousPosition, _motion.Position)) {
 				OnAnimationValueChanged?.Invoke(_motion.Position);
 			}
@@ -355,6 +373,7 @@ namespace VisualPinball.Unity
 
 		private void PublishChanges(float previousPosition, int previousReachedSequence)
 		{
+			ReportMotion(isActiveAndEnabled && IsMoving);
 			var positionChanged = !Approximately(previousPosition, _motion.Position);
 			if (positionChanged) {
 				OnAnimationValueChanged?.Invoke(_motion.Position);

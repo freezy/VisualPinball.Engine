@@ -34,6 +34,7 @@ namespace VisualPinball.Unity
 		internal bool WallProxy, Actuator;
 		internal bool Kinematic, Closed, Command;
 		internal double Pulse;
+		internal float Voltage;
 		internal double Compression, Angle, Rate, Current;
 		internal double Span, Radius, Tension, EA, Rest, Height;
 		internal double2 Corners, Posts;
@@ -51,6 +52,7 @@ namespace VisualPinball.Unity
 		{
 			Span = span;
 			Pulse = 0.1;
+			Voltage = 28;
 			Radius = radius;
 			Posts = posts;
 			Height = height;
@@ -108,13 +110,13 @@ namespace VisualPinball.Unity
 		}
 
 		// AE-23-800 winding, shared with the bumper ring.
-		internal static double Coil(double gap, double dx, bool powered, ref double current, double h)
+		internal static double Coil(double gap, double dx, bool powered, ref double current, double h, double voltage = 28)
 		{
 			var from = gap / Bobbin + Offset;
 			var to = from - dx / Bobbin;
 			var inductance = (A + 0.5 * B * (1 / from + 1 / to)) * 0.001;
 			var chord = B / (35.3 * from * to);
-			return UnifiedFlipper.OverLoop(3.769, chord, inductance, dx, powered ? 28 : 0, ref current, h);
+			return UnifiedFlipper.OverLoop(3.769, chord, inductance, dx, powered ? voltage : 0, ref current, h);
 		}
 
 		// As the plate lifts a free band, both edges pick up load. The
@@ -153,7 +155,7 @@ namespace VisualPinball.Unity
 			var p1 = mean * (Rate + end) - p0;
 			var dx = x0 - x1;
 			trial = new Trial { Angle = q1, Rate = p1 / i1, Current = Current };
-			var coil = Coil(math.max(0, x0 - XStop), math.min(dx, x0 - XStop), Command || _remaining > 0, ref trial.Current, h);
+			var coil = Coil(math.max(0, x0 - XStop), math.min(dx, x0 - XStop), Command || _remaining > 0, ref trial.Current, h, Voltage);
 			var moment = (coil - 0.3 - 61.9 * (XRest - 0.5 * (x0 + x1))) * (math.abs(dq) > 1e-10 ? dx / dq : lever);
 			if (math.abs(dq) > 1e-10) moment -= 0.25 * (p0 * p0 + p1 * p1) * (1 / i1 - 1 / i0) / dq;
 			if (!routed) {

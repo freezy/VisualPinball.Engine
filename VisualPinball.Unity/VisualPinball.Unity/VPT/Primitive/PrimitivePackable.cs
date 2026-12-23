@@ -34,6 +34,7 @@ namespace VisualPinball.Unity
 		public bool HitEvent;
 		public float Threshold;
 		public float CollisionReductionFactor;
+		public UnifiedFrictionOverride UnifiedFriction;
 
 		public static byte[] Pack(PrimitiveColliderComponent comp)
 		{
@@ -42,6 +43,7 @@ namespace VisualPinball.Unity
 				HitEvent = comp.HitEvent,
 				Threshold = comp.Threshold,
 				CollisionReductionFactor = comp.CollisionReductionFactor,
+				UnifiedFriction = comp.UnifiedFriction,
 			});
 		}
 
@@ -52,6 +54,7 @@ namespace VisualPinball.Unity
 			comp.HitEvent = data.HitEvent;
 			comp.Threshold = data.Threshold;
 			comp.CollisionReductionFactor = data.CollisionReductionFactor;
+			comp.UnifiedFriction = data.UnifiedFriction;
 		}
 	}
 

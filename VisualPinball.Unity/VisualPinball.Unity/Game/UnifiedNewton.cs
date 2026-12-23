@@ -63,6 +63,7 @@ namespace VisualPinball.Unity
 	internal unsafe partial struct UnifiedNewton : IDisposable
 	{
 		internal NativeList<UnifiedDrive> Drives;
+		internal int FailedRoot;
 		internal UnifiedIron Iron;
 		internal NativeList<UnifiedBand> Bands;
 		private NativeList<double> _storage;
@@ -139,6 +140,7 @@ namespace VisualPinball.Unity
 				b[root].Head = i;
 			}
 			for (var root = 0; root < balls.Length; root++) {
+				if (b[root].NeedsProjection) continue;
 				var head = b[root].Head;
 				if (head < 0) {
 					if (b[root].Parent != root || !Iron.Affects(root)) continue;
@@ -147,7 +149,7 @@ namespace VisualPinball.Unity
 					_storage.ResizeUninitialized(6 * 12);
 					var flight = new SystemRows(6, _storage.GetUnsafePtr());
 					flight.Init(in b[root], h);
-					if (!Iterate(ref flight, b, c, drives, head, h, 6, root)) return false;
+					if (!Iterate(ref flight, b, c, drives, head, h, 6, root)) return Reject(root);
 					flight.Read(ref b[root]);
 					continue;
 				}
@@ -204,7 +206,7 @@ namespace VisualPinball.Unity
 						}
 					}
 				}
-				if (!Iterate(ref matrix, b, c, drives, head, h, ballDofs)) return false;
+				if (!Iterate(ref matrix, b, c, drives, head, h, ballDofs)) return Reject(root);
 				offset = 0;
 				for (var i = head; i >= 0; i = c[i].Next) {
 					if (b[c[i].A].Offset == offset) {
@@ -217,7 +219,7 @@ namespace VisualPinball.Unity
 					}
 					if (c[i].Drive >= 0) {
 						ref var d = ref drives[c[i].Drive];
-						if (d.Bat && h > 1.1e-9 && d.Model.BatPrediction.CrossesStop(in d.BatTrial)) return false;
+						if (d.Bat && h > 1.1e-9 && d.Model.BatPrediction.CrossesStop(in d.BatTrial)) return Reject(root);
 						d.End = matrix.X[d.Offset];
 						if (d.Skirt) d.TiltY = matrix.X[d.Offset + 1];
 					}
@@ -229,6 +231,12 @@ namespace VisualPinball.Unity
 				b[i].LastSpinAcceleration = h < 1e-7 ? default : (b[i].Spin - b[i].StartSpin) / h;
 			}
 			return true;
+		}
+
+		private bool Reject(int root)
+		{
+			FailedRoot = root;
+			return false;
 		}
 
 		// The other five rows are identically zero for a stationary ball

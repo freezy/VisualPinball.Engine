@@ -57,7 +57,7 @@ namespace VisualPinball.Unity
 		#region Setup
 
 		public FlipperCollider(float height, float flipperRadius, float startRadius, float endRadius,
-			float startAngle, float endAngle, ColliderInfo info) : this()
+			float startAngle, float endAngle, ColliderInfo info, bool unified = false) : this()
 		{
 			var baseRadius = math.max(startRadius, 0.01f);
 			_hitCircleBase = new CircleCollider(
@@ -75,8 +75,12 @@ namespace VisualPinball.Unity
 			_zLow = bounds.Aabb.ZLow;
 			_zHigh = bounds.Aabb.ZHigh;
 
-			Bounds = new ColliderBounds(Header.ItemId, Header.Id,
-				ComputeSweepBounds(flipperRadius, baseRadius, endRadius, startAngle, endAngle, _zLow, _zHigh));
+			// The unified bat can move past either nominal stop as the linkage
+			// slips and the return pad compresses. Its pivot and reach are fixed.
+			var reach = math.max(baseRadius, flipperRadius + endRadius) + 0.1f;
+			Bounds = new ColliderBounds(Header.ItemId, Header.Id, unified
+				? new Aabb(-reach, reach, -reach, reach, _zLow, _zHigh)
+				: ComputeSweepBounds(flipperRadius, baseRadius, endRadius, startAngle, endAngle, _zLow, _zHigh));
 		}
 
 		/// <summary>

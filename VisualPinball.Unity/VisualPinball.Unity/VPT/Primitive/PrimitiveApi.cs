@@ -47,7 +47,8 @@ namespace VisualPinball.Unity
 		protected override void CreateColliders(ref ColliderReference colliders, float4x4 translateWithinPlayfieldMatrix, float margin)
 		{
 			var colliderGenerator = new PrimitiveColliderGenerator(this, MainComponent, MainComponent, translateWithinPlayfieldMatrix);
-			colliderGenerator.GenerateColliders(ColliderComponent.CollisionReductionFactor, ref colliders);
+			var friction = PhysicsEngine != null && PhysicsEngine.UseUnifiedPhysics ? ColliderComponent.UnifiedFriction : default;
+			colliderGenerator.GenerateColliders(ColliderComponent.CollisionReductionFactor, ref colliders, friction);
 		}
 
 		#endregion

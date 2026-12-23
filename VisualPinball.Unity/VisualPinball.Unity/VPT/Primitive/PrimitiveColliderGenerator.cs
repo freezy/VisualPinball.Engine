@@ -54,7 +54,7 @@ namespace VisualPinball.Unity
 			_matrix = translateWithinPlayfieldMatrix;
 		}
 
-		internal void GenerateColliders(float collisionReductionFactor, ref ColliderReference colliders)
+		internal void GenerateColliders(float collisionReductionFactor, ref ColliderReference colliders, UnifiedFrictionOverride friction)
 		{
 			PerfMarker1.Begin();
 			//var mesh = _meshGenerator.GetMesh();
@@ -94,7 +94,9 @@ namespace VisualPinball.Unity
 			PerfMarker2.End();
 
 			PerfMarker3.Begin();
-			ColliderUtils.GenerateCollidersFromMesh(in unityVertices, in unityIndices, _matrix, _api.GetColliderInfo(), ref colliders);
+			var info = _api.GetColliderInfo();
+			friction.Apply(ref info.Material);
+			ColliderUtils.GenerateCollidersFromMesh(in unityVertices, in unityIndices, _matrix, info, ref colliders);
 			PerfMarker3.End();
 			PerfMarker1.End();
 

@@ -47,6 +47,8 @@ namespace VisualPinball.Unity
 		[Tooltip("Friction of the material.")]
 		public float Friction = 0.3f;
 
+		public UnifiedFrictionOverride UnifiedFriction = new UnifiedFrictionOverride { Coefficient = 0.3f };
+
 		[Range(-90f, 90f)]
 		[Tooltip("When hit, add a random angle between 0 and this value to the trajectory.")]
 		public float Scatter;

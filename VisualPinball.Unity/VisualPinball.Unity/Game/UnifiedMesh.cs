@@ -24,35 +24,99 @@ namespace VisualPinball.Unity
 {
 	public partial struct PhysicsCycle
 	{
-		// Match directed edges once, in playfield space. Isolated one-sided
-		// triangles without an authored rim must not acquire a capsule.
+		// Low three bits mark edges with a reverse triangle or authored line.
+		// The next three mark complete coplanar seams, including T-junctions.
+		private const int SeamShift = 3;
+		private const float EdgeToleranceSq = 1e-8f;
+
 		private void BuildMesh(ref NativeColliders colliders)
 		{
-			var edges = new HashSet<(int, float3, float3)>();
+			var edges = new MeshEdges();
+			ref var rims = ref _unified.MeshRims;
+			rims.ResizeUninitialized(colliders.Length);
 			for (var id = 0; id < colliders.Length; id++) {
+				rims[id] = 0;
 				ref var h = ref colliders.GetHeader(id);
 				if (!h.IsTransformed) continue;
 				if (h.Type == ColliderType.Triangle) {
 					ref var t = ref colliders.Triangle(id);
-					edges.Add((h.ItemId, t.Rgv0, t.Rgv1));
-					edges.Add((h.ItemId, t.Rgv1, t.Rgv2));
-					edges.Add((h.ItemId, t.Rgv2, t.Rgv0));
+					edges.Add(h.ItemId, t.Rgv0, t.Rgv1, id, 1);
+					edges.Add(h.ItemId, t.Rgv1, t.Rgv2, id, 2);
+					edges.Add(h.ItemId, t.Rgv2, t.Rgv0, id, 4);
 				} else if (h.Type == ColliderType.Line3D) {
 					ref var l = ref colliders.Line3D(id);
-					edges.Add((h.ItemId, l.Start, l.End));
-					edges.Add((h.ItemId, l.End, l.Start));
+					edges.Add(h.ItemId, l.Start, l.End);
+					edges.Add(h.ItemId, l.End, l.Start);
 				}
 			}
-			ref var rims = ref _unified.MeshRims;
-			rims.ResizeUninitialized(colliders.Length);
 			for (var id = 0; id < colliders.Length; id++) {
 				ref var h = ref colliders.GetHeader(id);
-				rims[id] = 0;
 				if (h.Type != ColliderType.Triangle || !h.IsTransformed) continue;
 				ref var t = ref colliders.Triangle(id);
-				rims[id] = (byte)((edges.Contains((h.ItemId, t.Rgv1, t.Rgv0)) ? 1 : 0)
-					| (edges.Contains((h.ItemId, t.Rgv2, t.Rgv1)) ? 2 : 0)
-					| (edges.Contains((h.ItemId, t.Rgv0, t.Rgv2)) ? 4 : 0));
+				edges.Match(ref colliders, ref rims, id, 1, t.Rgv0, t.Rgv1);
+				edges.Match(ref colliders, ref rims, id, 2, t.Rgv1, t.Rgv2);
+				edges.Match(ref colliders, ref rims, id, 4, t.Rgv2, t.Rgv0);
+			}
+		}
+
+		// Load-time adjacency only. A face can press without its neighbour
+		// being a candidate, so the pressed set alone cannot identify seams.
+		private sealed class MeshEdges
+		{
+			// One-based links keep zero as the empty bucket. Normalise signed
+			// zeros before hashing vertices from mirrored geometry.
+			private readonly Dictionary<(int Item, float3 Start), int> _heads = new();
+			private readonly List<(int Next, int Face, int Bit, float3 End)> _edges = new();
+			private readonly List<int> _chain = new();
+
+			internal void Add(int item, float3 a, float3 b, int face = -1, int bit = 0)
+			{
+				a = math.select(a, float3.zero, a == 0);
+				_heads.TryGetValue((item, a), out var head);
+				_edges.Add((head, face, bit, b));
+				_heads[(item, a)] = _edges.Count;
+			}
+
+			internal void Match(ref NativeColliders colliders, ref NativeList<byte> rims, int id, int bit, float3 a, float3 b)
+			{
+				// Walk back from B to A along the original chord. Each link
+				// must start at the preceding endpoint and make forward progress.
+				var item = colliders.GetItemId(id);
+				var normal = colliders.Triangle(id).Normal();
+				var axis = a - b;
+				var lengthSq = math.lengthsq(axis);
+				var cursor = b;
+				var progress = 0f;
+				_chain.Clear();
+				while (_heads.TryGetValue((item, math.select(cursor, float3.zero, cursor == 0)), out var head)) {
+					var next = -1;
+					var best = progress;
+					for (var i = head; i != 0; i = _edges[i - 1].Next) {
+						var edge = _edges[i - 1];
+						var complete = math.all(edge.End == a);
+						if (complete && _chain.Count == 0) rims[id] |= (byte)bit;
+						if (edge.Face < 0 || edge.Face == id) continue;
+						var delta = edge.End - b;
+						var along = math.dot(delta, axis);
+						if (along <= best) continue;
+						if (!complete && (along >= lengthSq || math.lengthsq(math.cross(delta, axis)) > EdgeToleranceSq * lengthSq)) continue;
+						if (math.lengthsq(colliders.Triangle(edge.Face).Normal() - normal) >= 1e-10f) continue;
+						next = i - 1;
+						best = along;
+						if (complete) break;
+					}
+					if (next < 0) return;
+					_chain.Add(next);
+					progress = best;
+					cursor = _edges[next].End;
+					if (!math.all(cursor == a)) continue;
+					rims[id] |= (byte)(bit << SeamShift);
+					foreach (var index in _chain) {
+						var edge = _edges[index];
+						rims[edge.Face] |= (byte)(edge.Bit << SeamShift);
+					}
+					return;
+				}
 			}
 		}
 
@@ -99,23 +163,25 @@ namespace VisualPinball.Unity
 							tail = m;
 						}
 						ref var f = ref colliders.Triangle(tri.ColliderId);
-						TrimMeshEdge(ref colliders, in ball, in tri, f.Rgv0, f.Rgv1, normal, radius);
-						TrimMeshEdge(ref colliders, in ball, in tri, f.Rgv1, f.Rgv2, normal, radius);
-						TrimMeshEdge(ref colliders, in ball, in tri, f.Rgv2, f.Rgv0, normal, radius);
+						var seams = tri.ColliderId < _unified.MeshRims.Length ? _unified.MeshRims[tri.ColliderId] >> SeamShift : 0;
+						TrimMeshEdge(ref colliders, in ball, in tri, f.Rgv0, f.Rgv1, normal, radius, (seams & 1) != 0);
+						TrimMeshEdge(ref colliders, in ball, in tri, f.Rgv1, f.Rgv2, normal, radius, (seams & 2) != 0);
+						TrimMeshEdge(ref colliders, in ball, in tri, f.Rgv2, f.Rgv0, normal, radius, (seams & 4) != 0);
 					}
 					if (face.Next >= 0 && dents.Faces[dents.Faces.Length - 1].Count > 0)
 						CheckMeshConcavity(ref colliders, in ball, j, radius);
 				}
 				var count = dents.Faces.Length;
 				if (count == 0) continue;
-				if (count == 1 && dents.Faces[0].Count == 0 || !dents.Solve(radius)) {
-					for (var j = 0; j < count; j++) EmitMesh(dents.Faces[j].Region);
+				if (count == 1 && dents.Faces[0].Count == 0) {
+					EmitMesh(ref mesh.GetElementAsRef(dents.Faces[0].Region));
 					continue;
 				}
+				dents.Solve(radius);
 				// Crease-linked shares describe a single patch. Disconnected
 				// dents have their own contact directions and friction memory.
 				for (var j = 0; j < count; j++) {
-					var d = dents.Faces[j];
+					ref var d = ref dents.Faces.GetElementAsRef(j);
 					var energy = d.Energy;
 					if (d.Count > 0) {
 						for (var k = 0; k < count; k++) {
@@ -126,13 +192,12 @@ namespace VisualPinball.Unity
 					}
 					var force = math.length(energy.Gradient);
 					if (!(energy.Value > 0 && force > 0)) continue;
-					var c = mesh[d.Region];
-					c.Used = false;
+					ref var c = ref mesh.GetElementAsRef(d.Region);
 					c.Depth = math.pow(energy.Value / 0.4, 0.4);
 					c.Normal = -energy.Gradient / force;
 					c.MeshGradient = force / (c.Depth * math.sqrt(c.Depth));
 					c.IncomingSpeed = -math.dot((double3)ball.Velocity, c.Normal);
-					AddContact(ref c);
+					EmitMesh(ref c);
 				}
 			}
 			for (var i = 0; i < mesh.Length; i++) {
@@ -165,21 +230,22 @@ namespace VisualPinball.Unity
 			}
 		}
 
-		private void EmitMesh(int index)
+		private void EmitMesh(ref UnifiedContact c)
 		{
-			var c = _unified.Mesh[index];
+			// Write the result in place. Only the mesh scratch entry is spent;
+			// the accepted copy must remain available for the next patch match.
 			c.Used = false;
 			AddContact(ref c);
+			c.Used = true;
 		}
 
 		private void TrimMeshEdge(ref NativeColliders colliders, in BallState ball, in UnifiedContact face,
-			float3 a, float3 b, double3 normal, double radius)
+			float3 a, float3 b, double3 normal, double radius, bool internalEdge)
 		{
 			var offset = ball.Position - a;
 			var e = b - a;
-			var t = math.saturate(math.dot(offset, e) / math.max(1e-12f, math.lengthsq(e)));
-			if (math.lengthsq(offset - t * e) > ball.Radius * ball.Radius) return;
-			var internalEdge = false;
+			var closest = UnifiedGeometry.EdgeOffset(ball.Position, a, b, out var t, out _);
+			if (math.lengthsq(closest) > ball.Radius * ball.Radius) return;
 			ref var mesh = ref _unified.Mesh;
 			for (var k = 0; k < mesh.Length; k++) {
 				ref var other = ref mesh.GetElementAsRef(k);
@@ -187,11 +253,11 @@ namespace VisualPinball.Unity
 				var id = other.ColliderId;
 				switch (colliders.GetHeader(id).Type) {
 					case ColliderType.Triangle:
+						if (internalEdge || id == face.ColliderId || math.lengthsq(other.Normal - face.Normal) >= 1e-10) break;
 						ref var tri = ref colliders.Triangle(id);
-						if (!internalEdge && id != face.ColliderId && math.lengthsq(other.Normal - face.Normal) < 1e-10) {
-							internalEdge = OppositeEdge(a, b, t, tri.Rgv0, tri.Rgv1)
-								|| OppositeEdge(a, b, t, tri.Rgv1, tri.Rgv2) || OppositeEdge(a, b, t, tri.Rgv2, tri.Rgv0);
-						}
+						internalEdge = OppositeEdge(a, b, t, tri.Rgv0, tri.Rgv1)
+							|| OppositeEdge(a, b, t, tri.Rgv1, tri.Rgv2)
+							|| OppositeEdge(a, b, t, tri.Rgv2, tri.Rgv0);
 						break;
 					case ColliderType.Point:
 						var p = colliders.Point(id).P;
@@ -221,8 +287,8 @@ namespace VisualPinball.Unity
 			var hi = math.dot(c - a, e);
 			var lo = math.dot(d - a, e);
 			if (hi <= lo || hi <= 0 || lo >= lengthSq || t >= 0 && (t * lengthSq < lo || t * lengthSq > hi)) return false;
-			return math.lengthsq(math.cross(c - a, e)) <= 1e-8f * lengthSq
-				&& math.lengthsq(math.cross(d - a, e)) <= 1e-8f * lengthSq;
+			return math.lengthsq(math.cross(c - a, e)) <= EdgeToleranceSq * lengthSq
+				&& math.lengthsq(math.cross(d - a, e)) <= EdgeToleranceSq * lengthSq;
 		}
 
 		private static bool SameEdge(float3 a, float3 b, float3 c, float3 d) => math.all(a == c) && math.all(b == d);

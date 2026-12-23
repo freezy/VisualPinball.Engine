@@ -16,6 +16,7 @@
 
 using System;
 using System.Diagnostics;
+using System.Threading.Tasks;
 using NativeTrees;
 using NUnit.Framework;
 using Unity.Collections;
@@ -29,6 +30,8 @@ namespace VisualPinball.Unity.Test
 {
 	public class UnifiedPhysicsTests
 	{
+		private enum SupportFace { None, Static, Kinematic }
+
 		private sealed class Rig : IDisposable
 		{
 			private readonly GameObject _root = new GameObject("Unified solver test");
@@ -39,7 +42,8 @@ namespace VisualPinball.Unity.Test
 			internal Rig(bool unified = true, float gravity = 1.8f, bool floor = true, int bat = 0, bool target = false,
 				bool rod = false, bool? sling = null, bool guided = false, float slope = 0, int points = 0, bool curved = false, int fan = 0,
 				bool backstop = false, bool? spinner = null, bool? bumper = null, bool mesh = false, bool selfWired = true, int wire = 0,
-				int sensors = 0, bool kicker = false, bool fallIn = true, bool drop = false, bool blade = false, bool cup = false, bool fallThrough = false)
+				int sensors = 0, bool kicker = false, bool fallIn = true, bool drop = false, bool blade = false, bool cup = false, bool fallThrough = false,
+				SupportFace support = SupportFace.None)
 			{
 				kicker |= cup;
 				_root.SetActive(false);
@@ -50,7 +54,7 @@ namespace VisualPinball.Unity.Test
 				playfield.AngleTiltMin = playfield.AngleTiltMax = slope;
 				var transforms = new NativeParallelHashMap<int, float4x4>(0, Allocator.Temp);
 				var colliders = new ColliderReference(ref transforms, Allocator.Temp);
-				var empty = new ColliderReference(ref transforms, Allocator.Temp, true);
+				var kinematicColliders = new ColliderReference(ref transforms, Allocator.Temp, true);
 				try {
 					if (floor) {
 						var info = new ColliderInfo { ItemId = 1, ItemType = ItemType.Playfield, RollingSurfaceId = 13, Material = new PhysicsMaterialData { Friction = 0.23f } };
@@ -206,6 +210,18 @@ namespace VisualPinball.Unity.Test
 						((ICollidableComponent)collider).GetColliders(null, null, ref colliders,
 							float4x4.Translate(new float3(60, -30, 23)), 0);
 					}
+					if (support != SupportFace.None) {
+						var info = new ColliderInfo { ItemId = 42, ItemType = ItemType.Primitive };
+						var face = new TriangleCollider(new float3(-200, -200, 0), new float3(0, 200, 0),
+							new float3(200, -200, 0), info);
+						if (support == SupportFace.Kinematic) {
+							kinematicColliders.Add(face, float4x4.identity);
+							Context.KinematicTransforms.Ref[42] = float4x4.identity;
+							Context.KinematicTargetTransforms.Ref[42] = float4x4.identity;
+						} else {
+							colliders.Add(face, float4x4.identity);
+						}
+					}
 					Context.PhysicsEnv = new PhysicsEnv(0, playfield, gravity);
 					Context.InsideOfs = new InsideOfs(Allocator.Persistent);
 					Context.Rolling = new RollingPhysicsState(8, 64, Allocator.Persistent);
@@ -216,14 +232,15 @@ namespace VisualPinball.Unity.Test
 						Assert.That(Context.PhysicsCycle.BindSling(ref Context.Colliders, id, 6, 0, 0.5f, 2, 18,
 							selfWired ? 0.020 : 0), Is.True);
 					}
-					Context.KinematicColliders = new NativeColliders(ref empty, Allocator.Persistent);
-					Context.KinematicCollidersAtIdentity = new NativeColliders(ref empty, Allocator.Persistent);
-					Context.KinematicColliderLookups = new NativeParallelHashMap<int, NativeColliderIds>(0, Allocator.Persistent);
+					Context.KinematicColliders = new NativeColliders(ref kinematicColliders, Allocator.Persistent);
+					Context.KinematicCollidersAtIdentity = new NativeColliders(ref kinematicColliders, Allocator.Persistent);
+					Context.KinematicColliderLookups = kinematicColliders.CreateLookup(Allocator.Persistent);
 					Context.ElasticityOverVelocityLUTs = new NativeParallelHashMap<int, FixedList512Bytes<float>>(0, Allocator.Persistent);
 					Context.FrictionOverVelocityLUTs = new NativeParallelHashMap<int, FixedList512Bytes<float>>(0, Allocator.Persistent);
 					var bounds = new AABB(new float3(-1000), new float3(1000));
 					Context.Octree = new NativeOctree<int>(bounds, 16, 8, Allocator.Persistent);
 					Context.KinematicOctree = new NativeOctree<int>(bounds, 16, 8, Allocator.Persistent);
+					if (support == SupportFace.Kinematic) Context.KinematicOctree.Insert(0, bounds);
 					if (sensors > 0 || kicker || drop || blade) Context.PhysicsCycle.PopulateUnified(ref Context.Colliders,
 						ref Context.Octree, ref Context.DropTargetStates.Ref, ref Context.HitTargetStates.Ref);
 					for (var id = firstBand; sensors == 0 && !kicker && id < colliders.Lookups.Length; id++) {
@@ -241,7 +258,7 @@ namespace VisualPinball.Unity.Test
 					}
 					Context.SimulationNativeResourcesCreated = true;
 				} finally {
-					empty.Dispose();
+					kinematicColliders.Dispose();
 					colliders.Dispose();
 					transforms.Dispose();
 				}
@@ -310,6 +327,45 @@ namespace VisualPinball.Unity.Test
 			Assert.That(UnifiedBandGeometry.SupportsFrame(float4x4.Scale(1, 1, 0.7f)), Is.False);
 			frame.c1 = frame.c0;
 			Assert.That(UnifiedBandGeometry.SupportsFrame(frame), Is.False);
+		}
+
+		[TestCase(1, 8)]
+		[TestCase(3, 16)]
+		[TestCase(3, 33)]
+		public void KinematicLiftCarriesRestingBallsWithoutLaunchingThem(int count, int frameMs)
+		{
+			using var rig = new Rig(floor: false, support: SupportFace.Kinematic);
+			for (var i = 0; i < count; i++) rig.Put(new float3(50 * (i - 1), 0, 25), id: i + 1);
+			rig.Run(100);
+			const float speed = 0.38f;
+			for (var frame = 1; frame <= 20; frame++) {
+				// The first sample after a pause has a pose but no measured velocity.
+				var height = speed * 0.1f * frameMs * frame;
+				rig.Context.KinematicTargetTransforms.Ref[42] = float4x4.Translate(new float3(0, 0, height));
+				rig.Context.KinematicVelocities.Ref[42] = new KinematicVelocityState {
+					LinearVelocity = new float3(0, 0, frame == 1 ? 0 : speed),
+					LastAppliedUsec = rig.Context.PhysicsEnv.CurPhysicsFrameTime
+				};
+				rig.Run(frameMs);
+				for (var i = 1; i <= count; i++) {
+					var ball = rig.Ball(i);
+					Assert.That(ball.Position.z - height, Is.EqualTo(25).Within(2), $"Frame {frame}, ball {i}");
+					Assert.That(math.length(ball.Velocity), Is.LessThan(1.5f));
+				}
+			}
+		}
+
+		[Test]
+		public void KinematicSurfacePreservesCompressionFromBallImpact()
+		{
+			using var rig = new Rig(floor: false, support: SupportFace.Kinematic);
+			using var fixedFace = new Rig(floor: false, support: SupportFace.Static);
+			foreach (var table in new[] { rig, fixedFace }) {
+				table.Put(new float3(0, 0, 45), new float3(0, 0, -10));
+				table.Run(40);
+			}
+			Assert.That(rig.Ball().Velocity.z, Is.Positive);
+			Assert.That(rig.Ball().Velocity.z, Is.EqualTo(fixedFace.Ball().Velocity.z).Within(0.01f));
 		}
 
 		private static RubberPathElement[] Capsule(bool curved)
@@ -535,6 +591,85 @@ namespace VisualPinball.Unity.Test
 			}
 		}
 
+		[TestCase(false)]
+		[TestCase(true)]
+		public void OverlappingPlacementSeparatesWithoutLaunching(bool held)
+		{
+			using var rig = new Rig(gravity: 0, floor: false);
+			rig.Put(new float3(0, 0, 25));
+			rig.Put(new float3(0, 0, 25), id: 2);
+			var b = rig.Ball(2);
+			b.IsFrozen = held;
+			rig.Context.BallStates.Ref[2] = b;
+			rig.Put(new float3(200, 0, 25), new float3(0, 10, 0), 3);
+			rig.Run(2);
+			Assert.That(math.distance(rig.Ball().Position, rig.Ball(2).Position), Is.EqualTo(50).Within(0.001));
+			Assert.That(rig.Ball(2).Position.x, Is.EqualTo(held ? 0 : -25).Within(0.001));
+			Assert.That(rig.Ball().Velocity, Is.EqualTo(float3.zero));
+			Assert.That(rig.Ball(2).Velocity, Is.EqualTo(float3.zero));
+			Assert.That(rig.Ball(3).Position.y, Is.EqualTo(2).Within(0.001));
+		}
+
+		[Test]
+		public void TeleportPastTheBatLayerCannotStallAnotherBall()
+		{
+			using var rig = new Rig(gravity: 0, floor: false, bat: 1);
+			rig.Put(new float3(45, 0, 25));
+			rig.Put(new float3(200, 0, 25), new float3(0, 10, 0), 2);
+			rig.Run(1);
+			// Preserve the previous patch, then place the ball more than
+			// 3.2 mm into the pivot rubber. No time step can fix that depth.
+			rig.Put(new float3(30, 0, 25), new float3(-1, 0, 0));
+			// The player runs the fallback on a dedicated thread, where Allocator.Temp is unavailable.
+			Task.Factory.StartNew(() => rig.Advance(3), TaskCreationOptions.LongRunning).GetAwaiter().GetResult();
+			Assert.That(rig.Context.PhysicsCycle.UnifiedFailures, Is.EqualTo(1));
+			Assert.That(rig.Ball().Position.x, Is.EqualTo(45).Within(0.001));
+			Assert.That(rig.Ball().Velocity.x, Is.Zero.Within(0.001));
+			Assert.That(rig.Ball(2).Position.y, Is.EqualTo(4).Within(0.001));
+		}
+
+		[Test]
+		public void RecoveryPreservesIndependentTargetHit()
+		{
+			using var rig = new Rig(gravity: 0, floor: false, bat: 1, drop: true);
+			rig.Put(new float3(45, 0, 25));
+			rig.Run(1);
+			// The jammed ball and the target hit have no common drive.
+			rig.Put(new float3(30, 0, 25), new float3(-1, 0, 0));
+			rig.Put(new float3(25, 60, 25), new float3(-20, 0, 0), 2);
+			rig.Advance(4);
+			Assert.That(rig.Context.PhysicsCycle.UnifiedFailures, Is.EqualTo(1));
+			Assert.That(rig.Ball(2).Velocity.x, Is.Positive);
+			Assert.That(rig.Context.DropTargetStates.Ref[4].Animation.ZOffset, Is.Negative);
+		}
+
+		[Test]
+		public void RecoveryUsesMovingBatVelocity()
+		{
+			using var rig = new Rig(gravity: 0, floor: false, bat: 1);
+			rig.Put(new float3(39.73f, -90, 25));
+			rig.Run(1);
+			rig.Put(new float3(25, -90, 25));
+			var bat = rig.Context.FlipperStates.Ref[3];
+			bat.Movement.AngleSpeed = 0.1f;
+			rig.Context.FlipperStates.Ref[3] = bat;
+			rig.Advance(1);
+			Assert.That(rig.Context.PhysicsCycle.UnifiedFailures, Is.Positive);
+			Assert.That(rig.Ball().Velocity.x, Is.GreaterThan(7));
+		}
+
+		[Test]
+		public void PlacementRechecksSupportBeyondInitialContactRange()
+		{
+			using var rig = new Rig(gravity: 0);
+			rig.Put(new float3(0, 0, 25.01f));
+			rig.Put(new float3(0, 0, 73), id: 2);
+			rig.Advance(1);
+			Assert.That(rig.Ball().Position.z, Is.GreaterThanOrEqualTo(24.999f));
+			Assert.That(rig.Ball(2).Position.z - rig.Ball().Position.z, Is.EqualTo(50).Within(0.001));
+			Assert.That(rig.Ball().Velocity.z, Is.Zero.Within(0.001));
+		}
+
 		[Test]
 		public void FailedTrialDoesNotChangeTheSharedDriveOrAcceptedPatch()
 		{
@@ -571,18 +706,249 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void UnifiedFlipperBoundsCoverTravelPastTheCoilStop()
+		{
+			var info = new ColliderInfo { ItemId = 1, ItemType = ItemType.Flipper };
+			var flipper = new FlipperCollider(50, 130, 21, 13, 127, 78, info, unified: true);
+			var topAtOvertravel = -math.cos(math.radians(69f)) * 130 - 13;
+			Assert.That(flipper.Bounds.Aabb.Top, Is.LessThanOrEqualTo(topAtOvertravel));
+		}
+
+		[Test]
+		public void UnifiedSolidFrictionIsOptInAndSurvivesPackaging()
+		{
+			var go = new GameObject("Ramp");
+			go.SetActive(false);
+			var wire = new GameObject("Wire");
+			try {
+				var primitive = go.AddComponent<PrimitiveColliderComponent>();
+				var rail = wire.AddComponent<WireRailComponent>();
+				var material = new PhysicsMaterialData { Friction = 0.8f };
+				primitive.UnifiedFriction.Apply(ref material);
+				Assert.That(material.UseUnifiedFriction, Is.False);
+				Assert.That(material.Friction, Is.EqualTo(0.8f));
+				var settings = new UnifiedFrictionOverride { Enabled = true, Coefficient = 0.045f };
+				primitive.UnifiedFriction = settings;
+				rail.UnifiedFriction = settings;
+				var bytes = primitive.Pack();
+				var railBytes = rail.Pack();
+				primitive.UnifiedFriction = rail.UnifiedFriction = default;
+				primitive.Unpack(bytes);
+				rail.Unpack(railBytes);
+				Assert.That(primitive.UnifiedFriction, Is.EqualTo(settings));
+				Assert.That(rail.UnifiedFriction, Is.EqualTo(settings));
+				rail.UnifiedFriction.Apply(ref material);
+				Assert.That(material.UseUnifiedFriction, Is.True);
+				var r = 25 * UnifiedContactLaw.Length;
+				foreach (var type in new[] { ItemType.Primitive, ItemType.MetalWireGuide }) {
+					Assert.That(UnifiedContactLaw.Create(type, r, material.Friction).Friction, Is.EqualTo(0.3));
+					Assert.That(UnifiedContactLaw.Create(type, r, material.Friction, useSolidFriction: true).Friction,
+						Is.EqualTo((double)settings.Coefficient));
+				}
+			} finally {
+				Object.DestroyImmediate(wire);
+				Object.DestroyImmediate(go);
+			}
+		}
+
+		[Test]
+		public void UnifiedFlipperSkipsLegacyCatchAndCorrectionSetup()
+		{
+			using var rig = new Rig();
+			var go = new GameObject("Flipper");
+			go.transform.SetParent(rig.Engine.transform, false);
+			var flipper = go.AddComponent<FlipperComponent>();
+			var collider = go.AddComponent<FlipperColliderComponent>();
+			collider.useFlipperLiveCatch = collider.useFlipperTricksPhysics = true;
+			Assert.That(flipper.CreateState().Tricks.UseFlipperLiveCatch, Is.True);
+			rig.Engine.UseUnifiedPhysics = true;
+			collider.FlipperCorrection = ScriptableObject.CreateInstance<FlipperCorrectionAsset>();
+			try {
+				var state = flipper.CreateState();
+				Assert.That(state.Tricks.UseFlipperLiveCatch, Is.False);
+				Assert.That(state.Tricks.UseFlipperTricksPhysics, Is.False);
+				Assert.That(collider.TriggerItemId, Is.Zero);
+			} finally {
+				Object.DestroyImmediate(collider.FlipperCorrection);
+			}
+		}
+
+		[Test]
+		public void PlayfieldCrossSlopePreservesGravityAndSurvivesPackaging()
+		{
+			using var rig = new Rig(slope: 6.5f);
+			var field = rig.Engine.GetComponent<PlayfieldComponent>();
+			var level = field.PlayfieldGravity(1.8f);
+			Assert.That(level.x, Is.Zero);
+			field.CrossSlope = 0.5f;
+			var bytes = field.Pack();
+			field.CrossSlope = 0;
+			field.Unpack(bytes);
+			var tilted = field.PlayfieldGravity(1.8f);
+			Assert.That(tilted.x, Is.GreaterThan(0));
+			Assert.That(tilted.y, Is.EqualTo(level.y));
+			Assert.That(math.length(tilted), Is.EqualTo(math.length(level)).Within(1e-6f));
+		}
+
+		[Test]
 		public void TableMustOptInAndThePackageKeepsTheChoice()
 		{
 			using var rig = new Rig();
 			var engine = rig.Engine;
 			Assert.That(engine.UseUnifiedPhysics, Is.False);
+			Assert.That(engine.UnifiedDrives, Is.EqualTo(UnifiedDriveSettings.Default));
+			var settings = new UnifiedDriveSettings {
+				FlipperVoltage = 42, FlipperCoilOffset = 0.6, FlipperReturnMs = 48,
+				FlipperRestStiffness = 55, FlipperRestDamping = 0.75f,
+				FlipperLinkPlay = 4, FlipperLinkStiffness = 450, FlipperLinkDamping = 0.45,
+				FlipperRubberModulus = 8, FlipperRubberDamping = 0.12, LauncherEnergy = 1.75f, SlingVoltage = 44
+			};
 			foreach (var enabled in new[] { true, false }) {
 				engine.UseUnifiedPhysics = enabled;
+				engine.UnifiedDrives = settings;
 				var bytes = engine.Pack();
 				engine.UseUnifiedPhysics = !enabled;
+				engine.UnifiedDrives = default;
 				engine.Unpack(bytes);
 				Assert.That(engine.UseUnifiedPhysics, Is.EqualTo(enabled));
+				Assert.That(engine.UnifiedDrives, Is.EqualTo(settings));
 			}
+		}
+
+		[Test]
+		public void TableDriveSettingsControlBothFlipperStrokes()
+		{
+			static float2 Stroke(float voltage, float returnMs, double offset = 0.2)
+			{
+				using var rig = new Rig(bat: 1);
+				var settings = UnifiedDriveSettings.Default;
+				settings.FlipperVoltage = voltage;
+				settings.FlipperCoilOffset = offset;
+				settings.FlipperReturnMs = returnMs;
+				rig.Context.PhysicsCycle.SetUnifiedDrives(settings);
+				Power(rig, true);
+				rig.Run(10);
+				var rising = rig.Context.FlipperStates.Ref[3].Movement.Angle;
+				rig.Run(190);
+				Power(rig, false);
+				rig.Run(30);
+				return new float2(rising, rig.Context.FlipperStates.Ref[3].Movement.Angle);
+			}
+			var nominal = Stroke(28, 60);
+			Assert.That(Stroke(40, 60).x, Is.GreaterThan(nominal.x));
+			Assert.That(Stroke(28, 60, 0.6).x, Is.GreaterThan(nominal.x));
+			Assert.That(Stroke(28, 45).y, Is.LessThan(nominal.y));
+		}
+
+		[TestCase(1)]
+		[TestCase(-1)]
+		public void EngagedLinkLimitsOvertravelOnBothFlippers(int side)
+		{
+			float Overtravel(bool tight)
+			{
+				using var rig = new Rig(bat: side);
+				var settings = UnifiedDriveSettings.Default;
+				settings.FlipperVoltage = 39.5f;
+				settings.FlipperCoilOffset = 0.5;
+				if (tight) {
+					settings.FlipperLinkPlay = 4;
+					settings.FlipperLinkStiffness = 450;
+					settings.FlipperLinkDamping = 0.45;
+				}
+				rig.Context.PhysicsCycle.SetUnifiedDrives(settings);
+				Power(rig, true);
+				var peak = 0f;
+				for (var i = 0; i < 80; i++) {
+					rig.Run(1);
+					peak = math.max(peak, side * rig.Context.FlipperStates.Ref[3].Movement.Angle);
+				}
+				return math.degrees(peak) - 41.5f;
+			}
+
+			var tight = Overtravel(true);
+			Assert.That(tight, Is.InRange(3f, 7f));
+			Assert.That(Overtravel(false), Is.GreaterThan(tight + 3f));
+		}
+
+		[Test]
+		public void FlipperRubberChangesCompressionAndNormalLoss()
+		{
+			float Bounce(double modulus, double damping)
+			{
+				using var rig = new Rig(gravity: 0, floor: false, bat: 1);
+				var settings = UnifiedDriveSettings.Default;
+				settings.FlipperRubberModulus = modulus;
+				settings.FlipperRubberDamping = damping;
+				rig.Context.PhysicsCycle.SetUnifiedDrives(settings);
+				rig.Put(new float3(57, -15, 25), new float3(-14, 0, 0));
+				rig.Run(36);
+				return rig.Ball().Velocity.x;
+			}
+
+			var firm = Bounce(8, 0.12);
+			Assert.That(firm, Is.GreaterThan(0));
+			Assert.That(firm, Is.GreaterThan(Bounce(8, 0.5)));
+			Assert.That(math.abs(firm - Bounce(2, 0.12)), Is.GreaterThan(0.05f));
+		}
+
+		[TestCase(1)]
+		[TestCase(-1)]
+		public void RestPadChangesThePassiveRebound(int side)
+		{
+			float Bounce(float stiffness, float damping, float station = 45)
+			{
+				using var rig = new Rig(gravity: 0, floor: false, bat: side);
+				var settings = UnifiedDriveSettings.Default;
+				settings.FlipperRestStiffness = stiffness;
+				settings.FlipperRestDamping = damping;
+				rig.Context.PhysicsCycle.SetUnifiedDrives(settings);
+				rig.Put(new float3(side * 57, -station, 25), new float3(-side * 14, 0, 0));
+				// Allow the tip to recoil and the ball to separate from the rubber.
+				rig.Run(36);
+				return side * rig.Ball().Velocity.x;
+			}
+
+			var original = Bounce(15, 0.45f);
+			var firm = Bounce(55, 0.75f);
+			Assert.That(firm, Is.GreaterThan(original + 1));
+			Assert.That(firm, Is.LessThan(14));
+			Assert.That(Bounce(55, 0.25f, 105), Is.GreaterThan(Bounce(55, 0.75f, 105)));
+		}
+
+		[Test]
+		public void TableSlingSupplyChangesTheImpulse()
+		{
+			static float ExitSpeed(float voltage)
+			{
+				using var rig = new Rig(sling: true);
+				var settings = UnifiedDriveSettings.Default;
+				settings.SlingVoltage = voltage;
+				rig.Context.PhysicsCycle.SetUnifiedDrives(settings);
+				rig.Put(new float3(26, 0, 25), new float3(-7, 0, 0));
+				rig.Run(50);
+				return rig.Ball().Velocity.x;
+			}
+			Assert.That(ExitSpeed(42), Is.GreaterThan(ExitSpeed(28)));
+		}
+
+		[Test]
+		public void TableLauncherEnergyChangesTheAutomaticCarriageSpeed()
+		{
+			static float Speed(float energy)
+			{
+				using var rig = new Rig(rod: true);
+				var settings = UnifiedDriveSettings.Default;
+				settings.LauncherEnergy = energy;
+				rig.Context.PhysicsCycle.SetUnifiedDrives(settings);
+				var rod = rig.Context.PlungerStates.Ref[5];
+				rod.Static.IsAutoPlunger = true;
+				rod.Static.RestPosition = 0.5f;
+				PlungerCommands.Fire(1, ref rod.Velocity, ref rod.Movement, in rod.Static);
+				rig.Context.PlungerStates.Ref[5] = rod;
+				rig.Run(3);
+				return -rig.Context.PlungerStates.Ref[5].Movement.Speed;
+			}
+			Assert.That(Speed(2), Is.GreaterThan(1.9f * Speed(1)));
 		}
 
 		private static void Power(Rig rig, bool on)
