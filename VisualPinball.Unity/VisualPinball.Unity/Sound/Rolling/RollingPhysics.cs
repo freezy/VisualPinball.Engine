@@ -173,31 +173,38 @@ namespace VisualPinball.Unity
 					// Eligibility uses the post-collision, pre-contact snapshot: support impulses can add a separating normal velocity.
 					// Rolling speed still uses the resolved ball-center velocity, projected into the support tangent.
 					if (!math.all(math.isfinite(velocity)) || !IsSupport(normal, gravity, evt.HitDistance, math.dot(contact.FrictionVelocity - surfaceVelocity, normal))) continue;
-					var weight = math.max(0, -math.dot(gravity, normal)) * step;
-					var speed = math.length(velocity - normal * math.dot(velocity, normal));
-					var index = -1;
-					var count = 0;
-					for (var c = 0; c < candidates.Length; c++) {
-						ref var candidate = ref candidates.GetElementAsRef(c);
-						if (accumulate && owners[c] != ball.Id) continue;
-						count++;
-						if (candidate.Surface == header.RollingSurfaceId) { index = c; break; }
-					}
-					if (index >= 0) {
-						ref var candidate = ref candidates.GetElementAsRef(index);
-						candidate.Weight += weight;
-						if (accumulate) {
-							candidate.Speed = speed;
-							candidate.Velocity = velocity;
-							candidate.ItemId = header.ItemId;
-						}
-					} else if (count < MaxCandidates) {
-						if (accumulate) owners.Add(ball.Id);
-						candidates.Add(new RollingCandidate { Surface = header.RollingSurfaceId,
-							ItemId = header.ItemId, Weight = weight, Speed = speed, Velocity = velocity });
-					}
+					RecordSupport(ref candidates, owners, ball.Id, header.ItemId, header.RollingSurfaceId, velocity, normal, gravity, step);
 				}
 				if (finish) Reduce(ref rolling, ref candidates, time, ref state.Rolling.Transitions, owners);
+			}
+		}
+
+		internal static void RecordSupport(ref NativeList<RollingCandidate> candidates, NativeList<int> owners,
+			int ballId, int itemId, int surface, float3 velocity, float3 normal, float3 gravity, float step)
+		{
+			var accumulate = owners.IsCreated;
+			var weight = math.max(0, -math.dot(gravity, normal)) * step;
+			var speed = math.length(velocity - normal * math.dot(velocity, normal));
+			var index = -1;
+			var count = 0;
+			for (var c = 0; c < candidates.Length; c++) {
+				ref var candidate = ref candidates.GetElementAsRef(c);
+				if (accumulate && owners[c] != ballId) continue;
+				count++;
+				if (candidate.Surface == surface) { index = c; break; }
+			}
+			if (index >= 0) {
+				ref var candidate = ref candidates.GetElementAsRef(index);
+				candidate.Weight += weight;
+				if (accumulate) {
+					candidate.Speed = speed;
+					candidate.Velocity = velocity;
+					candidate.ItemId = itemId;
+				}
+			} else if (count < MaxCandidates) {
+				if (accumulate) owners.Add(ballId);
+				candidates.Add(new RollingCandidate { Surface = surface,
+					ItemId = itemId, Weight = weight, Speed = speed, Velocity = velocity });
 			}
 		}
 

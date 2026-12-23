@@ -39,5 +39,6 @@ namespace VisualPinball.Unity
 		internal float RotationAngle;
 		internal float VisualSpeedFactor;
 		internal UnifiedDisc Disc;
+		internal int RollingSurfaceId;
 	}
 }

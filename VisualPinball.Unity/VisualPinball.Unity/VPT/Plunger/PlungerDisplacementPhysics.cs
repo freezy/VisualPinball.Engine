@@ -80,17 +80,19 @@ namespace VisualPinball.Unity
 			movement.TravelLimit = staticState.FrameEnd;
 
 			// fire an Start/End of Stroke events, as appropriate
-			var strokeEventLimit = staticState.FrameLen / 50.0f;
+			var end = physicalRod ? UnifiedPlunger.Stop(in staticState, -1) : staticState.FrameEnd;
+			var start = physicalRod ? UnifiedPlunger.Stop(in staticState, 1) : staticState.FrameStart;
+			var strokeEventLimit = (physicalRod ? start - end : staticState.FrameLen) / 50.0f;
 			var strokeEventHysteresis = strokeEventLimit * 2.0f;
-			if (movement.StrokeEventsArmed && movement.Position + dx > staticState.FrameStart - strokeEventLimit) {
+			if (movement.StrokeEventsArmed && movement.Position + dx > start - strokeEventLimit) {
 				events.Enqueue(new EventData(EventId.LimitEventsBos, itemId, math.abs(movement.Speed)));
 				movement.StrokeEventsArmed = false;
 
-			} else if (movement.StrokeEventsArmed && movement.Position + dx < staticState.FrameEnd + strokeEventLimit) {
+			} else if (movement.StrokeEventsArmed && movement.Position + dx < end + strokeEventLimit) {
 				events.Enqueue(new EventData(EventId.LimitEventsEos, itemId, math.abs(movement.Speed)));
 				movement.StrokeEventsArmed = false;
 
-			} else if (movement.Position > staticState.FrameEnd + strokeEventHysteresis && movement.Position < staticState.FrameStart - strokeEventHysteresis) {
+			} else if (movement.Position > end + strokeEventHysteresis && movement.Position < start - strokeEventHysteresis) {
 				// away from the limits - arm the stroke events
 				movement.StrokeEventsArmed = true;
 			}

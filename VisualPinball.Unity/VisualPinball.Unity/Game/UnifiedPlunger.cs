@@ -142,7 +142,7 @@ namespace VisualPinball.Unity
 			return math.lerp(Restitution[i], Restitution[i + 1], u - i);
 		}
 
-		private static float Stop(in PlungerStaticState rod, float speed)
+		internal static float Stop(in PlungerStaticState rod, float speed)
 		{
 			var rest = rod.FrameEnd + rod.FrameLen * rod.RestPosition;
 			if (rod.IsAutoPlunger) return speed < 0 ? math.max(rod.FrameEnd, rest - (float)(AutoStroke / Length)) : rest;
