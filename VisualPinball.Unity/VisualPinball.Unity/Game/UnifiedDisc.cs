@@ -64,10 +64,9 @@ namespace VisualPinball.Unity
 
 		internal void Configure(in TurntableState table)
 		{
-			// Preserve the public speed across live calibration edits. Hiding
-			// the artwork keeps the last physical calibration of the shaft.
-			var scale = table.VisualSpeedFactor > 0 ? math.radians((double)table.VisualSpeedFactor)
-				: Ready ? _scale : math.radians(4.0);
+			// Recalibrate from the public speed on live edits. Use the same
+			// physical scale for hidden artwork as on a fresh load.
+			var scale = math.radians(table.VisualSpeedFactor > 0 ? (double)table.VisualSpeedFactor : 4);
 			if (!Ready || scale != _scale) {
 				_scale = scale;
 				Rate = table.Speed * scale;
