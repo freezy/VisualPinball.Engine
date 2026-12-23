@@ -10,21 +10,21 @@ namespace VisualPinball.Unity.Test
 	public class PcmAudioTests
 	{
 		[Test]
-		public void ProfileReportsOnlyCurrentDeviceMeasurements()
+		public void ProfileDistinguishesLiveOutputFromHandleHistory()
 		{
 			var metrics = new float[NativePcmSession.OutputMetricCount];
 			metrics[6] = 7;
 			metrics[12] = 31.5f;
 			var device = new PcmAudioRenderer.ProfileOutput(PcmOutputMode.Shared, false, true, metrics);
-			Assert.That(device.ToString(), Is.EqualTo($"output=Shared glitches=7 maxWakeGapMs={31.5f:F2}"));
+			Assert.That(device.ToString(), Is.EqualTo($"output=Shared handleGlitches=7 handleMaxWakeGapMs={31.5f:F2}"));
 
 			// A failed read leaves the previous device's measurements in the buffer.
 			var failed = new PcmAudioRenderer.ProfileOutput(PcmOutputMode.Shared, false, false, metrics);
 			var unity = new PcmAudioRenderer.ProfileOutput(null, false, true, metrics);
 			var reconnecting = new PcmAudioRenderer.ProfileOutput(PcmOutputMode.Exclusive, true, true, metrics);
-			Assert.That(failed.ToString(), Is.EqualTo("output=Shared glitches=n/a maxWakeGapMs=n/a"));
-			Assert.That(unity.ToString(), Is.EqualTo("output=Unity glitches=n/a maxWakeGapMs=n/a"));
-			Assert.That(reconnecting.ToString(), Is.EqualTo("output=Reconnecting glitches=n/a maxWakeGapMs=n/a"));
+			Assert.That(failed.ToString(), Is.EqualTo("output=Shared handleGlitches=n/a handleMaxWakeGapMs=n/a"));
+			Assert.That(unity.ToString(), Is.EqualTo("output=Unity handleGlitches=n/a handleMaxWakeGapMs=n/a"));
+			Assert.That(reconnecting.ToString(), Is.EqualTo("output=Reconnecting handleGlitches=n/a handleMaxWakeGapMs=n/a"));
 		}
 
 		private static NativePcmSession Session()

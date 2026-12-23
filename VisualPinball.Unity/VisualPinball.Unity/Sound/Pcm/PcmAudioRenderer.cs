@@ -602,6 +602,7 @@ namespace VisualPinball.Unity
 
 		// Read the mixer's counters on the main thread. Empty reads by a polling
 		// emulator pump don't necessarily mean the output actually ran dry.
+		// The mode is current, but WASAPI keeps the handle's counters across endpoint changes.
 		internal readonly struct ProfileOutput
 		{
 			public readonly string Name;
@@ -621,8 +622,8 @@ namespace VisualPinball.Unity
 			}
 
 			public override string ToString() => Glitches.HasValue
-				? $"output={Name} glitches={Glitches} maxWakeGapMs={_maxWakeGapMs:F2}"
-				: $"output={Name} glitches=n/a maxWakeGapMs=n/a";
+				? $"output={Name} handleGlitches={Glitches} handleMaxWakeGapMs={_maxWakeGapMs:F2}"
+				: $"output={Name} handleGlitches=n/a handleMaxWakeGapMs=n/a";
 		}
 
 		private void ReportAudio()
