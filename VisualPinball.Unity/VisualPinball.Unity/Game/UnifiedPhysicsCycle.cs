@@ -72,6 +72,8 @@ namespace VisualPinball.Unity
 		internal UnifiedContactLaw HingeLaw;
 		internal float TurntableLawRadius;
 		internal UnifiedContactLaw TurntableLaw;
+		internal float CoilLawRadius;
+		internal UnifiedContactLaw CoilLaw;
 		internal NativeList<int2> MovingDrops;
 		internal NativeList<int> LoadedBlades;
 		internal UnifiedZones Zones;
@@ -113,6 +115,8 @@ namespace VisualPinball.Unity
 			HingeLaw = default;
 			TurntableLawRadius = 0;
 			TurntableLaw = default;
+			CoilLawRadius = 0;
+			CoilLaw = default;
 			MovingCaps = new NativeList<int>(4, allocator);
 			MovingDrops = new NativeList<int2>(4, allocator);
 			LoadedBlades = new NativeList<int>(4, allocator);

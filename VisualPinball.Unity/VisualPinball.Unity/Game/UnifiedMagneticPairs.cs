@@ -53,8 +53,7 @@ namespace VisualPinball.Unity
 				}
 				if (_airOn) {
 					for (var j = 0; j < Coils.Length; j++) {
-						Coils[j].Pull(in AirGrid, p, body.Radius, false, out _, out var b);
-						field += b;
+						field += Coils[j].PullField(in AirGrid, p);
 					}
 				}
 
@@ -103,27 +102,107 @@ namespace VisualPinball.Unity
 
 		private static double Volume(double radius) => 4 * math.PI_DBL / 3 * radius * radius * radius;
 
-		private static double3 Induced(double3 field, double radius)
+		private static double3 Induced(double3 field, double cLin, double cSat)
 		{
 			var b = math.length(field);
-			return b <= 1e-12 ? 0 : field * (math.min(3 / (4e-7 * math.PI_DBL), 1.35e6 / b) * Volume(radius));
+			return b <= 1e-12 ? 0 : field * math.min(cLin, cSat / b);
+		}
+
+		private struct DipolePair
+		{
+			internal double3 NSweep;
+			internal double Inv, Inv3, Length;
 		}
 
 		// Air-core and mixed sets use the fork's three sequential dipole
 		// sweeps. Clamp separation during elastic overlap and transfer each
 		// pair force once with opposite signs, including unequal radii.
-		internal static void Dipoles(ref NativeList<UnifiedMultipoles.Body> balls)
+		internal static unsafe void Dipoles(ref NativeList<UnifiedMultipoles.Body> balls)
 		{
-			for (var i = 0; i < balls.Length; i++) {
+			var count = balls.Length;
+			const double linFactor = 3 / (4e-7 * math.PI_DBL);
+			const double satFactor = 1.35e6;
+			if (count <= 16) {
+				var cLin = stackalloc double[count];
+				var cSat = stackalloc double[count];
+				for (var i = 0; i < count; i++) {
+					ref var b = ref balls.GetElementAsRef(i);
+					var vol = Volume(b.Radius);
+					cLin[i] = linFactor * vol;
+					cSat[i] = satFactor * vol;
+					b.Moment = Induced(b.Field, cLin[i], cSat[i]);
+					b.Force = 0;
+				}
+				// Precompute pair geometry once across all 3 sweeps + force pass (reduces 7 sqrt+div per pair to 1).
+				// Note: (3*dot(m, n)*n - m) is even in n, so (i,j) and (j,i) share the exact same NSweep and Inv3.
+				var pairCount = count * (count - 1) / 2;
+				var pairs = stackalloc DipolePair[pairCount];
+				var pIdx = 0;
+				for (var i = 0; i < count; i++) {
+					var a = balls[i];
+					for (var j = i + 1; j < count; j++) {
+						var b = balls[j];
+						var d = b.Position - a.Position;
+						var len = math.length(d);
+						var r = math.max(a.Radius + b.Radius, len);
+						var inv = 1.0 / r;
+						pairs[pIdx++] = new DipolePair {
+							NSweep = d * inv,
+							Inv = inv,
+							Inv3 = 1e-7 * inv * inv * inv,
+							Length = len
+						};
+					}
+				}
+				for (var pass = 0; pass < 3; pass++) {
+					for (var i = 0; i < count; i++) {
+						ref var a = ref balls.GetElementAsRef(i);
+						var field = a.Field;
+						// j < i: pair index = j * count - j*(j+1)/2 + (i - j - 1)
+						for (var j = 0; j < i; j++) {
+							var pair = pairs[j * (2 * count - j - 1) / 2 + (i - j - 1)];
+							var m = balls[j].Moment;
+							field += (3 * math.dot(m, pair.NSweep) * pair.NSweep - m) * pair.Inv3;
+						}
+						var rowBase = i * (2 * count - i - 1) / 2;
+						for (var j = i + 1; j < count; j++) {
+							var pair = pairs[rowBase + (j - i - 1)];
+							var m = balls[j].Moment;
+							field += (3 * math.dot(m, pair.NSweep) * pair.NSweep - m) * pair.Inv3;
+						}
+						a.Moment = Induced(field, cLin[i], cSat[i]);
+					}
+				}
+				pIdx = 0;
+				for (var i = 0; i < count; i++) {
+					ref var a = ref balls.GetElementAsRef(i);
+					for (var j = i + 1; j < count; j++) {
+						var pair = pairs[pIdx++];
+						if (pair.Length < 1e-9) continue;
+						ref var b = ref balls.GetElementAsRef(j);
+						// Outside elastic overlap (Length >= rA + rB), NSweep is already unit-length (d / Length).
+						var n = pair.Length >= a.Radius + b.Radius ? pair.NSweep : (b.Position - a.Position) / pair.Length;
+						var x = math.dot(a.Moment, n);
+						var y = math.dot(b.Moment, n);
+						var force = (3 * pair.Inv3 * pair.Inv) * (x * b.Moment + y * a.Moment
+							+ (math.dot(a.Moment, b.Moment) - 5 * x * y) * n);
+						a.Force -= force;
+						b.Force += force;
+					}
+				}
+				return;
+			}
+			for (var i = 0; i < count; i++) {
 				ref var b = ref balls.GetElementAsRef(i);
-				b.Moment = Induced(b.Field, b.Radius);
+				var vol = Volume(b.Radius);
+				b.Moment = Induced(b.Field, linFactor * vol, satFactor * vol);
 				b.Force = 0;
 			}
 			for (var pass = 0; pass < 3; pass++) {
-				for (var i = 0; i < balls.Length; i++) {
+				for (var i = 0; i < count; i++) {
 					ref var a = ref balls.GetElementAsRef(i);
 					var field = a.Field;
-					for (var j = 0; j < balls.Length; j++) {
+					for (var j = 0; j < count; j++) {
 						if (i == j) continue;
 						var b = balls[j];
 						var d = a.Position - b.Position;
@@ -131,12 +210,13 @@ namespace VisualPinball.Unity
 						var n = d * inv;
 						field += (3 * math.dot(b.Moment, n) * n - b.Moment) * (1e-7 * inv * inv * inv);
 					}
-					a.Moment = Induced(field, a.Radius);
+					var vol = Volume(a.Radius);
+					a.Moment = Induced(field, linFactor * vol, satFactor * vol);
 				}
 			}
-			for (var i = 0; i < balls.Length; i++) {
+			for (var i = 0; i < count; i++) {
 				ref var a = ref balls.GetElementAsRef(i);
-				for (var j = i + 1; j < balls.Length; j++) {
+				for (var j = i + 1; j < count; j++) {
 					ref var b = ref balls.GetElementAsRef(j);
 					var d = b.Position - a.Position;
 					var length = math.length(d);
