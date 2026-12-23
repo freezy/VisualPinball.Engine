@@ -1171,6 +1171,39 @@ namespace VisualPinball.Unity.Test
 			Assert.That(Speed(2), Is.GreaterThan(1.9f * Speed(1)));
 		}
 
+		[TestCase(false, false, 1.8f)]
+		[TestCase(false, true, 1.8f)]
+		[TestCase(false, false, 0f)]
+		[TestCase(true, false, 1.8f)]
+		public void PlungerDriveMatchesConvergedStep(bool auto, bool sliding, float gravityZ)
+		{
+			var gravity = new float3(0, 0.2f, -gravityZ);
+			var baseRod = new PlungerState {
+				Static = new PlungerStaticState { FrameEnd = -120, FrameLen = 120, RestPosition = 0.2f, IsAutoPlunger = auto },
+				Movement = new PlungerMovementState {
+					Position = auto ? -96f : -40f,
+					Speed = -2.5f,
+					AutoPowered = auto,
+					Bore = sliding ? new UnifiedPin { Stiffness = 1e6, Stretch = 1e-4, Sliding = true } : default
+				}
+			};
+			var driven = baseRod;
+			UnifiedPlunger.Drive(ref driven, gravity, 0.0002, 1.5);
+
+			var step = new UnifiedPlunger.Step(in baseRod, gravity, 1.5);
+			var start = baseRod.Movement.Speed * UnifiedContactLaw.Speed;
+			var next = start;
+			for (var i = 0; i < 8; i++) {
+				var impulse = step.Evaluate(next, 0.0002, default, out var tangent);
+				var residual = step.Mass * (start - next) + impulse;
+				if (math.abs(residual) < 1e-12) break;
+				next += residual / (step.Mass + tangent);
+			}
+			Assert.That(driven.Movement.Speed, Is.EqualTo((float)(next / UnifiedContactLaw.Speed)).Within(1e-5f));
+			Assert.That(driven.Movement.Bore.Sliding, Is.EqualTo(step.Accepted.Sliding));
+			Assert.That(driven.Movement.Bore.Stretch, Is.EqualTo(step.Accepted.Stretch).Within(1e-12));
+		}
+
 		private static void Power(Rig rig, bool on)
 		{
 			var bat = rig.Context.FlipperStates.Ref[3];
