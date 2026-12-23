@@ -141,6 +141,7 @@ namespace VisualPinball.Unity.Editor
 					using (new EditorGUI.DisabledScope(Application.isPlaying)) {
 						PropertyField(_isKinematicProperty);
 					}
+					PropertyField(_drawDebugForcesProperty);
 					base.OnInspectorGUI();
 					EndEditing();
 					return;

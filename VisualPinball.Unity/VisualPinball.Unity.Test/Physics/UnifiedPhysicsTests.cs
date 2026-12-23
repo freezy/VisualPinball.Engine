@@ -668,6 +668,21 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void ReversingSteelCoreCurrentStillAttracts()
+		{
+			using var rig = new Rig(floor: false, gravity: 0);
+			rig.AddMagnet();
+			var m = rig.Context.MagnetStates.Ref[11];
+			m.Strength = -10;
+			m.EffectiveCurrent = 1;
+			rig.Context.MagnetStates.Ref[11] = m;
+			rig.Put(new float3(20, 0, 35));
+			rig.Run(1);
+			Assert.That(rig.Ball().Velocity.x, Is.LessThan(0));
+			Assert.That(rig.Ball().Velocity.z, Is.LessThan(0));
+		}
+
+		[Test]
 		public void SteadyFieldPaysForFreeFlightWithPotentialEnergy()
 		{
 			using var rig = new Rig(floor: false, gravity: 0);
@@ -1133,6 +1148,33 @@ namespace VisualPinball.Unity.Test
 			Assert.That(rig.Context.EventQueue.Ref.TryDequeue(out var hit), Is.True);
 			Assert.That(hit.EventId, Is.EqualTo(EventId.HitEventsHit));
 			Assert.That(rig.Context.EventQueue.Ref.TryDequeue(out _), Is.False);
+		}
+
+		[Test]
+		public void GrabTemporarilySuspendsThePreparedMagnet()
+		{
+			using var rig = new Rig();
+			rig.AddMagnet();
+			var m = rig.Context.MagnetStates.Ref[11];
+			Assert.That(m.UnifiedIron, Is.True);
+			m.GrabRadius = 20;
+			Assert.That(m.UnifiedIron, Is.False);
+			m.GrabRadius = 0;
+			Assert.That(m.UnifiedIron, Is.True);
+			m.Profile = MagnetForceProfile.AirCore;
+			Assert.That(m.UnifiedIron, Is.False);
+		}
+
+		[Test]
+		public void CaptureReconcilesSensorsBeforeTheNextTick()
+		{
+			using var rig = new Rig(sensors: 3, kicker: true, gravity: 0, floor: false);
+			// Enter the sensor spanning x=10..11 just before capture at x=10.
+			rig.Put(new float3(12, 0, 25), new float3(-100, 0, 0));
+			rig.Run(1);
+			Assert.That(rig.Ball().IsFrozen, Is.True);
+			Assert.That(rig.Context.InsideOfs.IsInsideOf(50, 1), Is.False);
+			Assert.That(rig.Context.InsideOfs.IsInsideOf(52, 1), Is.True);
 		}
 
 		[Test]

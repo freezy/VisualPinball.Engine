@@ -334,7 +334,7 @@ namespace VisualPinball.Unity
 					synced.LocalHeldCentreArm = magnet.LocalHeldCentreArm;
 				}
 				synced.IsEnabled = magnet.IsEnabled;
-				synced.UnifiedIron = magnet.UnifiedIron && synced.Profile == magnet.Profile && !synced.IsKinematic && synced.GrabRadius <= 0;
+				synced.PreparedProfile = magnet.PreparedProfile;
 				// Field tables and coil geometry are built once, at startup.
 				if (synced.IsAirCore && !synced.UnifiedIron) synced.Profile = MagnetForceProfile.Physical;
 				synced.CommandedPower = magnet.CommandedPower;

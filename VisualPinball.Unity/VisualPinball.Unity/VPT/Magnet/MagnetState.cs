@@ -39,8 +39,11 @@ namespace VisualPinball.Unity
 		internal float PlanarDamping;
 		[MarshalAs(UnmanagedType.U1)]
 		internal bool IsEnabled;
-		[MarshalAs(UnmanagedType.U1)]
-		internal bool UnifiedIron;
+		// Zero means no field was built. Temporary grab or hinge
+		// ownership must not lose the startup resource identity.
+		internal MagnetForceProfile PreparedProfile;
+		internal bool UnifiedIron => PreparedProfile != MagnetForceProfile.VpxCompatible && Profile == PreparedProfile
+			&& MagnetType == MagnetType.Playfield && !IsKinematic && !CoupleToHinge && GrabRadius <= 0;
 		internal float3 CoilAxis;
 		internal bool IsAirCore => Profile == MagnetForceProfile.AirCore || Profile == MagnetForceProfile.AirCoreWithStop;
 		[MarshalAs(UnmanagedType.U1)]
