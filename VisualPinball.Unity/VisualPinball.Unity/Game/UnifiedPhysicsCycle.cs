@@ -60,7 +60,7 @@ namespace VisualPinball.Unity
 		internal NativeParallelHashMap<int, UnifiedWire> Wires;
 		internal NativeList<int> MovingWires;
 		internal NativeList<int> MovingCaps;
-		internal NativeList<int> MovingJets;
+		internal NativeList<int2> MovingJets;
 		internal NativeList<int2> Discs;
 		internal NativeList<int2> ReleasingRods;
 		internal UnifiedPlunger.BoreCache PlungerBore;
@@ -94,7 +94,7 @@ namespace VisualPinball.Unity
 			Slings = new NativeList<UnifiedSling>(4, allocator);
 			Wires = new NativeParallelHashMap<int, UnifiedWire>(4, allocator);
 			MovingWires = new NativeList<int>(4, allocator);
-			MovingJets = new NativeList<int>(4, allocator);
+			MovingJets = new NativeList<int2>(4, allocator);
 			Discs = new NativeList<int2>(2, allocator);
 			ReleasingRods = new NativeList<int2>(2, allocator);
 			PlungerBore = default;
@@ -150,6 +150,8 @@ namespace VisualPinball.Unity
 		private static readonly ProfilerMarker PerfMarkerUnifiedBandRoute = new("Unified.Band.Route");
 		private static readonly ProfilerMarker PerfMarkerUnifiedBandSample = new("Unified.Band.Sample");
 		private static readonly ProfilerMarker PerfMarkerUnifiedSlingFree = new("Unified.Sling.Free");
+		private static readonly ProfilerMarker PerfMarkerUnifiedBumperCollect = new("Unified.Bumper.Collect");
+		private static readonly ProfilerMarker PerfMarkerUnifiedBumperAdvance = new("Unified.Bumper.Advance");
 		private static readonly ProfilerMarker PerfMarkerUnifiedPublish = new("Unified.PublishContacts");
 
 		private UnifiedWorkspace _unified;
@@ -212,7 +214,9 @@ namespace VisualPinball.Unity
 				while (jets.MoveNext()) {
 					ref var jet = ref jets.Current.Value.Jet;
 					jet.CycleStart();
-					if (jet.Moving || jet.Closed) _unified.MovingJets.Add(jets.Current.Key);
+					var id = jets.Current.Key;
+					if ((jet.Moving || jet.Closed) && state.BumperStates.TryGetEntryIndex(id, out var entry))
+						_unified.MovingJets.Add(new int2(id, entry));
 				}
 			}
 			_unified.Discs.Clear();
@@ -309,7 +313,7 @@ namespace VisualPinball.Unity
 					}
 				}
 				for (var j = 0; j < _unified.MovingJets.Length; j++)
-					state.BumperStates.GetValueByRef(_unified.MovingJets[j]).Jet.LimitStep(ref dt);
+					state.BumperStates.GetValueByEntryIndex(_unified.MovingJets[j].y).Jet.LimitStep(ref dt);
 				var devices = false;
 				var searchCounts = staticCounts;
 				var overlap = false;
@@ -747,7 +751,11 @@ namespace VisualPinball.Unity
 				if (!Predicted(disc.x, 0)) UnifiedDisc.Free(ref table, dt * 0.01);
 			}
 			CommitDrives(ref state, dt * 0.01);
-			if (_unified.MovingJets.Length > 0) AdvanceBumpers(ref state, dt * 0.01);
+			if (_unified.MovingJets.Length > 0) {
+				using (PerfMarkerUnifiedBumperAdvance.Auto()) {
+					AdvanceBumpers(ref state, dt * 0.01);
+				}
+			}
 			AdvanceBalls(ref state, dt);
 			// Commit crossings along each accepted segment before endpoint
 			// switches. A rebound can put both tick endpoints outside.
@@ -1194,29 +1202,55 @@ namespace VisualPinball.Unity
 		private void CollectBumper(ref PhysicsState state, in CircleCollider circle, in BallState ball,
 			int index, int id, int item, ref float dt, bool recoverySweep)
 		{
+			using var marker = PerfMarkerUnifiedBumperCollect.Auto();
 			Counters.CountHitTest(ColliderType.Bumper);
 			ref var jet = ref state.BumperStates.GetValueByRef(item).Jet;
 			if (!jet.Ready) jet.Build(circle.Radius * Length);
-			for (var side = 0; side < 2; side++) {
-				var c = new UnifiedContact { A = index, B = -1, BallId = ball.Id, ColliderId = id, ItemId = item };
-				jet.Probe(side == 0, in circle, in ball, ref c);
-				if (!Near(ref c, c.Ring ? ItemType.Ball : ItemType.Bumper, ref dt) || recoverySweep) continue;
-				dt = math.min(dt, c.Ring || jet.NearRimStop ? 0.00075f : 0.0025f);
-				AddContact(ref c);
+			var pos = (double3)(ball.Position - new float3(circle.Center, circle.ZLow)) * Length;
+			var ballVel = (double3)ball.Velocity;
+			var ballRadius = ball.Radius * Length;
+			var radial = math.length(pos.xy);
+			var dir = radial > 1e-19 ? pos.xy / radial : new double2(1, 0);
+
+			jet.ProbeRing(pos, ballVel, ballRadius, radial, dir, out var ringHit);
+			if (Near((float)(-ringHit.Depth / Length), (float)ringHit.IncomingSpeed, ref dt) && !recoverySweep) {
+				var ringContact = new UnifiedContact { A = index, B = -1, BallId = ball.Id, ColliderId = id, ItemId = item };
+				jet.FinishRing(ballRadius, in ringHit, ref ringContact);
+				dt = math.min(dt, 0.00075f);
+				AddContact(ref ringContact);
 			}
+
+			jet.ProbeSkirt(pos, ballVel, ballRadius, radial, dir, out var skirtHit);
+			if (Near((float)(-skirtHit.Depth / Length), (float)skirtHit.IncomingSpeed, ref dt) && !recoverySweep) {
+				var skirtContact = new UnifiedContact { A = index, B = -1, BallId = ball.Id, ColliderId = id, ItemId = item };
+				jet.FinishSkirt(pos, ballRadius, in skirtHit, ref skirtContact);
+				dt = math.min(dt, jet.NearRimStop ? 0.00075f : 0.0025f);
+				AddContact(ref skirtContact);
+			}
+		}
+
+		private bool HasMovingJet(int id)
+		{
+			for (var i = 0; i < _unified.MovingJets.Length; i++)
+				if (_unified.MovingJets[i].x == id) return true;
+			return false;
 		}
 
 		private void AdvanceBumpers(ref PhysicsState state, double h)
 		{
+			var gravity = state.Env.Gravity.z * (Speed / 0.01);
+			var driveCount = _unified.Newton.Drives.Length;
+			var stopCache = new UnifiedBumper.StopCache { H = h };
 			for (var j = 0; j < _unified.MovingJets.Length; j++) {
-				var id = _unified.MovingJets[j];
-				ref var bumper = ref state.BumperStates.GetValueByRef(id);
+				var jetEntry = _unified.MovingJets[j];
+				var id = jetEntry.x;
+				ref var bumper = ref state.BumperStates.GetValueByEntryIndex(jetEntry.y);
 				ref var jet = ref bumper.Jet;
 				if (!jet.Moving && !jet.Closed) continue;
 				var owner = 0;
 				var skirt = false;
 				var ring = false;
-				for (var i = 0; i < _unified.Newton.Drives.Length; i++) {
+				for (var i = 0; i < driveCount; i++) {
 					ref var d = ref _unified.Newton.Drives.GetElementAsRef(i);
 					if (d.ItemId != id) continue;
 					if (d.Skirt) {
@@ -1224,7 +1258,7 @@ namespace VisualPinball.Unity
 						owner = _unified.Balls.GetElementAsRef(d.Owner).Id;
 					} else ring = true;
 				}
-				if (!ring && jet.Active) jet.FreeRing(h, state.Env.Gravity.z * (Speed / 0.01));
+				if (!ring && jet.Active) jet.FreeRing(h, gravity, ref stopCache);
 				if (!skirt && math.lengthsq(jet.Tilt) > 0) jet.FreeTilt(h);
 				jet.Switch(ref state, id, owner, bumper.IsSwitchWiredToCoil);
 			}
@@ -1583,7 +1617,8 @@ namespace VisualPinball.Unity
 					ref var jet = ref state.BumperStates.GetValueByRef(d.ItemId).Jet;
 					if (d.Skirt) jet.AcceptTilt(new double2(d.End, d.TiltY), h);
 					else jet.AcceptRing(d.End, d.Current, h, d.Gravity.z);
-					if (!_unified.MovingJets.Contains(d.ItemId)) _unified.MovingJets.Add(d.ItemId);
+					if (!HasMovingJet(d.ItemId) && state.BumperStates.TryGetEntryIndex(d.ItemId, out var entry))
+						_unified.MovingJets.Add(new int2(d.ItemId, entry));
 				} else if (d.Kind == DriveKind.Hinge) {
 					if (d.Model.Hinge.SwitchWire) {
 						ref var wire = ref _unified.Wires.GetValueByRef(d.ItemId);

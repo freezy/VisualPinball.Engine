@@ -3047,6 +3047,112 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void BumperFastPathsMatchReferenceSolvers()
+		{
+			// 1. FreeRing fast paths (pinned top/bottom, unpowered closed-form, large-h fallback) vs reference loop
+			var ringCases = new (double drop, double rate, double current, bool fire, double h, double g)[] {
+				(0, 0, 0, true, 1e-5, 9.81),
+				(0, 0, 0.5, false, 2e-4, 9.81),
+				(UnifiedBumper.Stroke, 0, 7.4290262669143008, true, 1e-4, 9.81),
+				(UnifiedBumper.Stroke, 0, 5.0, true, 2e-4, -20.0),
+				(UnifiedBumper.Stroke, 0, 4.0, false, 2e-4, 9.81),
+				(UnifiedBumper.Stroke, 0, 1.0, false, 0.01, 9.81), // large h exercises u > 1 fallback
+				(0.004, -1.2, 0, false, 2e-4, 9.81), // unpowered closed-form
+				(0.004, 1.5, 3.2, true, 1.5e-4, 9.81), // mid-stroke powered
+			};
+			foreach (var (drop, rate, cur, fire, h, g) in ringCases) {
+				var fast = new UnifiedBumper();
+				fast.Build(45 * UnifiedContactLaw.Length);
+				if (fire) fast.Fire();
+				fast.Drop = drop;
+				fast.Rate = rate;
+				fast.Current = cur;
+				var reference = fast;
+
+				fast.FreeRing(h, g);
+
+				var end = reference.Rate;
+				for (var i = 0; i < 10; i++) {
+					var imp = reference.RingImpulse(end, h, g, out var c, out var t);
+					if (reference.Rate == 0 && (reference.Drop == 0 && imp <= 0 || reference.Drop == UnifiedBumper.Stroke && imp >= 0)) {
+						reference.AcceptRing(0, c, h, g);
+						break;
+					}
+					var res = UnifiedBumper.RingMass * (reference.Rate - end) + imp;
+					if (math.abs(res) <= 1e-13 || i == 9) {
+						reference.AcceptRing(end, c, h, g);
+						break;
+					}
+					end += res / (UnifiedBumper.RingMass + t);
+				}
+
+				Assert.That(fast.Drop, Is.EqualTo(reference.Drop).Within(1e-13));
+				Assert.That(fast.Rate, Is.EqualTo(reference.Rate).Within(1e-12));
+				Assert.That(fast.Current, Is.EqualTo(reference.Current).Within(1e-12));
+			}
+
+			// 2. FreeTilt 1D radial solve & iter-0 unroll vs 2D TiltImpulse + inverse, and needTangent=false
+			foreach (var radius in new[] { 25 * UnifiedContactLaw.Length, 45 * UnifiedContactLaw.Length, 70 * UnifiedContactLaw.Length }) {
+				var limit = math.asin(0.00318 / math.max(0.004, radius - 0.00025));
+				var tilts = new[] {
+					new double2(1e-9, 0),
+					new double2(0.4 * limit, -0.3 * limit),
+					new double2(limit, 0),
+					new double2(0.8 * limit, 0.8 * limit), // > _limit
+				};
+				foreach (var tilt in tilts) {
+					var fast = new UnifiedBumper();
+					fast.Build(radius);
+					fast.Tilt = tilt;
+					var reference = fast;
+
+					var impTrue = fast.TiltImpulse(new double2(0.5, -0.3), 2e-4, out _, needTangent: true);
+					var impFalse = fast.TiltImpulse(new double2(0.5, -0.3), 2e-4, out _, needTangent: false);
+					Assert.That(math.length(impTrue - impFalse), Is.LessThan(1e-14));
+
+					fast.FreeTilt(2e-4);
+					var end = double2.zero;
+					for (var i = 0; i < 6; i++) {
+						var res = reference.TiltImpulse(end, 2e-4, out var k);
+						if (math.lengthsq(res) < 1e-32) break;
+						end += math.mul(math.inverse(k), res);
+					}
+					reference.AcceptTilt(end, 2e-4);
+					Assert.That(math.length(fast.Tilt - reference.Tilt), Is.LessThan(1e-14));
+				}
+			}
+
+			// 3. ProbeRing / ProbeSkirt geometry (on-axis, inner lip, rim, tilted skirt, non-standard radius)
+			var probeJet = new UnifiedBumper();
+			var nonStdRadius = 55 * UnifiedContactLaw.Length;
+			probeJet.Build(nonStdRadius);
+			probeJet.Tilt = new double2(0.04, -0.02);
+			var ball = new BallState { Id = 1, Radius = 25f, Position = new float3(0, 0, 25f), Velocity = new float3(0, 0, -5f) };
+			var pos0 = new double3(0, 0, 25 * UnifiedContactLaw.Length);
+			probeJet.ProbeRing(pos0, (double3)ball.Velocity, 25 * UnifiedContactLaw.Length, 0, new double2(1, 0), out var hitAxis);
+			Assert.That(math.all(math.isfinite(hitAxis.Normal)), Is.True);
+			probeJet.ProbeSkirt(pos0, (double3)ball.Velocity, 25 * UnifiedContactLaw.Length, 0, new double2(1, 0), out var hitSkirtAxis);
+			Assert.That(math.all(math.isfinite(hitSkirtAxis.Normal)), Is.True);
+			var cRing = new UnifiedContact { A = 0, B = -1, BallId = 1 };
+			probeJet.FinishRing(25 * UnifiedContactLaw.Length, in hitAxis, ref cRing);
+			Assert.That(cRing.Ring && cRing.Law.Hertz > 0, Is.True);
+			var cSkirt = new UnifiedContact { A = 0, B = -1, BallId = 1 };
+			probeJet.FinishSkirt(pos0, 25 * UnifiedContactLaw.Length, in hitSkirtAxis, ref cSkirt);
+			Assert.That(cSkirt.Skirt && cSkirt.Law.Hertz > 0 && cSkirt.InverseDriveMass > 0, Is.True);
+
+			// 4. Multi-bumper cycle exercising shared StopCache and mid-tick MovingJets entry-index insertion
+			using var rig = new Rig(unified: true, bumper: true);
+			var bExtra = new BumperState { IsSwitchWiredToCoil = true };
+			bExtra.Jet.Build(45 * UnifiedContactLaw.Length);
+			bExtra.Jet.Fire();
+			rig.Context.BumperStates.Ref[10] = bExtra;
+			rig.Put(new float3(-90, 0, 25), new float3(20, 0, 0), id: 1);
+			rig.Run(60);
+			Assert.That(rig.Context.BumperStates.Ref[10].Jet.Drop, Is.GreaterThan(0));
+			Assert.That(rig.Context.BumperStates.Ref[8].Jet.Moving || rig.Ball().Velocity.x < 0, Is.True);
+		}
+
+		[Test]
 		public void BackedRubberEnergyMatchesForce()
 		{
 			var law = UnifiedContactLaw.Create(ItemType.Flipper, 25 * UnifiedContactLaw.Length);

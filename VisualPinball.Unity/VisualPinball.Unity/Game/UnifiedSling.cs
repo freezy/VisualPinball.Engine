@@ -23,9 +23,10 @@ namespace VisualPinball.Unity
 	internal struct UnifiedSling
 	{
 		internal const double Arm = 0.0508, Gap = 0.0047625;
-		private const double Link = 0.01905, Bobbin = 0.0353, InvBobbin = 1.0 / Bobbin, Stop = math.PI / 9;
+		private const double Link = 0.01905, Bobbin = 0.0353, Stop = math.PI / 9;
+		internal const double InvBobbin = 1.0 / Bobbin, Offset = 0.3;
 		private const double Pivot = 0.00635;
-		private const double Offset = 0.3, B = (15.77 - 5.26) * Offset * (1 + Offset);
+		private const double B = (15.77 - 5.26) * Offset * (1 + Offset);
 		private const double A = 15.77 - B / Offset;
 		private const double BOver353 = B / 35.3;
 		private const double DampingCoeff = 0.05 / (2 * math.PI * 20);
@@ -179,7 +180,7 @@ namespace VisualPinball.Unity
 			return CoilPrepared(from, 1.0 / from, dx, powered, ref current, h, voltage);
 		}
 
-		private static double CoilPrepared(double from, double invFrom, double dx, bool powered, ref double current, double h, double voltage)
+		internal static double CoilPrepared(double from, double invFrom, double dx, bool powered, ref double current, double h, double voltage)
 		{
 			if (!powered && current == 0) return 0;
 			var invTo = dx == 0 ? invFrom : 1.0 / (from - dx * InvBobbin);
