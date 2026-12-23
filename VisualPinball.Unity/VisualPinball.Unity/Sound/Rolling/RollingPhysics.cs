@@ -218,6 +218,18 @@ namespace VisualPinball.Unity
 						rolling.Frozen = true;
 						rolling.Supported = rolling.ReservedSupport = false; rolling.SupportItemId = 0;
 						rolling.Surface = rolling.ReservedSurface = 0; rolling.Speed = 0; rolling.Velocity = default; rolling.History.Clear();
+						// Drop any pre-freeze candidates for this ball while preserving order for other balls.
+						var write = 0;
+						for (var c = 0; c < candidates.Length; c++) {
+							if (owners[c] == ball.Id) continue;
+							if (write != c) {
+								candidates[write] = candidates[c];
+								owners[write] = owners[c];
+							}
+							write++;
+						}
+						candidates.ResizeUninitialized(write);
+						owners.ResizeUninitialized(write);
 					}
 					return;
 				}

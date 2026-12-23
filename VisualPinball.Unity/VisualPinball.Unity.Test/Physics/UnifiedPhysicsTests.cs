@@ -4719,6 +4719,14 @@ namespace VisualPinball.Unity.Test
 			var candidates = new NativeList<RollingCandidate>(4, Allocator.Temp);
 			var owners = new NativeList<int>(4, Allocator.Temp);
 			try {
+				// Seed pre-freeze candidates for ball 1 interleaved with ball 2 to verify order-preserving removal.
+				candidates.Add(new RollingCandidate { Surface = 2, ItemId = 20, Weight = 1f, Speed = 5f });
+				owners.Add(2);
+				candidates.Add(new RollingCandidate { Surface = 1, ItemId = 1, Weight = 2f, Speed = 10f });
+				owners.Add(1);
+				candidates.Add(new RollingCandidate { Surface = 3, ItemId = 30, Weight = 1f, Speed = 5f });
+				owners.Add(2);
+
 				// Intermediate substep observes ball frozen (e.g. cup kick arm)
 				ref var b = ref state.Balls.GetValueByRef(1);
 				b.IsFrozen = true;
@@ -4727,6 +4735,12 @@ namespace VisualPinball.Unity.Test
 				Assert.That(midRolling.Supported, Is.False);
 				Assert.That(midRolling.ReservedSupport, Is.False);
 				Assert.That(midRolling.History.Length, Is.EqualTo(0));
+				Assert.That(candidates.Length, Is.EqualTo(2));
+				Assert.That(owners.Length, Is.EqualTo(2));
+				Assert.That(candidates[0].Surface, Is.EqualTo(2));
+				Assert.That(candidates[1].Surface, Is.EqualTo(3));
+				Assert.That(owners[0], Is.EqualTo(2));
+				Assert.That(owners[1], Is.EqualTo(2));
 
 				// Ball releases before final substep of the same tick with no contacts, even past SeamSeconds
 				b.IsFrozen = false;
@@ -4735,7 +4749,7 @@ namespace VisualPinball.Unity.Test
 				Assert.That(endRolling.Supported, Is.False);
 				Assert.That(endRolling.ReservedSupport, Is.False);
 				Assert.That(state.Rolling.Transitions.Cursors[1], Is.EqualTo(writesBefore),
-					"no spurious departure transition should be emitted after mid-tick frozen reset");
+					"no spurious arrival or departure transition should be emitted after mid-tick frozen reset");
 			} finally {
 				owners.Dispose();
 				candidates.Dispose();
