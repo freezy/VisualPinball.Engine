@@ -45,7 +45,7 @@ namespace VisualPinball.Unity.Test
 				bool backstop = false, bool? spinner = null, bool? bumper = null, bool mesh = false, bool selfWired = true, int wire = 0,
 				int sensors = 0, bool kicker = false, bool fallIn = true, bool drop = false, bool blade = false, bool cup = false, bool fallThrough = false,
 				SupportFace support = SupportFace.None, bool sideWall = false, bool recoveryHinge = false, float wallX = 30, bool angledWall = false,
-				float kickerX = 0, float targetX = 0)
+				float kickerX = 0, float targetX = 0, bool slopedDrop = false)
 			{
 				kicker |= cup;
 				_root.SetActive(false);
@@ -81,12 +81,22 @@ namespace VisualPinball.Unity.Test
 					}
 					if (target || drop || blade) {
 						var info = new ColliderInfo { ItemId = 4, ItemType = ItemType.HitTarget, FireEvents = true };
-						targetId = colliders.Add(new TriangleCollider(new float3(targetX, targetX > 0 ? 100 : -100, 0), new float3(targetX, 0, 100),
-							new float3(targetX, targetX > 0 ? -100 : 100, 0), info), float4x4.identity);
+						if (slopedDrop) {
+							targetId = colliders.Add(new TriangleCollider(
+								new float3(targetX, -40, 20), new float3(targetX, 40, 20), new float3(targetX + 30, 0, 50), info), float4x4.identity);
+							colliders.Add(new Line3DCollider(new float3(targetX, -40, 20), new float3(targetX, 40, 20), info), float4x4.identity);
+							colliders.Add(new PointCollider(new float3(targetX, 0, 20), info), float4x4.identity);
+							var backInfo = new ColliderInfo { ItemId = 4, ItemType = ItemType.Primitive, FireEvents = false };
+							colliders.Add(new TriangleCollider(
+								new float3(targetX + 6, -40, 20), new float3(targetX + 36, 0, 50), new float3(targetX + 6, 40, 20), backInfo), float4x4.identity);
+						} else {
+							targetId = colliders.Add(new TriangleCollider(new float3(targetX, targetX > 0 ? 100 : -100, 0), new float3(targetX, 0, 100),
+								new float3(targetX, targetX > 0 ? -100 : 100, 0), info), float4x4.identity);
+						}
 						if (drop) {
 							Context.DropTargetStates.Ref[4] = new DropTargetState(4,
-								new DropTargetStaticState { Speed = 5, RaiseDelay = 3, UseHitEvent = true },
-								new DropTargetAnimationState { DropDistance = 100 });
+								new DropTargetStaticState { Speed = slopedDrop ? 0.4f : 5f, RaiseDelay = 3, UseHitEvent = true },
+								new DropTargetAnimationState { DropDistance = slopedDrop ? 50f : 100f });
 						} else Context.HitTargetStates.Ref[4] = new HitTargetState { Blade = blade ? new UnifiedBlade(-90) : default };
 					}
 					var rodId = -1;
@@ -4515,6 +4525,179 @@ namespace VisualPinball.Unity.Test
 			Assert.That(simRig.Ball().IsFrozen, Is.False);
 			Assert.That(simRig.Context.KickerStates.Ref[10].Collision.BallId, Is.EqualTo(0));
 			Assert.That(simRig.Context.InsideOfs.IsInsideOfReadOnly(10, 1), Is.False);
+		}
+
+		[Test]
+		public void DropTargetRelativeCacheAndStrokeMatchReference()
+		{
+			// 1. Verify UnifiedDrop.Begin / Hit / Limit / Advance with NativeList<int2> entry indices,
+			// covering RaiseDelay, Speed==0, HitEvent during wait and while moving, re-hit mid-raise,
+			// and two targets finishing in the same Advance (RemoveAtSwapBack).
+			using var rig = new Rig(drop: true);
+			rig.Context.DropTargetStates.Ref[5] = new DropTargetState(5,
+				new DropTargetStaticState { Speed = 2f, RaiseDelay = 10, UseHitEvent = true },
+				new DropTargetAnimationState { DropDistance = 50f, ZOffset = -50f, IsDropped = true, MoveAnimation = true, MoveDown = false, TimeStamp = 100 });
+			rig.Context.DropTargetStates.Ref[6] = new DropTargetState(6,
+				new DropTargetStaticState { Speed = 0f, RaiseDelay = 0, UseHitEvent = true },
+				new DropTargetAnimationState { DropDistance = 40f, ZOffset = 0f, HitEvent = true });
+			rig.Context.DropTargetStates.Ref[7] = new DropTargetState(7,
+				new DropTargetStaticState { Speed = 2f, RaiseDelay = 10, UseHitEvent = true },
+				new DropTargetAnimationState { DropDistance = 20f, ZOffset = -20f, IsDropped = true, MoveAnimation = true, MoveDown = false, TimeStamp = 100, HitEvent = true });
+			rig.Context.DropTargetStates.Ref[8] = new DropTargetState(8,
+				new DropTargetStaticState { Speed = 2f, RaiseDelay = 0, UseHitEvent = true },
+				new DropTargetAnimationState { DropDistance = 20f, ZOffset = -20f, IsDropped = true, MoveAnimation = true, MoveDown = false, TimeStamp = 0 });
+
+			var moving = new NativeList<int2>(4, Allocator.Temp);
+			try {
+				ref var st = ref rig.Context.UpdateState();
+				// At t=105: item 5 waiting (non-solid), item 6 HitEvent -> moving with Speed=0,
+				// item 7 has HitEvent while already MoveAnimation=true (waiting) -> MoveDown=true without duplicate entry,
+				// item 8 rising immediately.
+				UnifiedDrop.Begin(ref st, ref moving, 105);
+				Assert.That(moving.Length, Is.EqualTo(2)); // items 6 and 8 (item 7's HitEvent while MoveAnimation=true keeps legacy quirk)
+				Assert.That(st.DropTargetStates.GetValueByRef(7).Animation.MoveDown, Is.True);
+				Assert.That(UnifiedDrop.Sample(in st.DropTargetStates.GetValueByRef(5), out _, out _), Is.False);
+				Assert.That(UnifiedDrop.Sample(in st.DropTargetStates.GetValueByRef(4), out var off4, out var spd4), Is.True);
+				Assert.That(off4, Is.EqualTo(0f));
+				Assert.That(spd4, Is.EqualTo(0f));
+
+				// At t=112: items 5, 6, 7, 8 are all active in moving
+				UnifiedDrop.Begin(ref st, ref moving, 112);
+				Assert.That(moving.Length, Is.EqualTo(4));
+				Assert.That(UnifiedDrop.Sample(in st.DropTargetStates.GetValueByRef(5), out var off5, out var spd5), Is.True);
+				Assert.That(off5, Is.EqualTo(-50f));
+				Assert.That(spd5, Is.EqualTo(20f).Within(1e-6f));
+
+				// Limit clamps dt to shortest positive remaining stroke (item 8: 20 / 20 = 1.0)
+				var dt = 10f;
+				UnifiedDrop.Limit(ref st, ref moving, ref dt);
+				Assert.That(dt, Is.EqualTo(1.0f).Within(1e-6f));
+
+				// Advance 1.0: item 8 finishes raising AND item 7 finishes dropping in the same Advance (tests RemoveAtSwapBack),
+				// while item 5 rises from -50 to -30.
+				UnifiedDrop.Advance(ref st, ref moving, 1.0f);
+				Assert.That(st.DropTargetStates.GetValueByRef(8).Animation.IsDropped, Is.False);
+				Assert.That(st.DropTargetStates.GetValueByRef(8).Animation.ZOffset, Is.EqualTo(0f));
+				Assert.That(st.DropTargetStates.GetValueByRef(7).Animation.IsDropped, Is.True);
+				Assert.That(st.DropTargetStates.GetValueByRef(7).Animation.ZOffset, Is.EqualTo(-20f));
+				Assert.That(st.DropTargetStates.GetValueByRef(5).Animation.ZOffset, Is.EqualTo(-30f).Within(1e-5f));
+				Assert.That(moving.Length, Is.EqualTo(2)); // items 5 and 6 remain
+
+				// Re-hit item 5 mid-raise -> reverses downward without duplicating entry, then completes drop
+				Assert.That(st.DropTargetStates.TryGetEntryIndex(5, out var e5), Is.True);
+				UnifiedDrop.Hit(ref st.DropTargetStates.GetValueByEntryIndex(e5).Animation, 5, e5, ref moving);
+				Assert.That(moving.Length, Is.EqualTo(2));
+				Assert.That(st.DropTargetStates.GetValueByRef(5).Animation.MoveDown, Is.True);
+				UnifiedDrop.Advance(ref st, ref moving, 1.0f);
+				Assert.That(st.DropTargetStates.GetValueByRef(5).Animation.IsDropped, Is.True);
+				Assert.That(st.DropTargetStates.GetValueByRef(5).Animation.ZOffset, Is.EqualTo(-50f).Within(1e-5f));
+				Assert.That(moving.Length, Is.EqualTo(1)); // only Speed==0 item 6 remains
+				var sawDropped5 = false;
+				var sawDropped7 = false;
+				var sawRaised8 = false;
+				while (rig.Context.EventQueue.Ref.TryDequeue(out var ev)) {
+					if (ev.EventId == EventId.TargetEventsDropped && ev.ItemId == 5) sawDropped5 = true;
+					if (ev.EventId == EventId.TargetEventsDropped && ev.ItemId == 7) sawDropped7 = true;
+					if (ev.EventId == EventId.TargetEventsRaised && ev.ItemId == 8) sawRaised8 = true;
+				}
+				Assert.That(sawDropped5 && sawDropped7 && sawRaised8, Is.True);
+			} finally {
+				moving.Dispose();
+			}
+
+			// 2. Per-tick comparison against uncached reference rig (BroadPhase invalidated every tick)
+			// using Z-sensitive drop geometry (sloped Triangle, Line3D top edge, Point corner, back Primitive).
+			using var cachedRig = new Rig(drop: true, slopedDrop: true);
+			using var refRig = new Rig(drop: true, slopedDrop: true);
+
+			void SetupPhase(float3 ballPos, float3 ballVel, DropTargetAnimationState anim)
+			{
+				foreach (var r in new[] { cachedRig, refRig }) {
+					var s = r.Context.DropTargetStates.Ref[4];
+					s.Animation = anim;
+					r.Context.DropTargetStates.Ref[4] = s;
+					r.Put(ballPos, ballVel, id: 1);
+					while (r.Context.EventQueue.Ref.TryDequeue(out _)) { }
+					r.Context.PhysicsCycle.Counters = default;
+					r.Context.PhysicsCycle.InvalidateBroadPhaseForTest();
+				}
+			}
+
+			(int cachedDropHits, int refDropHits, int firstMoveDownTick, int firstMoveDownIters) AssertTicksMatch(int ticks)
+			{
+				var cachedDropHits = 0;
+				var refDropHits = 0;
+				var firstMoveDownTick = -1;
+				var firstMoveDownIters = 0;
+				for (var t = 0; t < ticks; t++) {
+					refRig.Context.PhysicsCycle.InvalidateBroadPhaseForTest();
+					cachedRig.Run(1);
+					refRig.Run(1);
+					var cc = cachedRig.Context.PhysicsCycle.Counters;
+					var rc = refRig.Context.PhysicsCycle.Counters;
+					cachedDropHits += cc.Triangle + cc.Line3D + cc.Point;
+					refDropHits += rc.Triangle + rc.Line3D + rc.Point;
+					var cb = cachedRig.Ball();
+					var rb = refRig.Ball();
+					Assert.That(cb.Position.x, Is.EqualTo(rb.Position.x).Within(1e-4f), $"tick {t} pos.x");
+					Assert.That(cb.Position.y, Is.EqualTo(rb.Position.y).Within(1e-4f), $"tick {t} pos.y");
+					Assert.That(cb.Position.z, Is.EqualTo(rb.Position.z).Within(1e-4f), $"tick {t} pos.z");
+					Assert.That(cb.Velocity.x, Is.EqualTo(rb.Velocity.x).Within(1e-3f), $"tick {t} vel.x");
+					Assert.That(cb.Velocity.y, Is.EqualTo(rb.Velocity.y).Within(1e-3f), $"tick {t} vel.y");
+					Assert.That(cb.Velocity.z, Is.EqualTo(rb.Velocity.z).Within(1e-3f), $"tick {t} vel.z");
+					var cd = cachedRig.Context.DropTargetStates.Ref[4].Animation;
+					var rd = refRig.Context.DropTargetStates.Ref[4].Animation;
+					if (firstMoveDownTick < 0 && cd.MoveDown) {
+						firstMoveDownTick = t;
+						firstMoveDownIters = cc.Iterations;
+					}
+					Assert.That(cd.ZOffset, Is.EqualTo(rd.ZOffset).Within(1e-5f), $"tick {t} ZOffset");
+					Assert.That(cd.IsDropped, Is.EqualTo(rd.IsDropped), $"tick {t} IsDropped");
+					Assert.That(cd.MoveDown, Is.EqualTo(rd.MoveDown), $"tick {t} MoveDown");
+					Assert.That(cd.MoveAnimation, Is.EqualTo(rd.MoveAnimation), $"tick {t} MoveAnimation");
+					while (refRig.Context.EventQueue.Ref.TryDequeue(out var rev)) {
+						Assert.That(cachedRig.Context.EventQueue.Ref.TryDequeue(out var cev), Is.True, $"tick {t} missing event {rev.EventId}");
+						Assert.That(cev.EventId, Is.EqualTo(rev.EventId), $"tick {t} event id");
+						Assert.That(cev.ItemId, Is.EqualTo(rev.ItemId), $"tick {t} event item");
+					}
+					Assert.That(cachedRig.Context.EventQueue.Ref.IsEmpty, Is.True, $"tick {t} extra event");
+				}
+				return (cachedDropHits, refDropHits, firstMoveDownTick, firstMoveDownIters);
+			}
+
+			// Phase A: Resting ball just clear of rising sloped target (gap ~1.9 > dropReach ~0.401).
+			// Analytical first contact: 3 wait ticks (RaiseDelay=3) + 6 rising ticks: (23 - zOff)/sqrt(2) <= 25.001
+			// => zOff >= -12.357, crossed during tick 9 (zOff: -12.6 -> -12.2 at +0.4/tick). Substituting reach (0.001)
+			// for dropReach would skip Near() splitting on tick 9 and delay first contact to tick 10 with Iterations == 1 on tick 9.
+			SetupPhase(new float3(-18f, 0f, 25f), float3.zero, new DropTargetAnimationState {
+				DropDistance = 50f, ZOffset = -15f, IsDropped = true, MoveAnimation = true, MoveDown = false, TimeStamp = 0
+			});
+			var phaseA = AssertTicksMatch(30);
+			Assert.That(phaseA.firstMoveDownTick, Is.EqualTo(9), "rising target must split and hit on analytical tick 9 (3 RaiseDelay + 6 rising)");
+			Assert.That(phaseA.firstMoveDownIters, Is.GreaterThan(1), "arrival tick must split dt via Near() rather than overshooting");
+			Assert.That(cachedRig.Ball().Velocity.x, Is.LessThan(-0.01f), "rising target must strike resting ball");
+			Assert.That(cachedRig.Ball().Position.x, Is.LessThan(-18.01f), "resting ball must be displaced by rising target");
+			Assert.That(cachedRig.Context.DropTargetStates.Ref[4].Animation.MoveDown, Is.True, "rising target must register hit and reverse");
+			Assert.That(phaseA.cachedDropHits, Is.LessThan(phaseA.refDropHits),
+				"relative-frame cache must skip drop-target Triangle/Line3D/Point hit tests while gap > dropReach");
+
+			// Phase B: Slow ball approaching stationary raised sloped target from gap ~3 -> warms cache, strikes, slows & triggers drop.
+			SetupPhase(new float3(-26f, 0f, 25f), new float3(2f, 0f, 0f), new DropTargetAnimationState {
+				DropDistance = 50f, ZOffset = 0f, IsDropped = false, MoveAnimation = false
+			});
+			var phaseB = AssertTicksMatch(40);
+			Assert.That(cachedRig.Ball().Velocity.x, Is.LessThan(1.5f), "ball must decelerate on striking raised sloped drop target");
+			Assert.That(cachedRig.Context.DropTargetStates.Ref[4].Animation.MoveDown || cachedRig.Context.DropTargetStates.Ref[4].Animation.IsDropped, Is.True,
+				"raised drop target must drop when struck");
+			Assert.That(phaseB.cachedDropHits, Is.LessThan(phaseB.refDropHits),
+				"stationary drop-target cache must skip drop-target hit tests during approach");
+
+			// Phase C: Dropped target (non-solid) -> ball rolls straight through matching uncached reference.
+			SetupPhase(new float3(-15f, 0f, 25f), new float3(10f, 0f, 0f), new DropTargetAnimationState {
+				DropDistance = 50f, ZOffset = -50f, IsDropped = true, MoveAnimation = false
+			});
+			AssertTicksMatch(35);
+			Assert.That(cachedRig.Ball().Position.x, Is.GreaterThan(15f));
 		}
 
 		[Test]
