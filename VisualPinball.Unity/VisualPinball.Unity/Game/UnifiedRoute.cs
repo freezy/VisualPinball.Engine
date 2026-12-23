@@ -136,17 +136,29 @@ namespace VisualPinball.Unity
 		{
 			var a = station - w;
 			var b = lift + post;
-			var run = math.sqrt(math.max(0, a * a + b * b - post * post));
-			var beta = math.atan2(post, run) - math.atan2(b, a);
+			var r2 = a * a + b * b;
+			var runSq = r2 - post * post;
+			double run, beta, sn;
+			if (runSq > 0 && a > 0) {
+				run = math.sqrt(runSq);
+				var invR2 = 1.0 / r2;
+				sn = (a * post - b * run) * invR2;
+				dx = (a * run + b * post) * invR2;
+				beta = math.atan2(sn, dx);
+			} else {
+				run = math.sqrt(math.max(0, runSq));
+				beta = math.atan2(post, run) - math.atan2(b, a);
+				math.sincos(beta, out sn, out dx);
+			}
 			if (alpha <= beta) {
 				var l = UnifiedBand.Side(station, y, slice, post, out var slope, out _, out dx, out dr);
 				dy = -slope;
 				dp = 0;
 				return l;
 			}
-			math.sincos(beta, out var sn, out dx);
-			dy = (dx * (y - lift) - slice) / w;
-			dr = alpha + (y - lift - slice * dx) / w;
+			var invW = 1.0 / w;
+			dy = (dx * (y - lift) - slice) * invW;
+			dr = alpha + (y - lift - slice * dx) * invW;
 			dp = -sn - dy;
 			return run + post * beta + slice * alpha;
 		}
@@ -227,11 +239,23 @@ namespace VisualPinball.Unity
 				var start = lift < 0 ? corners.y : corners.x;
 				var radius = lift < 0 ? edge - post : edge;
 				var z = lift - radius;
-				run = math.sqrt(math.max(0, start * start + z * z - radius * radius));
-				var beta = math.atan2(z, start) + math.atan2(radius, run);
+				var r2 = start * start + z * z;
+				var runSq = r2 - radius * radius;
+				double beta, sinBeta;
+				if (runSq > 0 && start > 0) {
+					run = math.sqrt(runSq);
+					var invR2 = 1.0 / r2;
+					sinBeta = (z * run + start * radius) * invR2;
+					var cosBeta = (start * run - z * radius) * invR2;
+					beta = math.atan2(sinBeta, cosBeta);
+				} else {
+					run = math.sqrt(math.max(0, runSq));
+					beta = math.atan2(z, start) + math.atan2(radius, run);
+					sinBeta = math.sin(beta);
+				}
 				result = run + radius * beta - edge * cornerAngle;
 				if (lift >= 0) result += math.clamp(cross.x, corners.x, corners.y) - corners.x;
-				liftSlope = math.sin(beta) + n.x;
+				liftSlope = sinBeta + n.x;
 				heading = cornerAngle;
 			}
 			if (heading + ballAngle <= 0) {
