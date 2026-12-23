@@ -62,8 +62,12 @@ namespace VisualPinball.Unity
 		internal NativeList<int> MovingCaps;
 		internal NativeList<int2> MovingJets;
 		internal NativeList<int2> Discs;
+		internal NativeList<int2> Gates;
+		internal NativeList<int2> Spinners;
 		internal NativeList<int2> ReleasingRods;
 		internal UnifiedPlunger.BoreCache PlungerBore;
+		internal float HingeLawRadius;
+		internal UnifiedContactLaw HingeLaw;
 		internal NativeList<int> MovingDrops;
 		internal NativeList<int> LoadedBlades;
 		internal UnifiedZones Zones;
@@ -96,8 +100,12 @@ namespace VisualPinball.Unity
 			MovingWires = new NativeList<int>(4, allocator);
 			MovingJets = new NativeList<int2>(4, allocator);
 			Discs = new NativeList<int2>(2, allocator);
+			Gates = new NativeList<int2>(4, allocator);
+			Spinners = new NativeList<int2>(4, allocator);
 			ReleasingRods = new NativeList<int2>(2, allocator);
 			PlungerBore = default;
+			HingeLawRadius = 0;
+			HingeLaw = default;
 			MovingCaps = new NativeList<int>(4, allocator);
 			MovingDrops = new NativeList<int>(4, allocator);
 			LoadedBlades = new NativeList<int>(4, allocator);
@@ -129,6 +137,8 @@ namespace VisualPinball.Unity
 			if (MovingWires.IsCreated) MovingWires.Dispose();
 			if (MovingJets.IsCreated) MovingJets.Dispose();
 			if (Discs.IsCreated) Discs.Dispose();
+			if (Gates.IsCreated) Gates.Dispose();
+			if (Spinners.IsCreated) Spinners.Dispose();
 			if (ReleasingRods.IsCreated) ReleasingRods.Dispose();
 			if (MovingCaps.IsCreated) MovingCaps.Dispose();
 			if (MovingDrops.IsCreated) MovingDrops.Dispose();
@@ -152,6 +162,8 @@ namespace VisualPinball.Unity
 		private static readonly ProfilerMarker PerfMarkerUnifiedSlingFree = new("Unified.Sling.Free");
 		private static readonly ProfilerMarker PerfMarkerUnifiedBumperCollect = new("Unified.Bumper.Collect");
 		private static readonly ProfilerMarker PerfMarkerUnifiedBumperAdvance = new("Unified.Bumper.Advance");
+		private static readonly ProfilerMarker PerfMarkerUnifiedHingeCollect = new("Unified.Hinge.Collect");
+		private static readonly ProfilerMarker PerfMarkerUnifiedHingeAdvance = new("Unified.Hinge.Advance");
 		private static readonly ProfilerMarker PerfMarkerUnifiedPublish = new("Unified.PublishContacts");
 
 		private UnifiedWorkspace _unified;
@@ -226,6 +238,24 @@ namespace VisualPinball.Unity
 					var id = discs.Current.Key;
 					if (discs.Current.Value.Radius > 0 && state.TurntableStates.TryGetEntryIndex(id, out var entry))
 						_unified.Discs.Add(new int2(id, entry));
+				}
+			}
+			_unified.Gates.Clear();
+			if (!state.GateStates.IsEmpty) {
+				using var gates = state.GateStates.GetEnumerator();
+				while (gates.MoveNext()) {
+					var id = gates.Current.Key;
+					if (state.GateStates.TryGetEntryIndex(id, out var entry))
+						_unified.Gates.Add(new int2(id, entry));
+				}
+			}
+			_unified.Spinners.Clear();
+			if (!state.SpinnerStates.IsEmpty) {
+				using var spinners = state.SpinnerStates.GetEnumerator();
+				while (spinners.MoveNext()) {
+					var id = spinners.Current.Key;
+					if (state.SpinnerStates.TryGetEntryIndex(id, out var entry))
+						_unified.Spinners.Add(new int2(id, entry));
 				}
 			}
 			// Plunger release state and map structure stay fixed during a tick.
@@ -784,6 +814,11 @@ namespace VisualPinball.Unity
 					_unified.MovingWires.RemoveAtSwapBack(i);
 				}
 			}
+			if (_unified.Gates.Length > 0 || _unified.Spinners.Length > 0) {
+				using (PerfMarkerUnifiedHingeAdvance.Auto()) {
+					AdvanceHinges(ref state, dt);
+				}
+			}
 			AdvanceMechanisms(ref state, dt);
 		}
 
@@ -1264,12 +1299,42 @@ namespace VisualPinball.Unity
 			}
 		}
 
+		private void AdvanceHinges(ref PhysicsState state, float dt)
+		{
+			var g = (double3)state.Env.Gravity * (Speed / 0.01);
+			for (var i = 0; i < _unified.Gates.Length; i++) {
+				var gateEntry = _unified.Gates[i];
+				ref var gateState = ref state.GateStates.GetValueByEntryIndex(gateEntry.y);
+				if (gateState.Hinge.Ready && !gateState.Movement.IsLifting && !gateState.Movement.ForcedMove) {
+					ref var m = ref gateState.Movement;
+					gateState.Hinge.Advance(ref state, gateEntry.x, ref m.Angle, ref m.AngleSpeed,
+						gateState.Static.TwoWay ? -gateState.Static.AngleMax : gateState.Static.AngleMin,
+						gateState.Static.AngleMax, dt, g, gateState.Static.TwoWay);
+				} else {
+					GateDisplacementPhysics.UpdateDisplacement(gateEntry.x, ref gateState.Movement, in gateState.Static,
+						dt, ref state.EventQueue);
+				}
+			}
+			for (var i = 0; i < _unified.Spinners.Length; i++) {
+				var spinnerEntry = _unified.Spinners[i];
+				ref var spinnerState = ref state.SpinnerStates.GetValueByEntryIndex(spinnerEntry.y);
+				if (spinnerState.Hinge.Ready) {
+					ref var m = ref spinnerState.Movement;
+					spinnerState.Hinge.Advance(ref state, spinnerEntry.x, ref m.Angle, ref m.AngleSpeed,
+						spinnerState.Static.AngleMin, spinnerState.Static.AngleMax, dt, g);
+				} else {
+					SpinnerDisplacementPhysics.UpdateDisplacement(spinnerEntry.x, ref spinnerState.Movement, in spinnerState.Static,
+						dt, ref state.EventQueue);
+				}
+			}
+		}
+
 		private void CollectHinge(ref PhysicsState state, ref NativeColliders colliders, in BallState ball,
 			int index, int id, int item, bool spinner, ref float dt, bool recoverySweep)
 		{
+			using var marker = PerfMarkerUnifiedHingeCollect.Auto();
 			Counters.CountHitTest(spinner ? ColliderType.Spinner : ColliderType.Gate);
 			ref var line = ref (spinner ? ref colliders.Spinner(id).LineSeg0 : ref colliders.Gate(id).LineSeg0);
-			ref var hinge = ref (spinner ? ref state.SpinnerStates.GetValueByRef(item).Hinge : ref state.GateStates.GetValueByRef(item).Hinge);
 			float angle, rate, min, max;
 			var forced = false;
 			if (spinner) {
@@ -1278,6 +1343,7 @@ namespace VisualPinball.Unity
 				rate = part.Movement.AngleSpeed;
 				min = part.Static.AngleMin;
 				max = part.Static.AngleMax;
+				CollectHingeSides(ref part.Hinge, in line, in ball, index, id, item, true, angle, rate, min, max, false, ref dt);
 			} else {
 				ref var part = ref state.GateStates.GetValueByRef(item);
 				angle = part.Movement.Angle;
@@ -1285,7 +1351,13 @@ namespace VisualPinball.Unity
 				min = part.Static.TwoWay ? -part.Static.AngleMax : part.Static.AngleMin;
 				max = part.Static.AngleMax;
 				forced = part.Movement.ForcedMove || part.Movement.IsLifting;
+				CollectHingeSides(ref part.Hinge, in line, in ball, index, id, item, false, angle, rate, min, max, forced, ref dt);
 			}
+		}
+
+		private void CollectHingeSides(ref UnifiedHinge hinge, in LineCollider line, in BallState ball,
+			int index, int id, int item, bool spinner, float angle, float rate, float min, float max, bool forced, ref float dt)
+		{
 			if (!hinge.Ready) {
 				var axis = line.V2 - line.V1;
 				var width = math.length(axis);
@@ -1294,24 +1366,31 @@ namespace VisualPinball.Unity
 				if (!spinner) axis = -axis;
 				hinge.Build(spinner, new float3(axis / width, 0), width * Length, (line.ZHigh - line.ZLow) * Length);
 			}
+			if (rate != 0) dt = math.min(dt, 0.02f / math.abs(rate));
+			hinge.PrepareSample(in line, angle, ball.Position, out var pivot, out var delta, out var down, out var uv);
+			var hingeAxis = hinge.Axis;
 			// The W can touch both sides of one ball simultaneously.
 			for (var side = spinner ? 1 : -1; side <= 1; side += 2) {
-				var sample = new UnifiedGeometry();
-				hinge.Sample(in line, angle, ball.Position, ball.Radius, side, ref sample);
-				var lever = math.cross(sample.Axis, ball.Position - ball.Radius * sample.Normal - sample.Pivot);
-				var torque = -math.dot(lever, sample.Normal);
+				hinge.SamplePrepared(delta, down, uv, ball.Radius, side, out var gap, out var normal);
+				var lever = math.cross(hingeAxis, delta - ball.Radius * normal);
+				var speed = -math.dot(ball.Velocity - rate * lever, normal);
+				if (!Near(gap, speed, ref dt)) continue;
+				if (math.abs(speed) > 0.25f || gap < -0.03f) dt = math.min(dt, 0.0025f);
+				if (recoverySweep) continue;
+				var torque = -math.dot(lever, normal);
 				var blocked = min == max ? !spinner : (angle <= min && torque < 0 && rate <= 0 || angle >= max && torque > 0 && rate >= 0);
-				var speed = -math.dot(ball.Velocity - rate * lever, sample.Normal);
-				if (rate != 0) dt = math.min(dt, 0.02f / math.abs(rate));
+				if (_unified.HingeLawRadius != ball.Radius) {
+					_unified.HingeLawRadius = ball.Radius;
+					_unified.HingeLaw = UnifiedContactLaw.Hinge(ball.Radius * Length);
+				}
 				var c = new UnifiedContact {
 					A = index, B = -1, BallId = ball.Id, ColliderId = id, ItemId = item, Hinge = true, Spinner = spinner,
-					Normal = sample.Normal, Axis = sample.Axis, Lever = (double3)lever * Length,
-					StartOmega = rate * 100.0, Depth = -sample.Gap * Length, IncomingSpeed = speed,
-					InverseDriveMass = blocked || forced ? 0 : 1 / hinge.Inertia
+					Normal = normal, Axis = hingeAxis, Lever = (double3)lever * Length,
+					StartOmega = rate * 100.0, Depth = -gap * Length, IncomingSpeed = speed,
+					InverseDriveMass = blocked || forced ? 0 : 1 / hinge.Inertia,
+					Law = _unified.HingeLaw
 				};
-				if (!Near(ref c, ItemType.Primitive, ref dt) || recoverySweep) continue;
 				if (forced) c.SurfaceVelocity = (double3)lever * (rate * Speed);
-				c.Law = UnifiedContactLaw.Hinge(ball.Radius * Length);
 				AddContact(ref c);
 			}
 		}

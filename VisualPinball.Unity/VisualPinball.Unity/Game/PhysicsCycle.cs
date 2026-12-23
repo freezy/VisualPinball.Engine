@@ -342,16 +342,11 @@ namespace VisualPinball.Unity
 						ref flipperState.Tricks, in flipperState.Static, hitTime, ref state.EventQueue);
 				}
 			}
-			// gates
-			using (var enumerator = state.GateStates.GetEnumerator()) {
+			// gates (unified physics advances gates in AdvanceHinges using compact entry indices)
+			if (!state.UseUnifiedPhysics && !state.GateStates.IsEmpty) {
+				using var enumerator = state.GateStates.GetEnumerator();
 				while (enumerator.MoveNext()) {
 					ref var gateState = ref enumerator.Current.Value;
-					if (state.UseUnifiedPhysics && gateState.Hinge.Ready && !gateState.Movement.IsLifting && !gateState.Movement.ForcedMove) {
-						ref var m = ref gateState.Movement;
-						gateState.Hinge.Advance(ref state, enumerator.Current.Key, ref m.Angle, ref m.AngleSpeed,
-							gateState.Static.TwoWay ? -gateState.Static.AngleMax : gateState.Static.AngleMin, gateState.Static.AngleMax, hitTime, gateState.Static.TwoWay);
-						continue;
-					}
 					GateDisplacementPhysics.UpdateDisplacement(enumerator.Current.Key, ref gateState.Movement, in gateState.Static,
 						hitTime, ref state.EventQueue);
 				}
@@ -365,16 +360,11 @@ namespace VisualPinball.Unity
 						in plungerState.Static, hitTime, ref state.EventQueue, state.UseUnifiedPhysics && UnifiedPlunger.Released(in plungerState));
 				}
 			}
-			// spinners
-			using (var enumerator = state.SpinnerStates.GetEnumerator()) {
+			// spinners (unified physics advances spinners in AdvanceHinges using compact entry indices)
+			if (!state.UseUnifiedPhysics && !state.SpinnerStates.IsEmpty) {
+				using var enumerator = state.SpinnerStates.GetEnumerator();
 				while (enumerator.MoveNext()) {
 					ref var spinnerState = ref enumerator.Current.Value;
-					if (state.UseUnifiedPhysics && spinnerState.Hinge.Ready) {
-						ref var m = ref spinnerState.Movement;
-						spinnerState.Hinge.Advance(ref state, enumerator.Current.Key, ref m.Angle, ref m.AngleSpeed,
-							spinnerState.Static.AngleMin, spinnerState.Static.AngleMax, hitTime);
-						continue;
-					}
 					SpinnerDisplacementPhysics.UpdateDisplacement(enumerator.Current.Key, ref spinnerState.Movement, in spinnerState.Static,
 						hitTime, ref state.EventQueue);
 				}

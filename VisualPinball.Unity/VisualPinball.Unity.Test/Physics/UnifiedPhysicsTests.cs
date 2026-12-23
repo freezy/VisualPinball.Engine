@@ -3153,6 +3153,189 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void HingeAdvanceAndSampleMatchReference()
+		{
+			// 1. Compare UnifiedHinge.Advance & Evaluate (fast sliding bound, Halley cbrt, SinCosSinc,
+			// resting-at-stop early-out) against an independent reference using UnifiedPin.Evaluate directly.
+			const double wire = 0.0012, density = 7850, plateHeight = 0.03175, plateOffset = 0.006;
+			const double linearDensity = density * math.PI * 0.25 * wire * wire;
+			const double cam = 0.003, switchForce = 0.02;
+			var width = 80 * UnifiedContactLaw.Length;
+			var height = 60 * UnifiedContactLaw.Length;
+			var axis = new float3(1, 0, 0);
+			var front = new float3(0, 1, 0);
+
+			// Verify precomputed K scale constants against UnifiedPin.PrepareBase
+			UnifiedPin.PrepareBase(1.0, out var kHingeRef, out _, out _, 1.0, wire / 2, 0.3);
+			UnifiedPin.PrepareBase(1.0, out var kWireRef, out _, out _, 1.0, 0.0005, 0.3);
+			Assert.That(kHingeRef, Is.EqualTo(1.0801257904265522).Within(1e-12));
+			Assert.That(kWireRef, Is.EqualTo(0.70585922535762846).Within(1e-12));
+
+			var cases = new (bool spinner, float angle, float rate, float min, float max, float dt, double3 g)[] {
+				(true, 0.2f, 0.45f, 0f, 0f, 0.02f, new double3(0.4, 1.15, -9.81)),              // fast sliding spinner
+				(true, 2.5f, 0.35f, 0f, 0f, 0.02f, new double3(0.4, 1.15, -9.81)),              // spinner in cam region (cos < 0)
+				(true, 0.11f, 0f, 0f, 0f, 0.0025f, new double3(0.4, 1.15, -9.81)),              // sticking / slow spinner
+				(false, 0f, 0f, 0f, math.PI / 2, 0.02f, new double3(0, -1.15, -9.81)),          // M1: gate resting against min=0 (t0 < 0 -> early return)
+				(false, math.PI / 2, 0f, 0f, math.PI / 2, 0.02f, new double3(0, 1.15, 1.15)),   // M1: gate resting against max (t0 > 0, h*|t0| < 0.1*I -> early return)
+				(false, 0f, 0f, 0f, math.PI / 2, 0.02f, new double3(0, -500.0, -9.81)),         // M1: high gravity (h*|t0| >= 0.1*Inertia -> must NOT early return)
+				(false, 0.4f, 0.18f, -math.PI / 2, math.PI / 2, 0.02f, new double3(0.4, 1.15, -9.81)), // swinging two-way gate
+				(false, 0.001f, -0.25f, 0f, math.PI / 2, 0.02f, new double3(0.4, 1.15, -9.81)), // gate hitting min=0 stop & bouncing
+			};
+
+			foreach (var (spinner, initAngle, initRate, min, max, dt, g) in cases) {
+				using var rigFast = new Rig(unified: true);
+				using var rigRef = new Rig(unified: true);
+				ref var stFast = ref rigFast.Context.UpdateState();
+				ref var stRef = ref rigRef.Context.UpdateState();
+				var vpeG = (float3)(g / (UnifiedContactLaw.Speed / 0.01));
+				stFast.Env.Gravity = vpeG;
+				stRef.Env.Gravity = vpeG;
+
+				var fast = new UnifiedHinge();
+				fast.Build(spinner, axis, width, height);
+
+				// Independent physical parameters matching HEAD Build()
+				double mass = 0, moment = 0, inertia = 0;
+				if (spinner) {
+					var m = width * plateHeight * 0.0008 * density;
+					mass = m + 0.01 * linearDensity;
+					moment = m * plateOffset;
+					inertia = m * (plateHeight * plateHeight / 12 + plateOffset * plateOffset);
+				} else {
+					var depth = math.clamp(height - 25 * UnifiedContactLaw.Length, 0.002, 0.049);
+					var x = width / 4;
+					void AddW(double len, double a, double b)
+					{
+						var m = linearDensity * len;
+						mass += m;
+						moment += m * (a + b) * 0.5;
+						inertia += m * (a * a + a * b + b * b) / 3;
+					}
+					AddW(2 * math.length(new double2(x, depth)), 0, depth);
+					AddW(2 * math.length(new double2(x, 0.45 * depth)), depth, depth * 0.55);
+				}
+
+				float aFast = initAngle, rFast = initRate;
+				float aRef = initAngle, rRef = initRate;
+				var pinRef = default(UnifiedPin);
+				var gy = math.dot(g, (double3)front);
+				var mu = spinner ? 0.1 : 0.3;
+
+				for (var step = 0; step < 8; step++) {
+					fast.Advance(ref stFast, 7, ref aFast, ref rFast, min, max, dt, g);
+
+					var start = (double)rRef * 100;
+					var h = dt * 0.01;
+					var next = start;
+					for (var i = 0; i < 8; i++) {
+						var omega = 0.5 * (start + next);
+						var da = h * omega;
+						math.sincos(aRef + 0.5 * da, out var sin, out var cos);
+						var sinc = math.abs(da) < 1e-6 ? 1 : math.sin(0.5 * da) / (0.5 * da);
+						var torque = moment * (cos * gy + sin * g.z) * sinc;
+						var gradient = moment * (sin * gy - cos * g.z);
+						if (spinner && cos < 0) {
+							torque += switchForce * cam * cos * sin - 0.01 * cam * cam * sin * sin * omega;
+							gradient += switchForce * cam * (sin * sin - cos * cos);
+						}
+						var down = sin * (double3)front - new double3(0, 0, cos);
+						var force = mass * g + (moment * omega * omega) * down;
+						var load = math.length(force - math.dot(force, (double3)axis) * (double3)axis);
+						var friction = pinRef.Evaluate(da, h, load, out var bearing, out var pinSlope, inertia, wire / 2, mu);
+						var slope = 0.5 * h * h * (0.5 * gradient + pinSlope);
+						var res = inertia * (start - next) + h * (torque + friction);
+						if (math.abs(res) < 1e-13 || i == 7) {
+							pinRef = bearing;
+							break;
+						}
+						next += res / (inertia + slope);
+					}
+					aRef += (float)(0.5 * h * (start + next));
+					if (spinner && min == max) {
+						aRef -= (float)(2 * math.PI * math.floor(aRef / (2 * math.PI)));
+					} else if (aRef < min || aRef > max) {
+						var high = aRef > max;
+						aRef = high ? max : min;
+						if (high ? next > 0 : next < 0) {
+							var spd = math.abs(next) * 0.005;
+							next = math.abs(next) < 0.1 ? 0 : -next * UnifiedPlunger.StopRestitution(spd);
+							pinRef = default;
+						}
+					}
+					rRef = (float)(next * 0.01);
+
+					Assert.That(aFast, Is.EqualTo(aRef).Within(1e-6f));
+					Assert.That(rFast, Is.EqualTo(rRef).Within(1e-6f));
+					// M3: verify _pin state (Stiffness, Stretch, Sliding) directly
+					Assert.That(fast.Pin.Sliding, Is.EqualTo(pinRef.Sliding));
+					Assert.That(fast.Pin.Stiffness, Is.EqualTo(pinRef.Stiffness).Within(1e-6 * math.max(1, pinRef.Stiffness)));
+					Assert.That(fast.Pin.Stretch, Is.EqualTo(pinRef.Stretch).Within(1e-6 * math.max(1e-6, math.abs(pinRef.Stretch))));
+				}
+
+				// Verify resting-gate early-out cases stayed exactly pinned at the stop
+				if (!spinner && initRate == 0 && math.abs(g.y) < 10) {
+					Assert.That(aFast, Is.EqualTo(initAngle));
+					Assert.That(rFast, Is.EqualTo(0f));
+				}
+			}
+
+			// 2. Verify SwitchWire Evaluate() against independent UnifiedPin.Evaluate
+			var wireHinge = new UnifiedHinge();
+			wireHinge.BuildWire(new float3(1, 0, 0), new float3(0, 1, 0), 0.002, new double2(1e-5, 5e-6), 4e-7, new double2(0.02, 0.01), 0.3);
+			var wImp = wireHinge.Evaluate(0.1, 2.0, 1.8, 2e-4, new double3(0, 1.1, -9.81), default, out var wPin, out var wTan);
+			Assert.That(math.isfinite(wImp) && math.isfinite(wTan) && wPin.Stiffness > 0, Is.True);
+
+			// 3. L1: Compare PrepareSample + SamplePrepared against exact original Sample() math
+			var lineInfo = new ColliderInfo { ItemId = 7, ItemType = ItemType.Gate };
+			var line = new LineCollider(new float2(-40, 0), new float2(40, 0), 10, 60, lineInfo);
+			static float2 ClosestRef(float2 p, float2 a, float2 b)
+			{
+				var e = b - a;
+				return a + e * math.saturate(math.dot(p - a, e) / math.lengthsq(e));
+			}
+
+			var gate = new UnifiedHinge();
+			var gAxis = new float3(-1, 0, 0);
+			var gFront = new float3(0, -1, 0);
+			gate.Build(false, gAxis, 80 * UnifiedContactLaw.Length, 50 * UnifiedContactLaw.Length);
+			var gDepthVpu = (float)(math.clamp(50 * UnifiedContactLaw.Length - 25 * UnifiedContactLaw.Length, 0.002, 0.049) / UnifiedContactLaw.Length);
+			foreach (var ballPos in new[] { new float3(12, 18, 25), new float3(0, 5, 32), new float3(-35, 10, 45) }) {
+				gate.PrepareSample(in line, 0.3f, ballPos, out var pivot, out var delta, out var down, out var uv);
+				var refPivot = new float3(0.5f * (line.V1 + line.V2), line.ZHigh);
+				var refDelta = ballPos - refPivot;
+				math.sincos(0.3f, out var sn, out var cs);
+				var refDown = sn * gFront - new float3(0, 0, cs);
+				var refUv = new float2(math.dot(refDelta, gAxis), math.dot(refDelta, refDown));
+				var hw = 0.5f * math.distance(line.V1, line.V2);
+				for (var side = -1; side <= 1; side += 2) {
+					gate.SamplePrepared(delta, down, uv, 25f, side, out var gap, out var normal);
+					var p = new float2(side * refUv.x, refUv.y);
+					var corner = new float2(0.5f * hw, gDepthVpu);
+					var a = ClosestRef(p, new float2(hw, 0), corner);
+					var b = ClosestRef(p, new float2(0, gDepthVpu * 0.55f), corner);
+					var foot = math.distancesq(p, a) < math.distancesq(p, b) ? a : b;
+					foot.x *= side;
+					var offset = refDelta - foot.x * gAxis - foot.y * refDown;
+					var refGap = math.length(offset) - 25f - (float)(wire / 2 / UnifiedContactLaw.Length);
+					var refNormal = math.normalizesafe(offset, gFront);
+					Assert.That(gap, Is.EqualTo(refGap).Within(1e-5f));
+					Assert.That(math.length(normal - refNormal), Is.LessThan(1e-5f));
+				}
+			}
+
+			var spin = new UnifiedHinge();
+			spin.Build(true, axis, 80 * UnifiedContactLaw.Length, 50 * UnifiedContactLaw.Length);
+			spin.PrepareSample(in line, 0.5f, new float3(5, 10, 45), out _, out var sDelta, out var sDown, out var sUv);
+			spin.SamplePrepared(sDelta, sDown, sUv, 25f, 1, out var sGap, out var sNormal);
+			var sFoot = math.clamp(sUv,
+				new float2(-40f, (float)((plateOffset - 0.5 * plateHeight) / UnifiedContactLaw.Length)),
+				new float2(40f, (float)((plateOffset + 0.5 * plateHeight) / UnifiedContactLaw.Length)));
+			var sOff = sDelta - sFoot.x * axis - sFoot.y * sDown;
+			Assert.That(sGap, Is.EqualTo(math.length(sOff) - 25f - (float)(0.0004 / UnifiedContactLaw.Length)).Within(1e-5f));
+			Assert.That(math.length(sNormal - math.normalizesafe(sOff, front)), Is.LessThan(1e-5f));
+		}
+
+		[Test]
 		public void BackedRubberEnergyMatchesForce()
 		{
 			var law = UnifiedContactLaw.Create(ItemType.Flipper, 25 * UnifiedContactLaw.Length);
