@@ -92,6 +92,8 @@ namespace VisualPinball.Unity
 
 		internal bool TryGetBitIndex(int ballId, out int bitIndex) => _bitLookup.TryGetValue(ballId, out bitIndex);
 
+		internal NativeParallelHashMap<int, BitField64>.Enumerator OccupiedItems() => _insideOfs.GetEnumerator();
+
 		internal int GetInsideCount(int itemId)
 		{
 			if (!_insideOfs.TryGetValue(itemId, out var bits)) {

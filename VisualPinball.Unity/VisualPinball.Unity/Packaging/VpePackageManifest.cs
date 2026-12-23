@@ -103,7 +103,7 @@ namespace VisualPinball.Unity
 			"lights and renderers store authored shadow settings, including the light shape radius and static shadow casters",
 			"a plunger can move a shooter knob along with it, which older players leave standing still",
 			"older exports do not record which colliders were disabled and can block the ball with an unused collider",
-			"the table can opt into unified physics, which older players would silently ignore",
+			"the table can opt into unified physics and air-core magnet profiles, which older players would silently ignore",
 		};
 
 		/// <summary>

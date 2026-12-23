@@ -29,6 +29,7 @@ namespace VisualPinball.Unity.Editor
 		private SerializedProperty _scatterProperty;
 		private SerializedProperty _fallThroughProperty;
 		private SerializedProperty _legacyModeProperty;
+		private SerializedProperty _physicalCupProperty;
 
 		protected override void OnEnable()
 		{
@@ -39,6 +40,7 @@ namespace VisualPinball.Unity.Editor
 			_scatterProperty = serializedObject.FindProperty(nameof(KickerColliderComponent.Scatter));
 			_fallThroughProperty = serializedObject.FindProperty(nameof(KickerColliderComponent.FallThrough));
 			_legacyModeProperty = serializedObject.FindProperty(nameof(KickerColliderComponent.LegacyMode));
+			_physicalCupProperty = serializedObject.FindProperty(nameof(KickerColliderComponent.PhysicalCup));
 		}
 
 		public override void OnInspectorGUI()
@@ -55,6 +57,7 @@ namespace VisualPinball.Unity.Editor
 			PropertyField(_scatterProperty, "Scatter Angle");
 			PropertyField(_fallThroughProperty, "Falltrough");
 			PropertyField(_legacyModeProperty, "Legacy Mode");
+			PropertyField(_physicalCupProperty, "Physical Cup (Unified)");
 
 			base.OnInspectorGUI();
 

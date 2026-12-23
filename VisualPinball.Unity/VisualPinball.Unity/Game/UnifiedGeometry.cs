@@ -125,12 +125,13 @@ namespace VisualPinball.Unity
 		}
 
 		internal bool Sample(ref NativeColliders colliders, int id, in ColliderHeader header, ref PhysicsState state,
-			in BallState ball, float horizon, ref NativeParallelHashMap<int, float4x4> inverses)
+			in BallState ball, float horizon, ref NativeParallelHashMap<int, float4x4> inverses,
+			float3 offset = default, float3 velocity = default, byte rims = 0)
 		{
 			EffectiveRadius = ball.Radius;
 			var matrix = float4x4.identity;
-			var point = ball.Position;
-			var travel = ball.Velocity * horizon;
+			var point = ball.Position - offset;
+			var travel = (ball.Velocity - velocity) * horizon;
 			var local = !header.IsTransformed;
 			var scale = 1f;
 			var normalMatrix = float3x3.identity;
@@ -147,7 +148,7 @@ namespace VisualPinball.Unity
 				EffectiveRadius /= scale;
 				normalMatrix = math.transpose(new float3x3(inverse.c0.xyz, inverse.c1.xyz, inverse.c2.xyz));
 			}
-			if (!SampleLocal(ref colliders, id, in header, ref state, point, travel, ball.Radius / scale)) return false;
+			if (!SampleLocal(ref colliders, id, in header, ref state, point, travel, ball.Radius / scale, rims)) return false;
 			if (local) {
 				// Convert the tangent plane back to world VP units. With
 				// nonuniform scale the distance depends on its direction.
@@ -165,7 +166,7 @@ namespace VisualPinball.Unity
 			return true;
 		}
 
-		private bool SampleLocal(ref NativeColliders colliders, int id, in ColliderHeader header, ref PhysicsState state, float3 p, float3 travel, float radius)
+		private bool SampleLocal(ref NativeColliders colliders, int id, in ColliderHeader header, ref PhysicsState state, float3 p, float3 travel, float radius, byte rims)
 		{
 			switch (header.Type) {
 				case ColliderType.Plane: {
@@ -185,9 +186,16 @@ namespace VisualPinball.Unity
 					// face test the projection at arrival, not at the start of the sweep.
 					if (!colliders.IsKinematic && header.IsTransformed && Gap > 0.001f && Gap > -math.dot(travel, Normal) + 0.001f) return false;
 					var q = p + travel * Arrival(travel);
-					return math.dot(math.cross(tri.Rgv1 - a, q - a), Normal) <= 0
+					if (math.dot(math.cross(tri.Rgv1 - a, q - a), Normal) <= 0
 						&& math.dot(math.cross(tri.Rgv2 - tri.Rgv1, q - tri.Rgv1), Normal) <= 0
-						&& math.dot(math.cross(a - tri.Rgv2, q - tri.Rgv2), Normal) <= 0;
+						&& math.dot(math.cross(a - tri.Rgv2, q - tri.Rgv2), Normal) <= 0) return true;
+					// The contact disk can reach a crease before its centre is
+					// on this face. Keep the intersected part for SoftCut.
+					if (rims == 0 || Gap >= 0 || Gap <= -radius || colliders.IsKinematic || !header.IsTransformed
+						|| header.ItemType == ItemType.HitTarget || header.ItemType == ItemType.Rubber) return false;
+					return (rims & 1) != 0 && Touches(p, a, tri.Rgv1, radius)
+						|| (rims & 2) != 0 && Touches(p, tri.Rgv1, tri.Rgv2, radius)
+						|| (rims & 4) != 0 && Touches(p, tri.Rgv2, a, radius);
 				}
 				case ColliderType.LineSlingShot: {
 					ref var line = ref colliders.LineSlingShot(id);
@@ -241,6 +249,13 @@ namespace VisualPinball.Unity
 				default:
 					return false;
 			}
+		}
+
+		private static bool Touches(float3 p, float3 a, float3 b, float r)
+		{
+			var e = b - a;
+			var t = math.saturate(math.dot(p - a, e) / math.max(1e-12f, math.lengthsq(e)));
+			return math.lengthsq(p - a - t * e) < r * r;
 		}
 
 		// Test the infinite cylinder first. The centre can move past

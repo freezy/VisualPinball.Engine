@@ -22,12 +22,16 @@ namespace VisualPinball.Unity
 	{
 		internal KickerStaticState Static;
 		internal KickerCollisionState Collision;
+		internal UnifiedCup Cup;
+		internal bool UnifiedZone;
 		internal ColliderMeshData CollisionMesh;
 
 		public KickerState(KickerStaticState @static, KickerCollisionState collision, ColliderMeshData collisionMesh)
 		{
 			Static = @static;
 			Collision = collision;
+			Cup = default;
+			UnifiedZone = false;
 			CollisionMesh = collisionMesh;
 		}
 

@@ -1,0 +1,382 @@
+// Visual Pinball Engine
+// Copyright (C) 2026 freezy and VPE Team
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+using System;
+using Unity.Collections;
+using Unity.Mathematics;
+using VisualPinball.Unity.Collections;
+
+namespace VisualPinball.Unity
+{
+	// SoftCut + DentSet in SI, with kH factored out. Differentiate the
+	// overlap integrals and the shared elastic displacement with respect
+	// to the ball centre. No perturbed probes or per-probe heap allocation.
+	internal struct UnifiedDents : IDisposable
+	{
+		internal struct Scalar
+		{
+			internal double Value;
+			internal double3 Gradient;
+			internal Scalar(double v, double3 g) { Value = v; Gradient = g; }
+			public static implicit operator Scalar(double v) => new Scalar(v, 0);
+			public static Scalar operator +(Scalar a, Scalar b) => new Scalar(a.Value + b.Value, a.Gradient + b.Gradient);
+			public static Scalar operator -(Scalar a, Scalar b) => new Scalar(a.Value - b.Value, a.Gradient - b.Gradient);
+			public static Scalar operator *(Scalar a, Scalar b) => new Scalar(a.Value * b.Value, a.Value * b.Gradient + b.Value * a.Gradient);
+			public static Scalar operator /(Scalar a, Scalar b)
+			{
+				var q = a.Value / b.Value;
+				return new Scalar(q, (a.Gradient - q * b.Gradient) / b.Value);
+			}
+			internal Scalar Root()
+			{
+				var s = math.sqrt(math.max(0, Value));
+				return new Scalar(s, s > 0 ? Gradient * (0.5 / s) : 0);
+			}
+		}
+
+		internal struct Dent
+		{
+			internal double3 Normal;
+			internal Scalar Depth, Elastic, Volume, Energy, Load;
+			internal double3 Centre;
+			internal double3x3 Derivative;
+			internal int First, Count, Region, Component;
+		}
+
+		private struct Cut
+		{
+			internal double3 Inward, Origin;
+			internal Scalar Offset;
+		}
+
+		internal NativeList<Dent> Faces;
+		private NativeList<Cut> _cuts;
+		private NativeList<Scalar> _coupling;
+
+		internal UnifiedDents(Allocator allocator)
+		{
+			Faces = new NativeList<Dent>(8, allocator);
+			_cuts = new NativeList<Cut>(16, allocator);
+			_coupling = new NativeList<Scalar>(64, allocator);
+		}
+
+		public void Dispose()
+		{
+			if (Faces.IsCreated) Faces.Dispose();
+			if (_cuts.IsCreated) _cuts.Dispose();
+			if (_coupling.IsCreated) _coupling.Dispose();
+		}
+
+		internal void Clear()
+		{
+			Faces.Clear();
+			_cuts.Clear();
+		}
+
+		internal void Add(double3 n, double d, int region)
+		{
+			Faces.Add(new Dent { Normal = n, Depth = new Scalar(d, -n), First = _cuts.Length, Region = region, Component = Faces.Length });
+		}
+
+		private static Scalar Offset(in Dent f, double3 inward, double u, double radius)
+		{
+			var h = radius - f.Depth;
+			var x = new Scalar(u, inward);
+			return math.sqrt(2 * radius) * x / (h + (h * h + x * x).Root()).Root();
+		}
+
+		internal void Clip(double3 inward, double3 offsetFromEdge, double radius)
+		{
+			ref var f = ref Faces.GetElementAsRef(Faces.Length - 1);
+			var offset = Offset(in f, inward, math.dot(inward, offsetFromEdge), radius);
+			if (offset.Value >= math.sqrt(2 * radius * f.Depth.Value)) return;
+			for (var k = f.First; k < _cuts.Length; k++) {
+				if (math.dot(_cuts[k].Inward, inward) > 0.99999999) return;
+			}
+			_cuts.Add(new Cut { Inward = inward, Origin = offsetFromEdge, Offset = offset });
+			f.Count++;
+		}
+
+		// Exact integrals over a circular segment, normalised to the
+		// uncut Hertz patch. The first moment is in unit disk coordinates.
+		private static void Segment(Scalar q, bool geometry, out Scalar energy, out Scalar load, out Scalar volume, out Scalar moment)
+		{
+			if (math.abs(q.Value) >= 1) {
+				energy = load = volume = q.Value > 0 ? 1 : 0;
+				moment = 0;
+				return;
+			}
+			var x = q.Value;
+			var y = 1 - x * x;
+			energy = new Scalar(0.5 + x * (8 + 4 * y + 3 * y * y) / 16, 0.9375 * y * y * q.Gradient);
+			load = new Scalar(0.5 + x * (2 + y) / 4, 0.75 * y * q.Gradient);
+			if (!geometry) {
+				volume = moment = 0;
+				return;
+			}
+			var s = math.sqrt(y);
+			volume = new Scalar(0.5 + (math.asin(x) + x * s * (3 + 2 * y) / 3) / math.PI_DBL,
+				8 * s * y / (3 * math.PI_DBL) * q.Gradient);
+			moment = new Scalar(8 * y * y * s / (15 * math.PI_DBL), -8 * x * s * y / (3 * math.PI_DBL) * q.Gradient);
+		}
+
+		// A vertex may constrain the disk from several directions. Integrate
+		// its clipped chords by the divergence theorem. Only a chord's own
+		// displacement contributes to the first variation of its area.
+		private void Polygon(in Dent f, Scalar rho, bool geometry, out Scalar energy, out Scalar load, out Scalar volume,
+			out double3 m, out double3x3 dm)
+		{
+			energy = load = volume = 0;
+			m = 0;
+			dm = default;
+			var arc = 0.0;
+			var active = 0;
+			for (var i = f.First; i < f.First + f.Count; i++) {
+				var cut = _cuts[i];
+				var q = cut.Offset / rho;
+				var x = q.Value;
+				if (x >= 1) continue;
+				if (x <= -1) {
+					energy = load = volume = 0;
+					return;
+				}
+				active++;
+				var t = cut.Inward;
+				var axis = math.cross(f.Normal, t);
+				var w = math.sqrt(1 - x * x);
+				var lo = -w;
+				var hi = w;
+				for (var j = f.First; j < f.First + f.Count; j++) {
+					if (j == i) continue;
+					var b = _cuts[j];
+					var a = math.dot(b.Inward, axis);
+					var d = x * math.dot(t, b.Inward) - b.Offset.Value / rho.Value;
+					if (a > 1e-12) lo = math.max(lo, d / a);
+					else if (a < -1e-12) hi = math.min(hi, d / a);
+					else if (d > 0) hi = lo;
+				}
+				if (hi <= lo) continue;
+				// The disk boundary runs counterclockwise from each lower
+				// endpoint on the circle to the first entering cut.
+				if (lo == -w) {
+					var a = -x * t + lo * axis;
+					var span = 2 * math.PI_DBL;
+					for (var j = f.First; j < f.First + f.Count; j++) {
+						var b = _cuts[j];
+						var u = b.Offset.Value / rho.Value;
+						if (math.abs(u) >= 1) continue;
+						var end = -u * b.Inward + math.sqrt(1 - u * u) * math.cross(f.Normal, b.Inward);
+						var angle = math.atan2(math.dot(f.Normal, math.cross(a, end)), math.dot(a, end));
+						span = math.min(span, angle < 0 ? angle + 2 * math.PI_DBL : angle);
+					}
+					arc += span;
+				}
+				// Gauss-Legendre on the smooth radial primitives. Factoring
+				// 1 - s^5 keeps the kernel regular at the disk centre.
+				var half = 0.5 * (hi - lo);
+				for (var j = 0; j < 8; j++) {
+					var k = j >> 1;
+					var p = k == 0 ? 0.18343464249565 : k == 1 ? 0.52553240991633 : k == 2 ? 0.79666647741363 : 0.96028985649754;
+					var weight = k == 0 ? 0.36268378337836 : k == 1 ? 0.31370664587789 : k == 2 ? 0.22238103445337 : 0.10122853629038;
+					var y = lo + half * (1 + ((j & 1) == 0 ? -p : p));
+					var g = math.max(0, 1 - x * x - y * y);
+					var s = math.sqrt(g);
+					var dl = half * weight / (2 * math.PI_DBL);
+					var v = dl * q.Gradient;
+					load.Value += dl * x * (s + 1 / (1 + s));
+					load.Gradient += 3 * s * v;
+					energy.Value += dl * x * (s + 1 / (1 + s) + g * s);
+					energy.Gradient += 5 * g * s * v;
+					if (!geometry) continue;
+					volume.Value += dl * x * (1 + g);
+					volume.Gradient += 4 * g * v;
+					m += dl * g * g * t;
+					dm += UnifiedPatch.Outer(-x * t + y * axis, 4 * g * v);
+				}
+			}
+			var fraction = active == 0 ? 1 : arc / (2 * math.PI_DBL);
+			load.Value += fraction;
+			energy.Value += fraction;
+			volume.Value += fraction;
+		}
+
+		private void Measure(ref Dent f, double radius, bool geometry)
+		{
+			var e = f.Elastic;
+			if (e.Value <= 0) {
+				f.Load = f.Energy = 0;
+				return;
+			}
+			var root = e.Root();
+			var rho = math.sqrt(2 * radius) * root;
+			Scalar energy = 1, load = 1, volume = 1;
+			double3 m = 0;
+			var dm = default(double3x3);
+			if (f.Count == 1) {
+				var cut = _cuts[f.First];
+				Segment(cut.Offset / rho, geometry, out energy, out load, out volume, out var moment);
+				if (geometry) {
+					m = moment.Value * cut.Inward;
+					dm = UnifiedPatch.Outer(cut.Inward, moment.Gradient);
+				}
+			} else if (f.Count > 1) {
+				Polygon(in f, rho, geometry, out energy, out load, out volume, out m, out dm);
+			}
+			f.Energy = 0.4 * e * e * root * energy;
+			f.Load = e * root * load;
+			if (!geometry) return;
+			f.Volume = volume;
+			f.Centre = (e.Value - radius) * f.Normal;
+			f.Derivative = UnifiedPatch.Outer(f.Normal, e.Gradient);
+			if (volume.Value <= 1e-12 || f.Count == 0) return;
+			var scale = rho / volume;
+			f.Centre += scale.Value * m;
+			f.Derivative += scale.Value * dm + UnifiedPatch.Outer(m, scale.Gradient);
+		}
+
+		// Use the projected cuts of the neighbouring face for V(a -> b).
+		// For a single common crease this is exactly the complement.
+		private Scalar Fraction(in Dent a, in Dent b, double radius)
+		{
+			if (a.Count == 1 && b.Count == 1 && math.dot(_cuts[a.First].Inward, _cuts[b.First].Inward) < 0) return a.Volume;
+			var other = a;
+			other.First = _cuts.Length;
+			other.Count = 0;
+			for (var k = b.First; k < b.First + b.Count; k++) {
+				var t = _cuts[k].Inward;
+				var edge = math.cross(b.Normal, t);
+				var dir = math.normalizesafe(math.cross(a.Normal, edge));
+				if (math.lengthsq(dir) == 0) continue;
+				if (math.dot(dir, t) < 0) dir = -dir;
+				var u = math.dot(_cuts[k].Origin, dir);
+				var offset = Offset(in a, dir, u, radius);
+				_cuts.Add(new Cut { Inward = dir, Offset = offset });
+				other.Count++;
+			}
+			Measure(ref other, radius, true);
+			_cuts.ResizeUninitialized(other.First);
+			return a.Volume / (a.Volume + other.Volume);
+		}
+
+		private Scalar Coupling(in Dent a, in Dent b, double radius)
+		{
+			var d = a.Centre - b.Centre;
+			var r = math.length(d);
+			if (r < 1e-12 || a.Volume.Value <= 1e-12 || b.Volume.Value <= 1e-12) return 0;
+			Scalar fade = 1;
+			if (a.Count > 0 && b.Count > 0 && a.Component == b.Component) {
+				fade = Fraction(in a, in b, radius) + Fraction(in b, in a, radius) - 1;
+			}
+			return (4 * math.sqrt(radius) / (3 * math.PI_DBL)) * fade /
+				new Scalar(r, math.mul(d / r, a.Derivative - b.Derivative));
+		}
+
+		private bool Linked(in Dent a, in Dent b)
+		{
+			for (var i = a.First; i < a.First + a.Count; i++) {
+				var axis = math.cross(a.Normal, _cuts[i].Inward);
+				for (var j = b.First; j < b.First + b.Count; j++) {
+					var other = math.cross(b.Normal, _cuts[j].Inward);
+					if (math.abs(math.dot(axis, other)) >= 0.9999999
+						&& math.lengthsq(math.cross(axis, _cuts[i].Origin - _cuts[j].Origin)) < 1e-14) return true;
+				}
+			}
+			return false;
+		}
+
+		// e_i = d_i - sum(phi_ij P_j). Solve the usual two-face case
+		// with its 2x2 Newton step, and use block relaxation at vertices.
+		internal bool Solve(double radius)
+		{
+			var count = Faces.Length;
+			for (var i = 0; i < count; i++) {
+				ref var f = ref Faces.GetElementAsRef(i);
+				f.Elastic = f.Depth;
+				Measure(ref f, radius, true);
+			}
+			if (count < 2) return true;
+			for (var i = 0; i < count; i++) {
+				for (var j = i + 1; j < count; j++) {
+					ref var a = ref Faces.GetElementAsRef(i);
+					ref var b = ref Faces.GetElementAsRef(j);
+					if (a.Component == b.Component || !Linked(in a, in b)) continue;
+					var previous = b.Component;
+					for (var k = 0; k < count; k++) {
+						ref var face = ref Faces.GetElementAsRef(k);
+						if (face.Component == previous) face.Component = a.Component;
+					}
+				}
+			}
+			_coupling.ResizeUninitialized(count * count);
+			for (var i = 0; i < count; i++) {
+				for (var j = i + 1; j < count; j++) {
+					var value = Coupling(in Faces.GetElementAsRef(i), in Faces.GetElementAsRef(j), radius);
+					_coupling[i * count + j] = _coupling[j * count + i] = value;
+				}
+			}
+			for (var pass = 0; pass < 24; pass++) {
+				double change = 0;
+				if (count == 2) {
+					ref var a = ref Faces.GetElementAsRef(0);
+					ref var b = ref Faces.GetElementAsRef(1);
+					var phi = _coupling[1];
+					var ra = a.Depth - a.Elastic - phi * b.Load;
+					var rb = b.Depth - b.Elastic - phi * a.Load;
+					var x = phi.Value * Stiffness(in a, radius);
+					var y = phi.Value * Stiffness(in b, radius);
+					var det = 1 - x * y;
+					if (det <= 1e-8) return false;
+					var da = (ra - y * rb) / det;
+					var db = (rb - x * ra) / det;
+					a.Elastic += da;
+					b.Elastic += db;
+					change = math.max(Norm(da), Norm(db));
+					Measure(ref a, radius, false);
+					Measure(ref b, radius, false);
+				} else {
+					for (var i = 0; i < count; i++) {
+						ref var f = ref Faces.GetElementAsRef(i);
+						var e = f.Depth;
+						for (var j = 0; j < count; j++) {
+							if (i != j) e -= _coupling[i * count + j] * Faces[j].Load;
+						}
+						change = math.max(change, Norm(e - f.Elastic));
+						f.Elastic = e;
+						Measure(ref f, radius, false);
+					}
+				}
+				if (change > 1e-13) continue;
+				for (var i = 0; i < count; i++) {
+					ref var f = ref Faces.GetElementAsRef(i);
+					f.Energy += 0.5 * f.Load * (f.Depth - f.Elastic);
+				}
+				return true;
+			}
+			return false;
+		}
+
+		private static double Norm(Scalar a) => math.max(math.abs(a.Value), 1e-4 * math.cmax(math.abs(a.Gradient)));
+
+		private double Stiffness(in Dent f, double radius)
+		{
+			if (f.Elastic.Value <= 0) return 0;
+			var k = 1.5 * math.sqrt(f.Elastic.Value);
+			if (f.Count == 0) return k;
+			var q = _cuts[f.First].Offset.Value / math.sqrt(2 * radius * f.Elastic.Value);
+			return k * math.saturate(0.5 + 0.5 * q);
+		}
+	}
+}

@@ -40,6 +40,14 @@ namespace VisualPinball.Unity
 			velocity.InitialSpeed = speedPull;
 		}
 
+		internal static void Fire(float startPos, ref PlungerState rod, bool unified)
+		{
+			// Repeated coil edges during release must not reset the rod to
+			// the start of its stroke or cancel the momentum of its fork.
+			if (unified && UnifiedPlunger.Released(in rod)) return;
+			Fire(startPos, ref rod.Velocity, ref rod.Movement, in rod.Static);
+		}
+
 		public static void Fire(float startPos, ref PlungerVelocityState velocity, ref PlungerMovementState movement, in PlungerStaticState staticState)
 		{
 			// cancel any pull force

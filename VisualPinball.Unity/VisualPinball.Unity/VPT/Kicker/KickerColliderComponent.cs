@@ -51,6 +51,9 @@ namespace VisualPinball.Unity
 		[Tooltip("Use a better collision model. Currently disabled.")]
 		public bool LegacyMode = true;
 
+		[Tooltip("Use a physical System 7 cup and lifting arm on the playfield. Requires unified physics and a stationary kicker.")]
+		public bool PhysicalCup;
+
 		[Tooltip("Z-Position of the ball when locked in the kicker.")]
 		public float BallZOffset = -25f;
 

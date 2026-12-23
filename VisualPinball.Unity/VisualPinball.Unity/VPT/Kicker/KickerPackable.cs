@@ -73,6 +73,7 @@ namespace VisualPinball.Unity
 		public bool FallThrough;
 		public bool FallIn;
 		public bool LegacyMode;
+		public bool PhysicalCup;
 
 		public static byte[] Pack(KickerColliderComponent comp)
 		{
@@ -84,7 +85,8 @@ namespace VisualPinball.Unity
 				BallZOffset = comp.BallZOffset,
 				FallThrough = comp.FallThrough,
 				FallIn = comp.FallIn,
-				LegacyMode = comp.LegacyMode
+				LegacyMode = comp.LegacyMode,
+				PhysicalCup = comp.PhysicalCup
 			});
 		}
 
@@ -99,6 +101,7 @@ namespace VisualPinball.Unity
 			comp.FallThrough = data.FallThrough;
 			comp.FallIn = data.FallIn;
 			comp.LegacyMode = data.LegacyMode;
+			comp.PhysicalCup = data.PhysicalCup;
 		}
 	}
 }

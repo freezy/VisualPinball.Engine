@@ -19,7 +19,9 @@ namespace VisualPinball.Unity
 	public enum MagnetForceProfile
 	{
 		VpxCompatible = 0,
-		Physical = 1
+		Physical = 1,
+		AirCore = 2,
+		AirCoreWithStop = 3
 	}
 
 	public enum MagnetType
