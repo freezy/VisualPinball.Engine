@@ -386,6 +386,40 @@ namespace VisualPinball.Unity
 			}
 		}
 
+		// A failed group can move a ball outside the original candidate set.
+		// Probe the proposed centre before querying devices. Only constrain
+		// motion into a wall, so an existing overlap can still be relieved.
+		private void LimitRecovery(ref PhysicsState state, ref NativeColliders colliders, in NativeOctree<int> tree,
+			ref NativeParallelHashSet<int> overlaps, int index, in BallState trial, float3 shift, ref float fraction)
+		{
+			ref var cache = ref _unified.BroadPhase;
+			var range = cache.Query(index, in trial, 0, 0, in tree, ref colliders, ref state, ref overlaps,
+				ref _sortedColliders, ref _unified.Slings, ref _unified.Previous, ref Counters);
+			_sortedColliders.Clear();
+			ref var inverses = ref (colliders.IsKinematic ? ref cache.KinematicInverses : ref cache.StaticInverses);
+			for (var j = 0; j < range.Count; j++) {
+				var id = cache.Candidates[range.Start + j].Id;
+				ref var header = ref colliders.GetHeader(id);
+				if (!UnifiedGeometry.Owns(in header) || state.DisabledCollisionItems.Contains(header.ItemId)) continue;
+				if (header.ItemType == ItemType.Rubber || header.Type == ColliderType.Flipper
+					|| header.ItemType == ItemType.HitTarget || state.HasDropTargetState(id, ref colliders)) continue;
+				if (colliders.IsKinematic && !header.IsTransformed) cache.KinematicDirty = true;
+				var sample = new UnifiedGeometry();
+				if (!sample.Sample(ref colliders, id, in header, ref state, in trial, 0, ref inverses)
+					|| sample.Gap >= 0) continue;
+				var closing = -math.dot(shift, sample.Normal);
+				if (closing <= 1e-6f) continue;
+				var point = trial.Position - trial.Radius * sample.Normal;
+				if (header.ItemType == ItemType.Playfield && sample.Normal.z > 0.99999f && _unified.Zones.Cups.Length > 0
+					&& InCupHole(ref state, point - sample.Gap * sample.Normal)) continue;
+				fraction = math.min(fraction, math.max(0, 1 + sample.Gap / closing));
+				ref var body = ref _unified.Balls.GetElementAsRef(index);
+				var surface = colliders.IsKinematic ? state.GetKinematicVelocityAt(header.ItemId, point) : float3.zero;
+				var speed = math.dot(body.Velocity - (double3)surface * Speed, (double3)sample.Normal);
+				if (speed < 0) body.Velocity -= speed * (double3)sample.Normal;
+			}
+		}
+
 		private float SweepRecovery(ref PhysicsState state, float dt, ref bool devices, ref float staticCounts,
 			ref NativeParallelHashSet<int> overlaps, in NativeOctree<int> kinematicOctree)
 		{
@@ -398,7 +432,17 @@ namespace VisualPinball.Unity
 					if (_contacts[j].BallId == ball.Id) _contacts.RemoveAt(j);
 				}
 				var trial = ball;
-				trial.Position += (float3)(_unified.ProjectionShifts[i] / Length);
+				ref var correction = ref _unified.ProjectionShifts.GetElementAsRef(i);
+				var shift = (float3)(correction / Length);
+				if (math.lengthsq(shift) > 1e-12f) {
+					trial.Position += shift;
+					var fraction = 1f;
+					LimitRecovery(ref state, ref state.Colliders, in state.Octree, ref overlaps, i, in trial, shift, ref fraction);
+					if (state.KinematicColliders.Length != 0)
+						LimitRecovery(ref state, ref state.KinematicColliders, in kinematicOctree, ref overlaps, i, in trial, shift, ref fraction);
+					correction *= fraction;
+					trial.Position = ball.Position + (float3)(correction / Length);
+				}
 				trial.Velocity = (float3)(body.Velocity / Speed);
 				trial.CollisionEvent.ClearCollider(dt);
 				var horizon = dt;
@@ -406,7 +450,7 @@ namespace VisualPinball.Unity
 				if (state.KinematicColliders.Length != 0)
 					devices |= CollectSurfaces(ref state, ref state.KinematicColliders, in kinematicOctree, ref overlaps, ref trial, i, dt, ref horizon, true);
 				ball.CollisionEvent = trial.CollisionEvent;
-				ApplyStaticTime(ref horizon, ref staticCounts, in trial);
+				if (dt > 0) ApplyStaticTime(ref horizon, ref staticCounts, in trial);
 				earliest = math.min(earliest, horizon);
 			}
 			return earliest;
@@ -434,6 +478,7 @@ namespace VisualPinball.Unity
 					if (dt > 0) continue;
 					// Resolve immediate hits without applying a full step of gravity.
 					ProjectContacts(ref state, 0, true);
+					SweepRecovery(ref state, 0, ref devices, ref staticCounts, ref overlaps, in kinematicOctree);
 					break;
 				}
 				if (dt <= 1e-7f) {
