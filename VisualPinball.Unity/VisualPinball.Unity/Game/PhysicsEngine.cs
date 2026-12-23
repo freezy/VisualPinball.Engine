@@ -1043,6 +1043,7 @@ namespace VisualPinball.Unity
 			using var enumerator = kickerStates.GetEnumerator();
 			while (enumerator.MoveNext()) {
 				ref var kicker = ref enumerator.Current.Value;
+				if (kicker.Cup.Carried == ballId) kicker.Cup.Carried = 0;
 				if (kicker.Collision.BallId == ballId) {
 					kicker.Collision.BallId = 0;
 				}

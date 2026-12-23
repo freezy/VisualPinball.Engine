@@ -85,6 +85,13 @@ namespace VisualPinball.Unity
 			}
 		}
 
+		// A disabled cup has a solid floor. Re-seat a scripted or
+		// pre-initialization capture when the physical hole is active.
+		internal void Park(ref BallState ball, bool enabled)
+		{
+			ball.Position = Center + new float3(0, 0, ball.Radius - (enabled ? Seat : 0));
+		}
+
 		internal void Kick(ref BallState ball, float3 launch)
 		{
 			// A scripted second kick uses its direct launch velocity while
@@ -117,7 +124,13 @@ namespace VisualPinball.Unity
 			if (!enabled) {
 				if (Carried != 0 && state.Balls.TryGetEntryIndex(Carried, out var carriedEntry)) {
 					ref var lifting = ref state.Balls.GetValueByEntryIndex(carriedEntry);
-					lifting.IsFrozen = lifting.OnCupArm = false;
+					if (lifting.OnCupArm) {
+						// The kick was already acknowledged. Finish it directly,
+						// above the floor that now covers the hole.
+						lifting.IsFrozen = lifting.OnCupArm = false;
+						lifting.Position.z = math.max(lifting.Position.z, Center.z + lifting.Radius);
+						lifting.Velocity = _launch;
+					}
 				}
 				Carried = 0;
 				// Explicitly created balls may be parked for a later scripted
@@ -126,7 +139,7 @@ namespace VisualPinball.Unity
 					|| !state.Balls.GetValueByEntryIndex(parked).IsFrozen) collision.BallId = 0;
 			}
 			if (Carried != 0) {
-				if (!state.Balls.TryGetEntryIndex(Carried, out var entry)) {
+				if (!state.Balls.TryGetEntryIndex(Carried, out var entry) || !state.Balls.GetValueByEntryIndex(entry).OnCupArm) {
 					Carried = 0;
 				} else {
 					ref var held = ref state.Balls.GetValueByEntryIndex(entry);
@@ -143,6 +156,7 @@ namespace VisualPinball.Unity
 			}
 			for (var i = 0; i < bodies.Length; i++) {
 				ref var ball = ref state.Balls.GetValueByEntryIndex(bodies[i].Entry);
+				if (collision.BallId == ball.Id && ball.IsFrozen && !ball.OnCupArm) Park(ref ball, enabled);
 				var delta = ball.Position - Center;
 				var was = state.InsideOfs.IsInsideOf(item, ball.Id);
 				var now = enabled && math.lengthsq(delta.xy) < Hole * Hole && delta.z >= 0 &&

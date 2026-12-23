@@ -1039,6 +1039,55 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void ParkedBallFollowsTheCupSeatWhenEnabled()
+		{
+			using var rig = new Rig(cup: true, gravity: 0);
+			rig.Context.DisabledCollisionItems.Ref.Add(10);
+			rig.Put(new float3(0, 0, 25));
+			var b = rig.Ball();
+			b.IsFrozen = true;
+			var k = rig.Context.KickerStates.Ref[10];
+			k.Collision.BallId = b.Id;
+			rig.Context.KickerStates.Ref[10] = k;
+			rig.Context.BallStates.Ref[1] = b;
+			rig.Run(1);
+			Assert.That(rig.Ball().Position.z, Is.EqualTo(25));
+			rig.Context.DisabledCollisionItems.Ref.Remove(10);
+			rig.Run(1);
+			Assert.That(rig.Ball().IsFrozen, Is.True);
+			Assert.That(rig.Ball().Position.z, Is.EqualTo(25 - UnifiedCup.Seat).Within(0.001));
+		}
+
+		[TestCase(true)]
+		[TestCase(false)]
+		public void InterruptedLiftReleasesOnlyItsOriginalBall(bool removed)
+		{
+			using var rig = new Rig(cup: true, gravity: 0);
+			rig.Put(new float3(0, 0, 25 - UnifiedCup.Seat));
+			var b = rig.Ball();
+			var k = rig.Context.KickerStates.Ref[10];
+			var launch = new float3(0, -12, 12);
+			k.Cup.Kick(ref b, launch);
+			rig.Context.KickerStates.Ref[10] = k;
+			rig.Context.BallStates.Ref[1] = b;
+			rig.Run(1);
+			Assert.That(rig.Ball().OnCupArm, Is.True);
+			if (removed) {
+				PhysicsEngine.ReleaseDestroyedBallFromKickers(1, rig.Context.KickerStates.Ref);
+				Assert.That(rig.Context.KickerStates.Ref[10].Cup.Carried, Is.Zero);
+				rig.Put(new float3(100, 0, 25));
+			} else {
+				rig.Context.DisabledCollisionItems.Ref.Add(10);
+			}
+			rig.Run(1);
+			Assert.That(rig.Ball().OnCupArm, Is.False);
+			Assert.That(rig.Ball().IsFrozen, Is.False);
+			Assert.That(rig.Ball().Velocity, Is.EqualTo(removed ? float3.zero : launch));
+			Assert.That(rig.Ball().Position.z, Is.GreaterThanOrEqualTo(25));
+			Assert.That(rig.Context.KickerStates.Ref[10].Cup.Carried, Is.Zero);
+		}
+
+		[Test]
 		public void SecondKickDoesNotStrandTheFirstBall()
 		{
 			using var rig = new Rig(cup: true, gravity: 0);
