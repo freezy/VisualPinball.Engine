@@ -95,13 +95,13 @@ namespace VisualPinball.Unity
 			}
 		}
 
-		internal Range Query(int index, in BallState ball, float dt, float remaining, in NativeOctree<int> tree,
+		internal ref Range Query(int index, in BallState ball, float dt, float remaining, in NativeOctree<int> tree,
 			ref NativeColliders colliders, ref PhysicsState state, ref NativeParallelHashSet<int> overlaps,
 			ref NativeList<int> sorted, ref NativeList<UnifiedSling> slings, ref NativeList<UnifiedContact> previous, ref PhysicsCounters counters)
 		{
 			var moving = colliders.IsKinematic && !state.KinematicItemsOutOfOctree.IsEmpty;
 			ref var range = ref _ranges.GetElementAsRef(2 * index + (colliders.IsKinematic ? 1 : 0));
-			if (!moving && range.Version == Version && range.Covers(in ball, dt)) return range;
+			if (!moving && range.Version == Version && range.Covers(in ball, dt)) return ref range;
 
 			// Moving-item inflation depends on angular velocity at this ball's
 			// current position. Recompute it instead of keeping a stale reach.
@@ -163,7 +163,7 @@ namespace VisualPinball.Unity
 				Candidates.ResizeUninitialized(range.Start + range.Capacity);
 			}
 			for (var i = 0; i < range.Count; i++) Candidates[range.Start + i] = new Candidate { Id = sorted[i] };
-			return range;
+			return ref range;
 		}
 	}
 }
