@@ -149,6 +149,7 @@ namespace VisualPinball.Unity
 		private static readonly ProfilerMarker PerfMarkerUnifiedPlungerDrive = new("Unified.Plunger.Drive");
 		private static readonly ProfilerMarker PerfMarkerUnifiedBandRoute = new("Unified.Band.Route");
 		private static readonly ProfilerMarker PerfMarkerUnifiedBandSample = new("Unified.Band.Sample");
+		private static readonly ProfilerMarker PerfMarkerUnifiedSlingFree = new("Unified.Sling.Free");
 		private static readonly ProfilerMarker PerfMarkerUnifiedPublish = new("Unified.PublishContacts");
 
 		private UnifiedWorkspace _unified;
@@ -731,11 +732,14 @@ namespace VisualPinball.Unity
 					}
 				}
 			}
-			for (var i = 0; i < slings.Length; i++) {
-				ref var plate = ref slings.GetElementAsRef(i);
-				if (!plate.Active || Predicted(0, i + 1)) continue;
-				var steps = (int)math.ceil(dt * 50);
-				for (var k = 0; k < steps; k++) plate.Free(dt * 0.01 / steps);
+			if (slings.Length > 0) {
+				using (PerfMarkerUnifiedSlingFree.Auto()) {
+					for (var i = 0; i < slings.Length; i++) {
+						ref var plate = ref slings.GetElementAsRef(i);
+						if (!plate.Active || Predicted(0, i + 1)) continue;
+						plate.FreeSpan(dt * 0.01, (int)math.ceil(dt * 50));
+					}
+				}
 			}
 			for (var j = 0; j < _unified.Discs.Length; j++) {
 				var disc = _unified.Discs[j];
@@ -1079,7 +1083,8 @@ namespace VisualPinball.Unity
 					var r = ball.Radius * Length + plate.Radius;
 					band = new UnifiedBand {
 						Span = plate.Span, Station = sample.Station * plate.Span, Radius = r, StartSlice = r,
-						Tension = plate.Tension, EA = plate.EA, Posts = plate.Posts, Tangent = sample.Axis,
+						Tension = plate.Tension, EA = plate.EA, HalfSqrtEAOverT = plate.HalfSqrtEAOverT,
+						Posts = plate.Posts, Tangent = sample.Axis,
 						Up = math.cross((double3)sample.Axis, contact.Normal)
 					};
 					CollectPlate(ref contact, ref band, slot, ref dt);

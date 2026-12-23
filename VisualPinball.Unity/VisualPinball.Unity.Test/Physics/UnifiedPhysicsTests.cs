@@ -1204,6 +1204,23 @@ namespace VisualPinball.Unity.Test
 			Assert.That(driven.Movement.Bore.Stretch, Is.EqualTo(step.Accepted.Stretch).Within(1e-12));
 		}
 
+		[Test]
+		public void SlingFreeSpanMatchesSteppedFree()
+		{
+			var a = default(UnifiedSling);
+			a.Configure(0.14, 0.07, 0.003, new double2(0.01), 47.5);
+			a.Switch(0.002, false);
+			var b = a;
+			// Drive through fire, stop hold (fast path), pulse end mid-span, return, and rest decay.
+			for (var step = 0; step < 180; step++) {
+				a.FreeSpan(0.001, 5);
+				for (var k = 0; k < 5; k++) b.Free(0.0002);
+				Assert.That(a.Angle, Is.EqualTo(b.Angle).Within(1e-6));
+				Assert.That(a.Rate, Is.EqualTo(b.Rate).Within(1e-3));
+				Assert.That(a.Current, Is.EqualTo(b.Current).Within(1e-4));
+			}
+		}
+
 		private static void Power(Rig rig, bool on)
 		{
 			var bat = rig.Context.FlipperStates.Ref[3];
