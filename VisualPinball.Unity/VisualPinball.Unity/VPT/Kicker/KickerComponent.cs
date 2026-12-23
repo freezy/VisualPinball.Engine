@@ -293,6 +293,7 @@ namespace VisualPinball.Unity
 				collComp.HitHeight = srcCollComp.HitHeight;
 				collComp.FallThrough = srcCollComp.FallThrough;
 				collComp.LegacyMode = srcCollComp.LegacyMode;
+				collComp.PhysicalCup = srcCollComp.PhysicalCup;
 			}
 		}
 
@@ -317,6 +318,8 @@ namespace VisualPinball.Unity
 					HitAccuracy = colliderComponent.HitAccuracy,
 					Scatter = colliderComponent.Scatter,
 					LegacyMode = colliderComponent.LegacyMode,
+					PhysicalCup = colliderComponent.PhysicalCup,
+					Orientation = Orientation,
 					ZLow = position.z
 				} : default;
 

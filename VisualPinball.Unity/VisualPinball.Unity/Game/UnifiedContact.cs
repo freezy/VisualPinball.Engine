@@ -267,8 +267,8 @@ namespace VisualPinball.Unity
 	{
 		internal int A, B, BallId, OtherId, ColliderId, ItemId;
 		internal bool Kinematic, Bat, BatBase, Rod, Continuing, Used;
-		internal bool Hinge, Spinner, Ring, Skirt, Disc;
-		internal bool Linear => Rod || Ring || Plate;
+		internal bool Hinge, Spinner, Ring, Skirt, Disc, Wire, Cap, Blade;
+		internal bool Linear => Rod || Ring || Plate || Cap || Blade;
 		internal bool Rotating => Bat || Hinge || Disc;
 		internal double StartLinearSpeed;
 		internal int SlingIndex;
@@ -277,6 +277,7 @@ namespace VisualPinball.Unity
 		internal bool Plate;
 		internal double3 Normal, SurfaceVelocity, Lever, Axis;
 		internal double Depth, IncomingSpeed, InverseDriveMass, StartOmega;
+		internal double MeshGradient;
 		private double _zero;
 		internal UnifiedContactLaw Law;
 		internal UnifiedContactLaw.Start Start;
@@ -310,6 +311,10 @@ namespace VisualPinball.Unity
 			double mass, double tangentMass, double radius, double h, ref UnifiedFrictionEdge edge)
 		{
 			var load = Law.Load(in Start, Depth, end, mass, h);
+			if (MeshGradient > 0) {
+				load.Normal *= MeshGradient;
+				load.Slope *= MeshGradient;
+			}
 			var response = new UnifiedResponse();
 			LoadImpulse = h * load.Normal;
 			Patch = Initial;

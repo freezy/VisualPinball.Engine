@@ -29,6 +29,7 @@ namespace VisualPinball.Unity
 	{
 		// Optional output for the static collider builder, owned by its caller.
 		internal NativeParallelHashMap<int, UnifiedBandGeometry> Bands;
+		internal NativeParallelHashMap<int, UnifiedWire> Wires;
 		internal bool Unified => Bands.IsCreated && !IsKinematic;
 		internal NativeList<UnifiedBandSegment> BandSegments;
 		internal NativeList<CircleCollider> CircleColliders;
@@ -58,6 +59,7 @@ namespace VisualPinball.Unity
 		public ColliderReference(ref NativeParallelHashMap<int, float4x4> nonTransformableColliderTransforms, Allocator allocator, bool isKinematic = false)
 		{
 			Bands = default;
+			Wires = default;
 			BandSegments = default;
 			CircleColliders = new NativeList<CircleCollider>(allocator);
 			FlipperColliders = new NativeList<FlipperCollider>(allocator);

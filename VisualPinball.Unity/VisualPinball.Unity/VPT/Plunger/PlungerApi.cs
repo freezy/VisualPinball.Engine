@@ -148,7 +148,7 @@ namespace VisualPinball.Unity
 
 				// check for an auto plunger
 				if (startPositionOverride.HasValue) {
-					PlungerCommands.Fire(startPositionOverride.Value, ref plungerState.Velocity, ref plungerState.Movement, in plungerState.Static);
+					PlungerCommands.Fire(startPositionOverride.Value, ref plungerState, state.UseUnifiedPhysics);
 				} else if (isAutoPlunger) {
 					// Auto Plunger - this models a "Launch Ball" button or a
 					// ROM-controlled launcher, rather than a player-operated
@@ -157,12 +157,12 @@ namespace VisualPinball.Unity
 					// is constant (modulo some mechanical randomness).  Simulate
 					// this by triggering a release from the maximum retracted
 					// position.
-					PlungerCommands.Fire(1f, ref plungerState.Velocity, ref plungerState.Movement, in plungerState.Static);
+					PlungerCommands.Fire(1f, ref plungerState, state.UseUnifiedPhysics);
 				} else {
 					// Regular plunger - trigger a release from the current
 					// position, using the keyboard firing strength.
 					var pos = (plungerState.Movement.Position - plungerState.Static.FrameEnd) / (plungerState.Static.FrameStart - plungerState.Static.FrameEnd);
-					PlungerCommands.Fire(pos, ref plungerState.Velocity, ref plungerState.Movement, in plungerState.Static);
+					PlungerCommands.Fire(pos, ref plungerState, state.UseUnifiedPhysics);
 				}
 			});
 		}

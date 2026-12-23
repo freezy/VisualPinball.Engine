@@ -23,6 +23,8 @@ namespace VisualPinball.Unity
 		internal readonly int AnimatedItemId;
 		internal TriggerStaticState Static;
 		internal TriggerMovementState Movement;
+		internal bool Wire;
+		internal UnifiedCap Cap;
 		internal TriggerAnimationState Animation;
 		internal FlipperCorrectionState FlipperCorrection;
 
@@ -34,6 +36,8 @@ namespace VisualPinball.Unity
 			AnimatedItemId = animatedItemId;
 			Static = @static;
 			Movement = movement;
+			Wire = false;
+			Cap = default;
 			Animation = animation;
 			FlipperCorrection = default;
 		}
@@ -46,6 +50,8 @@ namespace VisualPinball.Unity
 			AnimatedItemId = 0;
 			Static = @static;
 			Movement = default;
+			Wire = false;
+			Cap = default;
 			Animation = default;
 			FlipperCorrection = flipperCorrection;
 		}

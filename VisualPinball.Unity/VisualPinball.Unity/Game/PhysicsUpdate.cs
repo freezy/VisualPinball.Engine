@@ -208,6 +208,7 @@ namespace VisualPinball.Unity
 				#endregion
 
 				// primary physics loop
+				if (cycle.UseUnifiedPhysics) cycle.BeginDrops(ref state, env.TimeMsec);
 				cycle.Simulate(ref state, ref overlappingColliders, ref kinematicOctree, physicsDiffTime, env.CurPhysicsFrameTime);
 
 				// ball trail, keep old pos of balls
@@ -315,7 +316,8 @@ namespace VisualPinball.Unity
 			}
 
 			// drop target
-			using (var enumerator = state.DropTargetStates.GetEnumerator()) {
+			if (!state.UseUnifiedPhysics) {
+				using var enumerator = state.DropTargetStates.GetEnumerator();
 				while (enumerator.MoveNext()) {
 					ref var dropTargetState = ref enumerator.Current.Value;
 					DropTargetAnimation.Update(enumerator.Current.Key, ref dropTargetState.Animation, in dropTargetState.Static, ref state);
@@ -342,6 +344,7 @@ namespace VisualPinball.Unity
 			using (var enumerator = state.TriggerStates.GetEnumerator()) {
 				while (enumerator.MoveNext()) {
 					ref var triggerState = ref enumerator.Current.Value;
+					if (triggerState.Wire || triggerState.Cap.Ready) continue;
 					TriggerAnimation.Update(ref triggerState.Animation, ref triggerState.Movement, in triggerState.Static, animationDeltaTimeMs);
 				}
 			}
