@@ -1448,7 +1448,7 @@ namespace VisualPinball.Unity
 				rate = part.Movement.AngleSpeed;
 				min = part.Static.AngleMin;
 				max = part.Static.AngleMax;
-				CollectHingeSides(ref part.Hinge, in line, in ball, index, id, item, true, angle, rate, min, max, false, ref dt);
+				CollectHingeSides(ref part.Hinge, in line, in ball, index, id, item, true, angle, rate, min, max, false, recoverySweep, ref dt);
 			} else {
 				ref var part = ref state.GateStates.GetValueByRef(item);
 				angle = part.Movement.Angle;
@@ -1456,12 +1456,12 @@ namespace VisualPinball.Unity
 				min = part.Static.TwoWay ? -part.Static.AngleMax : part.Static.AngleMin;
 				max = part.Static.AngleMax;
 				forced = part.Movement.ForcedMove || part.Movement.IsLifting;
-				CollectHingeSides(ref part.Hinge, in line, in ball, index, id, item, false, angle, rate, min, max, forced, ref dt);
+				CollectHingeSides(ref part.Hinge, in line, in ball, index, id, item, false, angle, rate, min, max, forced, recoverySweep, ref dt);
 			}
 		}
 
 		private void CollectHingeSides(ref UnifiedHinge hinge, in LineCollider line, in BallState ball,
-			int index, int id, int item, bool spinner, float angle, float rate, float min, float max, bool forced, ref float dt)
+			int index, int id, int item, bool spinner, float angle, float rate, float min, float max, bool forced, bool recoverySweep, ref float dt)
 		{
 			if (!hinge.Ready) {
 				var axis = line.V2 - line.V1;

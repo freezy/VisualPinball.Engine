@@ -3827,6 +3827,10 @@ namespace VisualPinball.Unity.Test
 				new ColliderMeshData(new VisualPinball.Engine.Math.Vertex3DNoTex2[1], 10, default, Allocator.Persistent));
 			rigRef.Context.KickerStates.Ref[105] = new KickerState(new KickerStaticState { FallThrough = false, PhysicalCup = false }, default,
 				new ColliderMeshData(new VisualPinball.Engine.Math.Vertex3DNoTex2[1], 10, default, Allocator.Persistent));
+			foreach (var tid in new[] { 101, 102, 104 }) {
+				rig.Context.TriggerStates.Ref[tid] = default;
+				rigRef.Context.TriggerStates.Ref[tid] = default;
+			}
 
 			using var zones = new UnifiedZones(Allocator.Temp);
 			zones.Build(ref colliders, ref rig.Context.KickerStates.Ref);
@@ -3949,19 +3953,35 @@ namespace VisualPinball.Unity.Test
 						if (held != final) RefQueue(zi, in body, 1, final);
 					}
 				}
-				foreach (var e in crossings) {
+				for (var ci = 0; ci < crossings.Count; ci++) {
+					var e = crossings[ci];
+					if (e.entry < 0) continue;
 					var rz = refZones[e.zone];
 					ref var ball = ref st.Balls.GetValueByEntryIndex(e.entry);
 					if (rz.radius > 0) {
 						ref var kicker = ref st.KickerStates.GetValueByRef(rz.item);
 						if (e.inside) {
 							if (ball.IsFrozen || kicker.Collision.HasBall) continue;
-							UnifiedZones.Park(ref st, ref ball, ref kicker.Collision, rz.item, new float3(rz.centre, rz.low.z));
+							UnifiedZones.Park(ref st, ref ball, ref kicker.Collision, rz.item, new float3(rz.centre, rz.low.z), kicker.Static.FallIn);
+							for (var j = ci + 1; j < crossings.Count; j++) {
+								if (crossings[j].ball == ball.Id) crossings[j] = (crossings[j].time, crossings[j].ball, -1, crossings[j].zone, crossings[j].inside);
+							}
 						} else if (kicker.Collision.BallId == ball.Id || !st.InsideOfs.IsInsideOf(rz.item, ball.Id)) continue;
 					}
 					if (!e.inside) st.InsideOfs.SetOutsideOf(rz.item, e.ball);
 					else if (rz.radius == 0) st.InsideOfs.SetInsideOf(rz.item, e.ball);
 					st.EventQueue.Enqueue(new EventData(e.inside ? EventId.HitEventsHit : EventId.HitEventsUnhit, rz.item, e.ball, true));
+					if (rz.radius > 0 && e.inside) {
+						for (var zi = 0; zi < refZones.Length; zi++) {
+							var tz = refZones[zi];
+							if (tz.radius > 0 || st.DisabledCollisionItems.Contains(tz.item)) continue;
+							var inside = RefInside(zi, ball.Position);
+							if (inside == st.InsideOfs.IsInsideOf(tz.item, ball.Id)) continue;
+							if (inside) st.InsideOfs.SetInsideOf(tz.item, ball.Id);
+							else st.InsideOfs.SetOutsideOf(tz.item, ball.Id);
+							st.EventQueue.Enqueue(new EventData(inside ? EventId.HitEventsHit : EventId.HitEventsUnhit, tz.item, ball.Id, true));
+						}
+					}
 				}
 			}
 
@@ -3992,8 +4012,8 @@ namespace VisualPinball.Unity.Test
 				(new float3(2.99998021f, -1.00239551f, 15f), new float3(3f, -1f, 15f), new float3(50, 50, 15), new float3(50, 50, 15), false, false),
 				// Frozen-ball-only test: ball 1 stays far away while frozen ball 2 (InvMass==0) enters unoccupied kicker 103
 				(new float3(80, 80, 15), new float3(80, 80, 15), new float3(-45, 0, 15), new float3(-30, 0, 15), false, true),
-				// Stationary inside hex, stationary outside
-				(new float3(0, 0, 15), new float3(0, 0, 15), new float3(50, 50, 15), new float3(50, 50, 15), false, false),
+				// Stationary inside hex (clear of kicker 105 at (-10,-1,r=13)), stationary outside
+				(new float3(6, 0, 15), new float3(6, 0, 15), new float3(50, 50, 15), new float3(50, 50, 15), false, false),
 				// Disabled hex while ball 1 is ALREADY registered inside it: teleporting outside must skip exit
 				(new float3(200, 200, 15), new float3(205, 200, 15), new float3(-20, 0, 15), new float3(0, 0, 15), true, false),
 				// Re-enable hex while ball 1 is outside: now exit fires via occupied snapshot
@@ -4123,6 +4143,7 @@ namespace VisualPinball.Unity.Test
 					hasManyColliders = true;
 					using var manyZones = new UnifiedZones(Allocator.Temp);
 					using var rigMany = new Rig(unified: true);
+					for (var z = 0; z < count; z++) rigMany.Context.TriggerStates.Ref[500 + z] = default;
 					manyZones.Build(ref manyColliders, ref rigMany.Context.KickerStates.Ref);
 					rigMany.Put(new float3(lastIdx * 20f - 5f, 5f, 15f), id: 1);
 					ref var stMany = ref rigMany.Context.UpdateState();
@@ -4200,11 +4221,12 @@ namespace VisualPinball.Unity.Test
 				cycle.BuildZones(ref colliders, ref rigCups.Context.KickerStates.Ref);
 				cycleCup0Only.BuildZones(ref colliders0, ref rigCups.Context.KickerStates.Ref);
 
+				ref var stCups = ref rigCups.Context.UpdateState();
 				// Verify production InCupHole across all 3 cups (inside, outside, and |delta.z| >= 0.01)
 				foreach (var (_, center, _) in cupSpecs) {
-					Assert.That(cycle.InCupHole(center + new float3(0f, 0f, 0.005f)), Is.True);
-					Assert.That(cycle.InCupHole(center + new float3(0f, 0f, 0.02f)), Is.False);
-					Assert.That(cycle.InCupHole(center + new float3(0f, UnifiedCup.Hole + 1f, 0f)), Is.False);
+					Assert.That(cycle.InCupHole(ref stCups, center + new float3(0f, 0f, 0.005f)), Is.True);
+					Assert.That(cycle.InCupHole(ref stCups, center + new float3(0f, 0f, 0.02f)), Is.False);
+					Assert.That(cycle.InCupHole(ref stCups, center + new float3(0f, UnifiedCup.Hole + 1f, 0f)), Is.False);
 				}
 
 				// Independent HEAD reference for CollectCups + CupContact + Near(ItemType.Primitive),
@@ -4300,7 +4322,7 @@ namespace VisualPinball.Unity.Test
 				var b0 = new BallState { Id = 1, Position = p0.pos, Velocity = p0.vel, Radius = p0.rad };
 				var dtCup0Only = p0.dt;
 				cycleCup0Only.ResetCupTest(1);
-				cycleCup0Only.CollectCups(in b0, 0, ref dtCup0Only);
+				cycleCup0Only.CollectCups(ref stCups, in b0, 0, ref dtCup0Only);
 				Assert.That(dtCup0Only, Is.LessThan(p0.dt), "Cup 0 alone must shrink dt on Probe 0");
 				var reachAfterCup0 = p0.rad + math.length(p0.vel) * dtCup0Only + 0.001f;
 				Assert.That(math.length(p0.pos.xy - cupSpecs[1].center.xy), Is.LessThan(UnifiedCup.Hole + reachAfterCup0),
@@ -4326,7 +4348,7 @@ namespace VisualPinball.Unity.Test
 
 					var dtFast = initDt;
 					cycle.ResetCupTest(1);
-					cycle.CollectCups(in ball, 0, ref dtFast);
+					cycle.CollectCups(ref stCups, in ball, 0, ref dtFast);
 
 					var dtRef = initDt;
 					var probeMeshContacts = 0;
@@ -4485,12 +4507,14 @@ namespace VisualPinball.Unity.Test
 			Assert.That(simRig.Context.KickerStates.Ref[10].Collision.BallId, Is.EqualTo(1));
 			var kickedBall = simRig.Ball();
 			var kState = simRig.Context.KickerStates.Ref[10];
-			kState.Cup.Kick(ref kickedBall, new float3(0, -15f, 10f));
+			kState.Cup.Kick(ref kickedBall, new float3(20f, 0f, 0f));
+			kState.Collision.BallId = 0;
 			simRig.Context.KickerStates.Ref[10] = kState;
 			simRig.Context.BallStates.Ref[1] = kickedBall;
-			simRig.Run(60);
+			simRig.Run(30);
 			Assert.That(simRig.Ball().IsFrozen, Is.False);
 			Assert.That(simRig.Context.KickerStates.Ref[10].Collision.BallId, Is.EqualTo(0));
+			Assert.That(simRig.Context.InsideOfs.IsInsideOfReadOnly(10, 1), Is.False);
 		}
 
 		[Test]

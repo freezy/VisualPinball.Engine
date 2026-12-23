@@ -127,18 +127,21 @@ namespace VisualPinball.Unity
 		// Keep the exposed boundary for crease matching. Each piece
 		// appends three consecutive cuts after that boundary.
 		internal void AddPiece(double3 a, double3 b, double3 c, double radius)
+			=> AddPiece(a, b, c, radius, math.sqrt(2 * radius));
+
+		internal void AddPiece(double3 a, double3 b, double3 c, double radius, double sqrt2R)
 		{
 			ref var f = ref Faces.GetElementAsRef(Faces.Length - 1);
-			PieceEdge(in f, a, b, radius);
-			PieceEdge(in f, b, c, radius);
-			PieceEdge(in f, c, a, radius);
+			PieceEdge(in f, a, b, radius, sqrt2R);
+			PieceEdge(in f, b, c, radius, sqrt2R);
+			PieceEdge(in f, c, a, radius, sqrt2R);
 			f.Pieces++;
 		}
 
-		private void PieceEdge(in Dent f, double3 a, double3 b, double radius)
+		private void PieceEdge(in Dent f, double3 a, double3 b, double radius, double sqrt2R)
 		{
 			var inward = math.normalizesafe(math.cross(a - b, f.Normal));
-			_cuts.Add(new Cut { Inward = inward, Origin = a, Offset = Offset(in f, inward, math.dot(inward, a), radius) });
+			_cuts.Add(new Cut { Inward = inward, Origin = a, Offset = Offset(in f, inward, math.dot(inward, a), radius, sqrt2R) });
 		}
 
 		// Exact integrals over a circular segment, normalised to the
