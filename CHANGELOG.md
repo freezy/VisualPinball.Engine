@@ -8,6 +8,8 @@ Built with Unity 6.5
 
 ### Added
 
+- Motion controllers expose a Moving event for motor sound loops. Wire rails, magnets and spring hinges can now emit collision sounds.
+
 - Table authors can tune flipper linkage play, stiffness and damping, lower stop stiffness and damping, and rubber modulus and damping in Unified Drives. Re-export tables with this version before playing.
 - Mesh contacts retain their clipped area when the coupled contact solve stalls, preventing excessive rebound at rail edges.
 - Balls stretching the same guided rubber span now share the cord tension in unified physics.
@@ -238,6 +240,9 @@ Built with Unity 6.5
 - The legacy VPX table patcher and its import option, including `IPatcher`, `PatcherManager`, the render-pipeline material-adapter APIs, and the `applyPatch` import parameters.
 
 ### Fixed
+
+- Moving platforms in unified physics can lift resting balls together without launching them or pushing them through closed gates.
+- Rolling sounds follow the ball when the Player is on an ancestor of the playfield.
 
 - Unified physics now keeps the ball supported across flat mesh seams where several short edges meet one long edge. It also detects contacts more consistently near the ends of wire segments.
 

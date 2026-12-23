@@ -419,6 +419,7 @@ namespace VisualPinball.Unity
 				RollingSurfaceId = RollingSoundComponent.SurfaceId(this, _colliderPhysicsMaterial),
 				Material = material,
 				HitThreshold = HitThreshold,
+				FireImpactEvents = GetComponent<CollisionSoundComponent>() != null,
 				FireEvents = true
 			};
 			colliders.Add(new CircleCollider(float2.zero, CylinderRadius, 0f, CylinderHeight, info),

@@ -3883,6 +3883,7 @@ namespace VisualPinball.Unity
 				RollingSurfaceId = RollingSoundComponent.SurfaceId(this, _physicsMaterial),
 				Material = material,
 				HitThreshold = 0f,
+				FireImpactEvents = GetComponent<CollisionSoundComponent>() != null,
 				FireEvents = false,
 			};
 			using var vertices = new NativeArray<Vector3>(_colliderMesh.vertices,
