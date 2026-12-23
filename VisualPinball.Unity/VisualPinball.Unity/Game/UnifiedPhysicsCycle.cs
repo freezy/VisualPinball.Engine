@@ -1187,8 +1187,8 @@ namespace VisualPinball.Unity
 					if (d.Model.Hinge.SwitchWire) {
 						ref var wire = ref _unified.Wires.GetValueByRef(d.ItemId);
 						wire.Hinge.Accept(in d);
+						wire.Press(_unified.Balls[d.Owner].Id);
 						if (!wire.Moving) {
-							wire.Owner = _unified.Balls[d.Owner].Id;
 							wire.Moving = true;
 							_unified.MovingWires.Add(d.ItemId);
 						}
