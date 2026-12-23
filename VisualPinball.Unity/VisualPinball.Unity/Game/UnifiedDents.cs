@@ -51,6 +51,7 @@ namespace VisualPinball.Unity
 		{
 			internal double3 Normal;
 			internal Scalar Depth, Elastic, Volume, Energy, Load;
+			internal double Root;
 			internal double3 Centre;
 			internal double3x3 Derivative;
 			internal int First, Count, Region, Component, Pieces;
@@ -91,18 +92,21 @@ namespace VisualPinball.Unity
 			Faces.Add(new Dent { Normal = n, Depth = new Scalar(d, -n), First = _cuts.Length, Region = region, Component = Faces.Length });
 		}
 
-		private static Scalar Offset(in Dent f, double3 inward, double u, double radius)
+		private static Scalar Offset(in Dent f, double3 inward, double u, double radius, double sqrt2R)
 		{
 			var h = radius - f.Depth;
 			var x = new Scalar(u, inward);
-			return math.sqrt(2 * radius) * x / (h + (h * h + x * x).Root()).Root();
+			return sqrt2R * x / (h + (h * h + x * x).Root()).Root();
 		}
 
 		internal void Clip(double3 inward, double3 offsetFromEdge, double radius)
+			=> Clip(inward, offsetFromEdge, radius, math.sqrt(2 * radius));
+
+		internal void Clip(double3 inward, double3 offsetFromEdge, double radius, double sqrt2R)
 		{
 			ref var f = ref Faces.GetElementAsRef(Faces.Length - 1);
-			var offset = Offset(in f, inward, math.dot(inward, offsetFromEdge), radius);
-			if (offset.Value >= math.sqrt(2 * radius * f.Depth.Value)) return;
+			var offset = Offset(in f, inward, math.dot(inward, offsetFromEdge), radius, sqrt2R);
+			if (offset.Value >= sqrt2R * math.sqrt(f.Depth.Value)) return;
 			for (var k = f.First; k < _cuts.Length; k++) {
 				if (math.dot(_cuts[k].Inward, inward) > 0.99999999) return;
 			}
@@ -171,7 +175,11 @@ namespace VisualPinball.Unity
 			dm = default;
 			var arc = 0.0;
 			var active = 0;
-			for (var i = f.First; i < f.First + f.Count; i++) {
+			var fEnd = f.First + f.Count;
+			var invRho = 1.0 / rho.Value;
+			const double twoPi = 2 * math.PI_DBL;
+			const double invTwoPi = 1.0 / twoPi;
+			for (var i = f.First; i < fEnd; i++) {
 				var cut = _cuts[i];
 				var q = cut.Offset / rho;
 				var x = q.Value;
@@ -183,14 +191,15 @@ namespace VisualPinball.Unity
 				active++;
 				var t = cut.Inward;
 				var axis = math.cross(f.Normal, t);
-				var w = math.sqrt(1 - x * x);
+				var x2 = x * x;
+				var w = math.sqrt(1 - x2);
 				var lo = -w;
 				var hi = w;
-				for (var j = f.First; j < f.First + f.Count; j++) {
+				for (var j = f.First; j < fEnd; j++) {
 					if (j == i) continue;
 					var b = _cuts[j];
 					var a = math.dot(b.Inward, axis);
-					var d = x * math.dot(t, b.Inward) - b.Offset.Value / rho.Value;
+					var d = x * math.dot(t, b.Inward) - b.Offset.Value * invRho;
 					if (a > 1e-12) lo = math.max(lo, d / a);
 					else if (a < -1e-12) hi = math.min(hi, d / a);
 					else if (d > 0) hi = lo;
@@ -200,55 +209,62 @@ namespace VisualPinball.Unity
 				// endpoint on the circle to the first entering cut.
 				if (lo == -w) {
 					var a = -x * t + lo * axis;
-					var span = 2 * math.PI_DBL;
-					for (var j = f.First; j < f.First + f.Count; j++) {
+					var span = twoPi;
+					for (var j = f.First; j < fEnd; j++) {
 						var b = _cuts[j];
-						var u = b.Offset.Value / rho.Value;
+						var u = j == i ? x : b.Offset.Value * invRho;
 						if (math.abs(u) >= 1) continue;
 						var end = -u * b.Inward + math.sqrt(1 - u * u) * math.cross(f.Normal, b.Inward);
 						var angle = math.atan2(math.dot(f.Normal, math.cross(a, end)), math.dot(a, end));
-						span = math.min(span, angle < 0 ? angle + 2 * math.PI_DBL : angle);
+						span = math.min(span, angle < 0 ? angle + twoPi : angle);
 					}
 					arc += span;
 				}
 				// Gauss-Legendre on the smooth radial primitives. Factoring
 				// 1 - s^5 keeps the kernel regular at the disk centre.
 				var half = 0.5 * (hi - lo);
+				var halfInvTwoPi = half * invTwoPi;
+				var midY = 0.5 * (lo + hi);
+				var oneMinusX2 = 1 - x2;
 				for (var j = 0; j < 8; j++) {
 					var k = j >> 1;
 					var p = k == 0 ? 0.18343464249565 : k == 1 ? 0.52553240991633 : k == 2 ? 0.79666647741363 : 0.96028985649754;
 					var weight = k == 0 ? 0.36268378337836 : k == 1 ? 0.31370664587789 : k == 2 ? 0.22238103445337 : 0.10122853629038;
-					var y = lo + half * (1 + ((j & 1) == 0 ? -p : p));
-					var g = math.max(0, 1 - x * x - y * y);
+					var y = midY + ((j & 1) == 0 ? -half * p : half * p);
+					var g = math.max(0, oneMinusX2 - y * y);
 					var s = math.sqrt(g);
-					var dl = half * weight / (2 * math.PI_DBL);
+					var dl = halfInvTwoPi * weight;
 					var v = dl * q.Gradient;
-					load.Value += dl * x * (s + 1 / (1 + s));
+					var dlx = dl * x;
+					var baseTerm = s + 1 / (1 + s);
+					load.Value += dlx * baseTerm;
 					load.Gradient += 3 * s * v;
-					energy.Value += dl * x * (s + 1 / (1 + s) + g * s);
+					energy.Value += dlx * (baseTerm + g * s);
 					energy.Gradient += 5 * g * s * v;
 					if (!geometry) continue;
-					volume.Value += dl * x * (1 + g);
+					volume.Value += dlx * (1 + g);
 					volume.Gradient += 4 * g * v;
 					m += dl * g * g * t;
 					dm += UnifiedPatch.Outer(-x * t + y * axis, 4 * g * v);
 				}
 			}
-			var fraction = active == 0 ? 1 : arc / (2 * math.PI_DBL);
+			var fraction = active == 0 ? 1 : arc * invTwoPi;
 			load.Value += fraction;
 			energy.Value += fraction;
 			volume.Value += fraction;
 		}
 
-		private void Measure(ref Dent f, double radius, bool geometry)
+		private void Measure(ref Dent f, double radius, double sqrt2R, bool geometry)
 		{
 			var e = f.Elastic;
 			if (e.Value <= 0) {
+				f.Root = 0;
 				f.Load = f.Energy = 0;
 				return;
 			}
 			var root = e.Root();
-			var rho = math.sqrt(2 * radius) * root;
+			f.Root = root.Value;
+			var rho = sqrt2R * root;
 			Scalar energy = 1, load = 1, volume = 1;
 			double3 m = 0;
 			var dm = default(double3x3);
@@ -287,7 +303,7 @@ namespace VisualPinball.Unity
 
 		// Use the projected cuts of the neighbouring face for V(a -> b).
 		// For a single common crease this is exactly the complement.
-		private Scalar Fraction(in Dent a, in Dent b, double radius)
+		private Scalar Fraction(in Dent a, in Dent b, double radius, double sqrt2R)
 		{
 			if (a.Pieces == 0 && b.Pieces == 0 && a.Count == 1 && b.Count == 1 && math.dot(_cuts[a.First].Inward, _cuts[b.First].Inward) < 0) return a.Volume;
 			var other = a;
@@ -304,25 +320,25 @@ namespace VisualPinball.Unity
 				}
 				if (math.dot(dir, t) < 0) dir = -dir;
 				var u = math.dot(_cuts[k].Origin, dir);
-				var offset = Offset(in a, dir, u, radius);
+				var offset = Offset(in a, dir, u, radius, sqrt2R);
 				_cuts.Add(new Cut { Inward = dir, Offset = offset });
 				if (k < b.First + b.Count) other.Count++;
 			}
-			Measure(ref other, radius, true);
+			Measure(ref other, radius, sqrt2R, true);
 			_cuts.ResizeUninitialized(other.First);
 			return a.Volume / (a.Volume + other.Volume);
 		}
 
-		private Scalar Coupling(in Dent a, in Dent b, double radius)
+		private Scalar Coupling(in Dent a, in Dent b, double radius, double sqrt2R, double couplingScale)
 		{
 			var d = a.Centre - b.Centre;
 			var r = math.length(d);
 			if (r < 1e-12 || a.Volume.Value <= 1e-12 || b.Volume.Value <= 1e-12) return 0;
 			Scalar fade = 1;
 			if (a.Count > 0 && b.Count > 0 && a.Component == b.Component) {
-				fade = Fraction(in a, in b, radius) + Fraction(in b, in a, radius) - 1;
+				fade = Fraction(in a, in b, radius, sqrt2R) + Fraction(in b, in a, radius, sqrt2R) - 1;
 			}
-			return (4 * math.sqrt(radius) / (3 * math.PI_DBL)) * fade /
+			return couplingScale * fade /
 				new Scalar(r, math.mul(d / r, a.Derivative - b.Derivative));
 		}
 
@@ -341,15 +357,18 @@ namespace VisualPinball.Unity
 
 		// e_i = d_i - sum(phi_ij P_j). Solve the usual two-face case
 		// with its 2x2 Newton step, and use block relaxation at vertices.
-		internal bool Solve(double radius)
+		internal bool Solve(double radius) => Solve(radius, math.sqrt(2 * radius));
+
+		internal bool Solve(double radius, double sqrt2R)
 		{
 			var count = Faces.Length;
+			var needGeometry = count >= 2;
 			for (var i = 0; i < count; i++) {
 				ref var f = ref Faces.GetElementAsRef(i);
 				f.Elastic = f.Depth;
-				Measure(ref f, radius, true);
+				Measure(ref f, radius, sqrt2R, needGeometry);
 			}
-			if (count < 2 || TryCouple(count, radius)) return true;
+			if (!needGeometry || TryCouple(count, radius, sqrt2R)) return true;
 
 			// A singular or stalled coupling solve can leave partial iterates.
 			// Keep each face clipped to its finite area. Substituting the full
@@ -357,12 +376,12 @@ namespace VisualPinball.Unity
 			for (var i = 0; i < count; i++) {
 				ref var f = ref Faces.GetElementAsRef(i);
 				f.Elastic = f.Depth;
-				Measure(ref f, radius, false);
+				Measure(ref f, radius, sqrt2R, false);
 			}
 			return false;
 		}
 
-		private bool TryCouple(int count, double radius)
+		private bool TryCouple(int count, double radius, double sqrt2R)
 		{
 			for (var i = 0; i < count; i++) {
 				for (var j = i + 1; j < count; j++) {
@@ -376,12 +395,17 @@ namespace VisualPinball.Unity
 					}
 				}
 			}
+			var couplingScale = 4 * math.sqrt(radius) / (3 * math.PI_DBL);
 			_coupling.ResizeUninitialized(count * count);
 			for (var i = 0; i < count; i++) {
 				for (var j = i + 1; j < count; j++) {
-					var value = Coupling(in Faces.GetElementAsRef(i), in Faces.GetElementAsRef(j), radius);
+					var value = Coupling(in Faces.GetElementAsRef(i), in Faces.GetElementAsRef(j), radius, sqrt2R, couplingScale);
 					_coupling[i * count + j] = _coupling[j * count + i] = value;
 				}
+			}
+			if (count == 2) {
+				var phi0 = _coupling[1];
+				if (phi0.Value == 0 && math.lengthsq(phi0.Gradient) == 0) return true;
 			}
 			for (var pass = 0; pass < 24; pass++) {
 				double change = 0;
@@ -391,8 +415,8 @@ namespace VisualPinball.Unity
 					var phi = _coupling[1];
 					var ra = a.Depth - a.Elastic - phi * b.Load;
 					var rb = b.Depth - b.Elastic - phi * a.Load;
-					var x = phi.Value * Stiffness(in a, radius);
-					var y = phi.Value * Stiffness(in b, radius);
+					var x = phi.Value * Stiffness(in a, sqrt2R);
+					var y = phi.Value * Stiffness(in b, sqrt2R);
 					var det = 1 - x * y;
 					if (det <= 1e-8) return false;
 					var da = (ra - y * rb) / det;
@@ -400,8 +424,8 @@ namespace VisualPinball.Unity
 					a.Elastic += da;
 					b.Elastic += db;
 					change = math.max(Norm(da), Norm(db));
-					Measure(ref a, radius, false);
-					Measure(ref b, radius, false);
+					Measure(ref a, radius, sqrt2R, false);
+					Measure(ref b, radius, sqrt2R, false);
 				} else {
 					for (var i = 0; i < count; i++) {
 						ref var f = ref Faces.GetElementAsRef(i);
@@ -411,7 +435,7 @@ namespace VisualPinball.Unity
 						}
 						change = math.max(change, Norm(e - f.Elastic));
 						f.Elastic = e;
-						Measure(ref f, radius, false);
+						Measure(ref f, radius, sqrt2R, false);
 					}
 				}
 				if (change > 1e-13) continue;
@@ -426,12 +450,12 @@ namespace VisualPinball.Unity
 
 		private static double Norm(Scalar a) => math.max(math.abs(a.Value), 1e-4 * math.cmax(math.abs(a.Gradient)));
 
-		private double Stiffness(in Dent f, double radius)
+		private double Stiffness(in Dent f, double sqrt2R)
 		{
-			if (f.Elastic.Value <= 0) return 0;
-			var k = 1.5 * math.sqrt(f.Elastic.Value);
+			if (f.Root <= 0) return 0;
+			var k = 1.5 * f.Root;
 			if (f.Count == 0) return k;
-			var q = _cuts[f.First].Offset.Value / math.sqrt(2 * radius * f.Elastic.Value);
+			var q = _cuts[f.First].Offset.Value / (sqrt2R * f.Root);
 			return k * math.saturate(0.5 + 0.5 * q);
 		}
 	}
