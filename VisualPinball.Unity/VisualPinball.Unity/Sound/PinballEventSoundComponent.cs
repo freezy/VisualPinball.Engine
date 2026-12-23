@@ -47,15 +47,21 @@ namespace VisualPinball.Unity
 		}
 		protected override void Subscribe(IPinballEventEmitter s) {
 			s.OnPinballEvent += OnEvent;
-			if (s is IPinballEventState state && state.TryGetEventState(EventName, out var current))
-				OnEvent(s, current);
+			if (s is IPinballEventState state && state.TryGetEventState(EventName, out var current)) {
+				// Resume a loop already in progress. A snapshot is not a new
+				// transition, so only arm a one-shot for the next change.
+				_active = Matches(current.Value);
+				if (_active && SoundAsset && SoundAsset.Loop)
+					StartSound();
+			}
 		}
 		protected override void Unsubscribe(IPinballEventEmitter s) => s.OnPinballEvent -= OnEvent;
+		private bool Matches(float value) => Comparison == SoundEventComparison.GreaterThan ? value > Threshold
+				: Comparison == SoundEventComparison.LessThan ? value < Threshold : value == Threshold;
 		protected override void OnEvent(object sender, PinballEventArgs e) {
 			if (e.Name != EventName)
 				return;
-			var active = Comparison == SoundEventComparison.GreaterThan ? e.Value > Threshold
-				: Comparison == SoundEventComparison.LessThan ? e.Value < Threshold : e.Value == Threshold;
+			var active = Matches(e.Value);
 			if (_active == active)
 				return;
 			_active = active;

@@ -301,6 +301,35 @@ namespace VisualPinball.Unity.Test
 			}
 		}
 
+		[TestCase(false, 0)]
+		[TestCase(true, 1)]
+		public void LateMotorSubscriberOnlyResumesLoops(bool loop, int initialStarts)
+		{
+			var obj = new GameObject("Motor subscription");
+			var asset = ScriptableObject.CreateInstance<SoundEffectAsset>();
+			try {
+				SetPrivateField(asset, "_loop", loop);
+				obj.AddComponent<MotionControllerComponent>();
+				var api = new MotionControllerApi(obj);
+				var sound = obj.AddComponent<MechanicalSoundTestListener>();
+				sound.SoundAsset = asset;
+				sound.EventName = MotionControllerComponent.MovingEvent;
+				sound.Comparison = SoundEventComparison.LessThan;
+				sound.Threshold = 0.5f;
+				Invoke(sound, "OnEnableAfterAfterAwake");
+				Assert.That(sound.Starts, Is.EqualTo(initialStarts), "initial rest is not a stop transition");
+				api.MoveTo(0.5f);
+				api.SnapTo(0);
+				Assert.That(sound.Starts, Is.EqualTo(initialStarts + 1), "a real stop must play");
+				Invoke(sound, "OnDisable");
+				Invoke(sound, "OnEnableAfterAfterAwake");
+				Assert.That(sound.Starts, Is.EqualTo(2 * initialStarts + 1));
+			} finally {
+				Object.DestroyImmediate(obj);
+				Object.DestroyImmediate(asset);
+			}
+		}
+
 		[Test]
 		public void MotorBindsUniquelyAndKeepsPredicateActiveAfterFinitePlayback() {
 			var obj = new GameObject("Motor");
