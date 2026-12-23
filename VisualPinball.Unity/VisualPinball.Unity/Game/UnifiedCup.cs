@@ -135,8 +135,17 @@ namespace VisualPinball.Unity
 				Carried = 0;
 				// Explicitly created balls may be parked for a later scripted
 				// kick even though the passive switch and hole are disabled.
-				if (!state.Balls.TryGetEntryIndex(collision.BallId, out var parked)
-					|| !state.Balls.GetValueByEntryIndex(parked).IsFrozen) collision.BallId = 0;
+				if (state.Balls.TryGetEntryIndex(collision.BallId, out var parked)) {
+					ref var seated = ref state.Balls.GetValueByEntryIndex(parked);
+					if (!seated.IsFrozen) {
+						// Restore support without snapping a rolling ball back to
+						// the centre or lowering a ball already above the floor.
+						seated.Position.z = math.max(seated.Position.z, Center.z + seated.Radius);
+						collision.BallId = 0;
+					}
+				} else {
+					collision.BallId = 0;
+				}
 			}
 			if (Carried != 0) {
 				if (!state.Balls.TryGetEntryIndex(Carried, out var entry) || !state.Balls.GetValueByEntryIndex(entry).OnCupArm) {

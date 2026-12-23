@@ -1036,6 +1036,8 @@ namespace VisualPinball.Unity.Test
 			rig.Run(2);
 			Assert.That(rig.Context.KickerStates.Ref[10].Collision.HasBall, Is.False);
 			Assert.That(rig.Context.InsideOfs.IsInsideOf(10, 1), Is.False);
+			Assert.That(rig.Ball().Position.z, Is.EqualTo(25).Within(0.1f));
+			Assert.That(rig.Ball().IsFrozen, Is.False);
 		}
 
 		[Test]
