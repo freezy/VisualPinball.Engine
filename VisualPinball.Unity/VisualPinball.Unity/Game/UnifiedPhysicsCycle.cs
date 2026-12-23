@@ -39,6 +39,7 @@ namespace VisualPinball.Unity
 		internal NativeList<Guess> Guesses;
 		internal NativeList<UnifiedBall> Balls;
 		internal NativeList<double3> ProjectionShifts;
+		internal NativeList<double4> RecoveryWalls;
 		internal NativeList<int> RollingOwners;
 		internal NativeList<UnifiedBandSegment> BandSegments;
 		internal NativeList<UnifiedBand> PreviousBands;
@@ -75,6 +76,7 @@ namespace VisualPinball.Unity
 			PreviousBands = new NativeList<UnifiedBand>(4, allocator);
 			Balls = new NativeList<UnifiedBall>(16, allocator);
 			ProjectionShifts = new NativeList<double3>(16, allocator);
+			RecoveryWalls = new NativeList<double4>(4, allocator);
 			RollingOwners = new NativeList<int>(32, allocator);
 			Flippers = new NativeList<UnifiedFlipper>(4, allocator);
 			Slings = new NativeList<UnifiedSling>(4, allocator);
@@ -103,6 +105,7 @@ namespace VisualPinball.Unity
 			if (Bands.IsCreated) Bands.Dispose();
 			if (Balls.IsCreated) Balls.Dispose();
 			if (ProjectionShifts.IsCreated) ProjectionShifts.Dispose();
+			if (RecoveryWalls.IsCreated) RecoveryWalls.Dispose();
 			if (RollingOwners.IsCreated) RollingOwners.Dispose();
 			if (Flippers.IsCreated) Flippers.Dispose();
 			if (Slings.IsCreated) Slings.Dispose();
@@ -416,11 +419,29 @@ namespace VisualPinball.Unity
 					fraction = math.min(fraction, math.max(0, 1 + sample.Gap / closing));
 					continue;
 				}
-				ref var body = ref _unified.Balls.GetElementAsRef(index);
 				var surface = colliders.IsKinematic ? state.GetKinematicVelocityAt(header.ItemId, point) : float3.zero;
-				var speed = math.dot(body.Velocity - (double3)surface * Speed, (double3)sample.Normal);
-				if (speed < 0) body.Velocity -= speed * (double3)sample.Normal;
+				var normal = math.normalize((double3)sample.Normal);
+				_unified.RecoveryWalls.Add(new double4(normal, math.dot((double3)surface * Speed, normal)));
 			}
+		}
+
+		// Successive projections onto non-orthogonal walls can undo an
+		// earlier correction. Iterate only the active planes and bound
+		// the work for incompatible moving surfaces.
+		internal static double3 ResolveWallVelocity(double3 velocity, in NativeList<double4> walls)
+		{
+			for (var pass = 0; pass < 32; pass++) {
+				var changed = false;
+				for (var j = 0; j < walls.Length; j++) {
+					var plane = walls[j];
+					var inward = plane.w - math.dot(velocity, plane.xyz);
+					if (inward <= 1e-9) continue;
+					velocity += inward * plane.xyz;
+					changed = true;
+				}
+				if (!changed || walls.Length < 2) break;
+			}
+			return velocity;
 		}
 
 		private float SweepRecovery(ref PhysicsState state, float dt, ref bool devices, ref float staticCounts,
@@ -442,6 +463,7 @@ namespace VisualPinball.Unity
 					// walls at the accepted centre can change the velocity.
 					var fraction = 1f;
 					trial.Position += shift;
+					_unified.RecoveryWalls.Clear();
 					for (var pass = 0; pass < 2; pass++) {
 						LimitRecovery(ref state, ref state.Colliders, in state.Octree, ref overlaps, i, in trial, shift, ref fraction, pass == 1);
 						if (state.KinematicColliders.Length != 0)
@@ -451,6 +473,7 @@ namespace VisualPinball.Unity
 							trial.Position = ball.Position + (float3)(correction / Length);
 						}
 					}
+					body.Velocity = ResolveWallVelocity(body.Velocity, in _unified.RecoveryWalls);
 				}
 				trial.Velocity = (float3)(body.Velocity / Speed);
 				trial.CollisionEvent.ClearCollider(dt);
@@ -459,7 +482,7 @@ namespace VisualPinball.Unity
 				if (state.KinematicColliders.Length != 0)
 					devices |= CollectSurfaces(ref state, ref state.KinematicColliders, in kinematicOctree, ref overlaps, ref trial, i, dt, ref horizon, true);
 				ball.CollisionEvent = trial.CollisionEvent;
-				if (dt > 0) ApplyStaticTime(ref horizon, ref staticCounts, in trial);
+				ApplyStaticTime(ref horizon, ref staticCounts, in trial);
 				earliest = math.min(earliest, horizon);
 			}
 			return earliest;
@@ -481,8 +504,14 @@ namespace VisualPinball.Unity
 					ProjectContacts(ref state, dt, true);
 					// A projected centre may now reach a device earlier. Retry all
 					// independent groups before committing any ball or drive motion.
-					var hit = SweepRecovery(ref state, dt, ref devices, ref staticCounts, ref overlaps, in kinematicOctree);
-					if (hit >= dt) break;
+					// Discard the short-hit charge with a rejected sweep. The
+					// replacement sweep (including an immediate hit) pays once.
+					var trialCounts = staticCounts;
+					var hit = SweepRecovery(ref state, dt, ref devices, ref trialCounts, ref overlaps, in kinematicOctree);
+					if (hit >= dt) {
+						staticCounts = trialCounts;
+						break;
+					}
 					requested = dt = hit;
 					if (dt > 0) continue;
 					// Resolve immediate hits without applying a full step of gravity.
