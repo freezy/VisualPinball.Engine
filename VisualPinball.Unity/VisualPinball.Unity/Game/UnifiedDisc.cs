@@ -147,11 +147,15 @@ namespace VisualPinball.Unity
 		{
 			ref var disc = ref table.Disc;
 			disc._shaft = pin;
-			disc._angle += 0.5 * h * (disc.Rate + end);
-			disc._angle -= (2 * math.PI) * math.floor(disc._angle / (2 * math.PI));
+			// This angle drives only the artwork. Keep it fixed while hidden
+			// so resuming the animation does not replay the shaft's travel.
+			if (table.VisualSpeedFactor > 0) {
+				disc._angle += 0.5 * h * (disc.Rate + end);
+				disc._angle -= (2 * math.PI) * math.floor(disc._angle / (2 * math.PI));
+				table.RotationAngle = (float)math.degrees(disc._angle);
+			}
 			disc.Rate = end;
 			table.Speed = (float)(end / disc._scale);
-			if (table.VisualSpeedFactor != 0) table.RotationAngle = (float)math.degrees(disc._angle);
 		}
 	}
 }

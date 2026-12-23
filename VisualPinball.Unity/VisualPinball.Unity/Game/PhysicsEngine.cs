@@ -1509,7 +1509,12 @@ namespace VisualPinball.Unity
 						UnityObjectId.Get(sling.SlingshotWall.gameObject), span.PathElementIndex,
 						span.ToPathCoordinate(sling.ArmContactPosition01), sling.ArmRestClearance,
 						sling.ArmTipTravel, sling.SelfWired ? sling.SelfWirePulseMs * 0.001 : 0);
-					if (!sling.HasUnifiedPlate) {
+					if (sling.HasUnifiedPlate) {
+						// Init may have driven an external coil before the cycle existed.
+						if (!sling.SelfWired && sling.SlingshotApi?.IsCoilEnergized == true) {
+							_ctx.PhysicsCycle.SetSlingActuator(UnityObjectId.Get(sling.gameObject), true);
+						}
+					} else {
 						Logger.Warn("Cannot bind the unified slingshot plate on {Name}. The coil only animates. Check the guided span, slingshot wall, clearance and travel.", sling.name);
 					}
 				}
