@@ -649,6 +649,19 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void RecoveryDoesNotSweepSensorsAlongThePushOut()
+		{
+			using var rig = new Rig(gravity: 0, floor: false, bat: 1, sensors: 8);
+			rig.Put(new float3(45, 0, 25));
+			rig.Run(1);
+			rig.Put(new float3(30, 0, 25), new float3(-1, 0, 0));
+			rig.Advance(3);
+			Assert.That(rig.Context.PhysicsCycle.UnifiedFailures, Is.EqualTo(1));
+			while (rig.Context.EventQueue.Ref.TryDequeue(out var e))
+				Assert.That(e.ItemId, Is.Not.EqualTo(50), "A push-out should skip the switch at x=35");
+		}
+
+		[Test]
 		public void RecoveryPreservesIndependentTargetHit()
 		{
 			using var rig = new Rig(gravity: 0, floor: false, bat: 1, drop: true);
@@ -1157,10 +1170,16 @@ namespace VisualPinball.Unity.Test
 			rig.AddMagnet(profile);
 			var magnet = rig.Context.MagnetStates.Ref[11];
 			magnet.IsEnabled = false;
+			magnet.FireImpactEvents = true;
 			rig.Context.MagnetStates.Ref[11] = magnet;
 			rig.Put(new float3(0, 0, -80), new float3(0, 0, 20));
 			rig.Run(100);
 			Assert.That(rig.Ball().Velocity.z < 0, Is.EqualTo(stopped));
+			var impacts = 0;
+			while (rig.Context.EventQueue.Ref.TryDequeue(out var e)) {
+				if (e.EventId == EventId.BallImpact && e.Impact.ItemId == 11) impacts++;
+			}
+			Assert.That(impacts, Is.EqualTo(stopped ? 1 : 0));
 			Assert.That(rig.Context.PhysicsCycle.UnifiedFailures, Is.Zero);
 		}
 

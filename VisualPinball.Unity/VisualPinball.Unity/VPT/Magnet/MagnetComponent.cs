@@ -289,6 +289,7 @@ namespace VisualPinball.Unity
 				IsKinematic = IsKinematic,
 				// three-dimensional magnets dispatch on MagnetType and never read Profile
 				Profile = profile,
+				FireImpactEvents = GetComponent<CollisionSoundComponent>() != null,
 				HeightRange = HeightRange,
 				MagnetType = MagnetType,
 				CoupleToHinge = validOwnedMode,

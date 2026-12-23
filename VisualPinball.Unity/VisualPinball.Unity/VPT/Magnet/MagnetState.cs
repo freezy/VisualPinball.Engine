@@ -44,6 +44,8 @@ namespace VisualPinball.Unity
 		internal MagnetForceProfile PreparedProfile;
 		internal bool UnifiedIron => PreparedProfile != MagnetForceProfile.VpxCompatible && Profile == PreparedProfile
 			&& MagnetType == MagnetType.Playfield && !IsKinematic && !CoupleToHinge && GrabRadius <= 0;
+		[MarshalAs(UnmanagedType.U1)]
+		internal bool FireImpactEvents;
 		internal float3 CoilAxis;
 		internal bool IsAirCore => Profile == MagnetForceProfile.AirCore || Profile == MagnetForceProfile.AirCoreWithStop;
 		[MarshalAs(UnmanagedType.U1)]
