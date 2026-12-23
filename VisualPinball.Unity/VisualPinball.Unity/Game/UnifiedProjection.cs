@@ -108,7 +108,9 @@ namespace VisualPinball.Unity
 					var speed = math.dot(c.Normal, a.Velocity - surface);
 					if (speed >= -1e-8) continue;
 					var magnitude = -speed / inverse;
-					c.LoadImpulse += magnitude;
+					// A speculative contact can constrain velocity across a
+					// positive gap. It cannot register a target hit or carry load.
+					if (depth >= 0) c.LoadImpulse += magnitude;
 					var impulse = c.Normal * magnitude;
 					a.Velocity += impulse * a.InvMass;
 					if (pair) b.Velocity -= impulse * b.InvMass;

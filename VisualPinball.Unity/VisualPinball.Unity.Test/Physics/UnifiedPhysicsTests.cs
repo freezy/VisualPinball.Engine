@@ -696,6 +696,32 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void RecoveryVelocitySatisfiesBothCornerWalls()
+		{
+			using var walls = new NativeList<double4>(2, Allocator.Temp);
+			var y = math.sqrt(0.75);
+			walls.Add(new double4(-0.5, -y, 0, 0));
+			walls.Add(new double4(-0.5, y, 0, 0));
+			var v = PhysicsCycle.ResolveWallVelocity(new double3(1, 0, 2), in walls);
+			for (var i = 0; i < walls.Length; i++)
+				Assert.That(math.dot(v, walls[i].xyz), Is.GreaterThanOrEqualTo(-1e-9));
+			Assert.That(v.z, Is.EqualTo(2));
+		}
+
+		[Test]
+		public void RecoveryDoesNotScoreAcrossATargetGap()
+		{
+			using var rig = new Rig(gravity: 0, floor: false, bat: 1, target: true);
+			rig.Put(new float3(45, 0, 25));
+			rig.Run(1);
+			rig.Put(new float3(25.0005f, 0, 25), new float3(-10, 0, 0));
+			rig.Advance(1);
+			Assert.That(rig.Context.PhysicsCycle.UnifiedFailures, Is.Positive);
+			while (rig.Context.EventQueue.Ref.TryDequeue(out var e))
+				Assert.That(e.ItemId, Is.Not.EqualTo(4));
+		}
+
+		[Test]
 		public void RecoverySplitsMotionAtNewHingeImpact()
 		{
 			using var rig = new Rig(gravity: 0, floor: false, bat: 1, recoveryHinge: true);
