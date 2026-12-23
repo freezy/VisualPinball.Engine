@@ -31,7 +31,7 @@ namespace VisualPinball.Unity
 		internal float3 Axis;
 		internal float EffectiveRadius;
 		internal bool Bat;
-		internal bool BatTop;
+		internal bool BatTop, BatBase;
 		internal float Station;
 
 		private bool Radial(float3 offset, float radius, float surfaceRadius = 0)
@@ -53,9 +53,10 @@ namespace VisualPinball.Unity
 		}
 
 		// Exact common tangent and circular end caps of the tapered bat.
-		private bool Flipper(in FlipperCollider bat, in FlipperState state, float3 point, float radius)
+		private bool Flipper(in FlipperCollider bat, in FlipperState state, float3 point, float3 travel, float radius)
 		{
-			if (point.z < bat.Bottom || point.z > bat.Top + radius) return false;
+			if (math.max(point.z, point.z + travel.z) < bat.Bottom
+				|| math.min(point.z, point.z + travel.z) > bat.Top + radius) return false;
 			Pivot = bat.Position;
 			Axis = new float3(0, 0, 1);
 			Bat = true;
@@ -72,6 +73,7 @@ namespace VisualPinball.Unity
 			var station = math.dot(delta, along) - math.abs(lateral) * taper / side;
 			float distance;
 			if (station <= 0 || station >= length) {
+				BatBase = station <= 0;
 				var cap = station <= 0 ? bat.BaseRadius : tip;
 				var offset = station <= 0 ? delta : delta - length * along;
 				distance = math.length(offset) - cap;
@@ -90,6 +92,7 @@ namespace VisualPinball.Unity
 			var rim = math.max(0, distance + (float)(0.0032 / UnifiedContactLaw.Length));
 			if (up >= 0 && rim * rim + up * up <= distance * distance + z * z) {
 				BatTop = true;
+				BatBase = false;
 				EffectiveRadius = radius;
 				var toward = rim * Normal + new float3(0, 0, up);
 				Normal = math.normalizesafe(toward, new float3(0, 0, 1));
@@ -129,6 +132,8 @@ namespace VisualPinball.Unity
 			var point = ball.Position;
 			var travel = ball.Velocity * horizon;
 			var local = !header.IsTransformed;
+			var scale = 1f;
+			var normalMatrix = float3x3.identity;
 			if (local) {
 				matrix = state.GetNonTransformableColliderMatrix(id, ref colliders);
 				if (!inverses.TryGetValue(header.ItemId, out var inverse)) {
@@ -137,10 +142,21 @@ namespace VisualPinball.Unity
 				}
 				point = math.transform(inverse, point);
 				travel = math.rotate(inverse, travel);
+				scale = math.length(matrix.c0.xyz);
+				if (!(scale > 1e-6f)) return false;
+				EffectiveRadius /= scale;
+				normalMatrix = math.transpose(new float3x3(inverse.c0.xyz, inverse.c1.xyz, inverse.c2.xyz));
 			}
-			if (!SampleLocal(ref colliders, id, in header, ref state, point, travel, ball.Radius)) return false;
+			if (!SampleLocal(ref colliders, id, in header, ref state, point, travel, ball.Radius / scale)) return false;
 			if (local) {
-				Normal = math.normalizesafe(math.rotate(matrix, Normal));
+				// Convert the tangent plane back to world VP units. With
+				// nonuniform scale the distance depends on its direction.
+				var n = math.mul(normalMatrix, Normal);
+				var length = math.length(n);
+				if (!(length > 1e-6f)) return false;
+				Normal = n / length;
+				Gap = (Gap + ball.Radius / scale) / length - ball.Radius;
+				EffectiveRadius *= scale;
 				if (Bat || header.Type == ColliderType.Plunger || header.Type == ColliderType.LineSlingShot) {
 					Pivot = math.transform(matrix, Pivot);
 					Axis = math.normalizesafe(math.rotate(matrix, Axis));
@@ -177,10 +193,11 @@ namespace VisualPinball.Unity
 					ref var line = ref colliders.LineSlingShot(id);
 					if (!Flat(new float3(p.xy - line.V1, 0), new float3(line.Normal, 0), radius)) return false;
 					var edge = line.V2 - line.V1;
-					var t = math.dot(p.xy - line.V1, edge) / math.max(1e-12f, math.lengthsq(edge));
+					var q = p + travel * Arrival(travel);
+					var t = math.dot(q.xy - line.V1, edge) / math.max(1e-12f, math.lengthsq(edge));
 					Station = t;
 					Axis = new float3(math.normalizesafe(edge), 0);
-					return t >= 0 && t <= 1 && p.z >= line.ZLow - radius * 0.5f && p.z <= line.ZHigh + radius * 0.5f;
+					return t >= 0 && t <= 1 && q.z >= line.ZLow - radius * 0.5f && q.z <= line.ZHigh + radius * 0.5f;
 				}
 				case ColliderType.Line: {
 					ref var line = ref colliders.Line(id);
@@ -201,12 +218,15 @@ namespace VisualPinball.Unity
 					return Radial(p - colliders.Point(id).P, radius);
 				case ColliderType.LineZ: {
 					ref var line = ref colliders.LineZ(id);
-					return p.z >= line.ZLow && p.z <= line.ZHigh && Radial(new float3(p.xy - line.XY, 0), radius);
+					if (!Radial(new float3(p.xy - line.XY, 0), radius)) return false;
+					var z = p.z + travel.z * Arrival(travel);
+					return z >= line.ZLow && z <= line.ZHigh;
 				}
 				case ColliderType.Circle: {
 					ref var circle = ref colliders.Circle(id);
-					return p.z >= circle.ZLow - 0.5f * radius && p.z <= circle.ZHigh + 0.5f * radius
-						&& Radial(new float3(p.xy - circle.Center, 0), radius, circle.Radius);
+					if (!Radial(new float3(p.xy - circle.Center, 0), radius, circle.Radius)) return false;
+					var z = p.z + travel.z * Arrival(travel);
+					return z >= circle.ZLow - 0.5f * radius && z <= circle.ZHigh + 0.5f * radius;
 				}
 				case ColliderType.Plunger: {
 					ref var rod = ref colliders.Plunger(id);
@@ -219,7 +239,7 @@ namespace VisualPinball.Unity
 					return Radial(p - center, radius, tip);
 				}
 				case ColliderType.Flipper:
-					return Flipper(in colliders.Flipper(id), in state.GetFlipperState(id, ref colliders), p, radius);
+					return Flipper(in colliders.Flipper(id), in state.GetFlipperState(id, ref colliders), p, travel, radius);
 				default:
 					return false;
 			}

@@ -81,6 +81,7 @@ namespace VisualPinball.Unity
 				PhysicsEngine.MutateState((ref PhysicsState state) => {
 					ref var bumperState = ref state.BumperStates.GetValueByRef(ItemId);
 					if (_unifiedJet) {
+						if (!bumperState.Jet.Ready) bumperState.Jet.Build(state.Colliders.Circle(switchColliderId).Radius * UnifiedContactLaw.Length);
 						bumperState.Jet.Fire();
 						return;
 					}

@@ -34,6 +34,7 @@ namespace VisualPinball.Unity.Test
 			private readonly GameObject _root = new GameObject("Unified solver test");
 			internal readonly PhysicsEngineContext Context;
 			internal readonly PhysicsEngine Engine;
+			internal readonly int RubberId;
 
 			internal Rig(bool unified = true, float gravity = 1.8f, bool floor = true, int bat = 0, bool target = false,
 				bool rod = false, bool? sling = null, bool guided = false, float slope = 0, int points = 0, bool curved = false,
@@ -168,7 +169,7 @@ namespace VisualPinball.Unity.Test
 					Context.Rolling = new RollingPhysicsState(8, 64, Allocator.Persistent);
 					Context.Colliders = new NativeColliders(ref colliders, Allocator.Persistent);
 					if (guided && sling.HasValue) {
-						var id = Context.Colliders.GetItemId(firstBand);
+						var id = RubberId = Context.Colliders.GetItemId(firstBand);
 						Assert.That(Context.PhysicsCycle.BindSling(ref Context.Colliders, id, 6, 0, 0.5f, 2, 18,
 							selfWired ? 0.020 : 0), Is.True);
 					}
@@ -726,7 +727,8 @@ namespace VisualPinball.Unity.Test
 			var plate = new UnifiedSling();
 			plate.Configure(0.11, 0.071, 0.003, new double2(0.01), 48);
 			var unit = UnifiedContactLaw.Length;
-			plate.FitTravel(2 * unit, 18 * unit);
+			Assert.That(plate.FitTravel(0, 0.0005), Is.False);
+			Assert.That(plate.FitTravel(2 * unit, 18 * unit), Is.True);
 			Assert.That(plate.Position / unit, Is.EqualTo(-2).Within(1e-6));
 			Assert.That(plate.Lift(math.PI / 9, out _) / unit, Is.EqualTo(16).Within(1e-6));
 			Assert.That(math.csum(plate.Corners) / 2, Is.EqualTo(0.071).Within(1e-9));
@@ -740,9 +742,8 @@ namespace VisualPinball.Unity.Test
 				using var rig = new Rig(gravity: 0, floor: false, sling: enabled, guided: true, selfWired: wired);
 				rig.Put(new float3(0, 32, 25), new float3(0, -6, 0));
 				rig.Run(5);
-				var state = rig.Context.SurfaceStates.Ref[6];
-				state.Slingshot.Actuator = command;
-				rig.Context.SurfaceStates.Ref[6] = state;
+				Assert.That(rig.Context.PhysicsCycle.SetSlingActuator(rig.RubberId, command), Is.True);
+				Assert.That(rig.Context.PhysicsCycle.SetSlingActuator(rig.RubberId + 1, !command), Is.False);
 				rig.Run(45);
 				var hits = 0;
 				while (rig.Context.EventQueue.Ref.TryDequeue(out var e)) {
@@ -875,6 +876,18 @@ namespace VisualPinball.Unity.Test
 			Height = height, Radius = (float)(0.0762 / UnifiedContactLaw.Length), MaxSpeed = 250,
 			SpinUp = 250, SpinDown = 62.5f, TargetSpeed = 250, MotorOn = true, VisualSpeedFactor = 6
 		};
+
+		[Test]
+		public void ZeroVisualSpeedLeavesTurntableArtStill()
+		{
+			var table = Turntable();
+			table.VisualSpeedFactor = 0;
+			table.RotationAngle = 42;
+			table.Disc.Configure(in table);
+			UnifiedDisc.Free(ref table, 0.001);
+			Assert.That(table.RotationAngle, Is.EqualTo(42));
+			Assert.That(math.isfinite(table.Speed), Is.True);
+		}
 
 		// DiscGroup::Part, 250 rpm motor, 1 s spin-up, 4 s coast.
 		[TestCase(100, 6.7845533974)]

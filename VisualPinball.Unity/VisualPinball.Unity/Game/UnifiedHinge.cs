@@ -142,8 +142,14 @@ namespace VisualPinball.Unity
 		}
 
 		internal void Advance(ref PhysicsState state, int id, ref float angle, ref float rate,
-			float min, float max, float dt)
+			float min, float max, float dt, bool twoWay = false)
 		{
+			if (!Spinner && min == max) {
+				angle = min;
+				rate = 0;
+				Coupled = false;
+				return;
+			}
 			var start = (double)rate * 100;
 			var h = dt * 0.01;
 			var next = start;
@@ -171,13 +177,13 @@ namespace VisualPinball.Unity
 				angle = high ? max : min;
 				if (high ? next > 0 : next < 0) {
 					if (math.abs(next) > 0.1) state.EventQueue.Enqueue(new EventData(
-						high ? EventId.LimitEventsEos : EventId.LimitEventsBos, id, (float)math.abs(math.degrees(next * 0.01))));
+						high || twoWay ? EventId.LimitEventsEos : EventId.LimitEventsBos, id, (float)math.abs(math.degrees(next * 0.01))));
 					next = math.abs(next) < 0.1 ? 0 : -next * UnifiedPlunger.StopRestitution(math.abs(next) * 0.005);
 					_pin = default;
 				}
 			}
 			rate = (float)(next * 0.01);
-			if (Spinner) {
+			if (Spinner && min == max) {
 				var closed = math.cos(angle) < -math.cos(math.radians(_switch ? 31f : 30f));
 				if (closed && !_switch) state.EventQueue.Enqueue(new EventData(EventId.SpinnerEventsSpin, id, true));
 				_switch = closed;

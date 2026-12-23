@@ -19,7 +19,6 @@ namespace VisualPinball.Unity
 	internal struct LineSlingshotState
 	{
 		public bool IsDisabled;
-		internal bool Actuator;
 		public float Threshold;
 	}
 }

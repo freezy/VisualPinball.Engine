@@ -349,7 +349,7 @@ namespace VisualPinball.Unity
 					if (state.UseUnifiedPhysics && gateState.Hinge.Ready && !gateState.Movement.IsLifting && !gateState.Movement.ForcedMove) {
 						ref var m = ref gateState.Movement;
 						gateState.Hinge.Advance(ref state, enumerator.Current.Key, ref m.Angle, ref m.AngleSpeed,
-							gateState.Static.TwoWay ? -gateState.Static.AngleMax : gateState.Static.AngleMin, gateState.Static.AngleMax, hitTime);
+							gateState.Static.TwoWay ? -gateState.Static.AngleMax : gateState.Static.AngleMin, gateState.Static.AngleMax, hitTime, gateState.Static.TwoWay);
 						continue;
 					}
 					GateDisplacementPhysics.UpdateDisplacement(enumerator.Current.Key, ref gateState.Movement, in gateState.Static,

@@ -130,11 +130,7 @@ namespace VisualPinball.Unity
 			// Self-wired pulses run on the simulation clock. Replaying their
 			// presentation callback would extend the pulse by a render frame.
 			if (_physics && _physics.UseUnifiedPhysics && _component && !_component.SelfWired && _component.SlingshotWall) {
-				var id = UnityObjectId.Get(_component.SlingshotWall.gameObject);
-				_physics.MutateState((ref PhysicsState state) => {
-					if (state.SurfaceStates.TryGetEntryIndex(id, out var slot))
-						state.SurfaceStates.GetValueByEntryIndex(slot).Slingshot.Actuator = energized;
-				});
+				_physics.SetSlingActuator(UnityObjectId.Get(_component.gameObject), energized);
 			}
 			if (energized) {
 				CoilEnergizeCount++;

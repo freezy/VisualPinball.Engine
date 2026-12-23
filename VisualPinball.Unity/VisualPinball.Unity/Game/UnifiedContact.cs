@@ -266,7 +266,7 @@ namespace VisualPinball.Unity
 	internal struct UnifiedContact
 	{
 		internal int A, B, BallId, OtherId, ColliderId, ItemId;
-		internal bool Kinematic, Bat, Rod, Continuing, Used;
+		internal bool Kinematic, Bat, BatBase, Rod, Continuing, Used;
 		internal bool Hinge, Spinner, Ring, Skirt, Disc;
 		internal bool Linear => Rod || Ring || Plate;
 		internal bool Rotating => Bat || Hinge || Disc;
