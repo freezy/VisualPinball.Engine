@@ -50,7 +50,7 @@ namespace VisualPinball.Unity
 		// weighted displacements against the gathered contact planes. Only
 		// a failed step also needs a velocity correction. No trial impulses,
 		// heat, events or elastic energy are carried into the next search.
-		private void ProjectContacts(ref PhysicsState state, float dt)
+		private void ProjectContacts(ref PhysicsState state, float dt, bool recovery = false)
 		{
 			var bodies = _unified.Balls;
 			var contacts = _unified.Current;
@@ -61,14 +61,14 @@ namespace VisualPinball.Unity
 			for (var i = 0; i < bodies.Length; i++) {
 				shift[i] = default;
 				ref var b = ref bodies.GetElementAsRef(i);
-				if (dt > 0) {
+				if (recovery) {
 					// Union always points to a smaller index, so the parent's
 					// recovery flag is already final in this forward pass.
 					b.NeedsProjection = bodies.GetElementAsRef(b.Parent).NeedsProjection;
 					if (!b.NeedsProjection) continue;
 				}
 				b.LastAcceleration = b.LastSpinAcceleration = default;
-				if (dt == 0) continue;
+				if (!recovery) continue;
 				b.Velocity = b.StartVelocity + (double3)b.Acceleration * (Speed * dt);
 				b.Spin = b.StartSpin;
 			}
@@ -78,25 +78,18 @@ namespace VisualPinball.Unity
 					ref var c = ref contacts.GetElementAsRef(i);
 					var pair = c.B >= 0;
 					ref var a = ref bodies.GetElementAsRef(c.A);
-					if (dt > 0 && !a.NeedsProjection) continue;
-					if (dt > 0 && pass == 0) {
+					if (recovery && !a.NeedsProjection) continue;
+					if (recovery && pass == 0) {
 						c.Patch = default;
 						c.LoadImpulse = 0;
 						if (c.BandIndex > 0) _unified.Newton.Bands.GetElementAsRef(c.BandIndex - 1).DiscardTrial();
-						// Lever already includes the cross product with the axis.
-						// Forced hinges already include their rate in SurfaceVelocity.
-						if (c.Drive >= 0) {
-							var rate = _unified.Newton.Drives.GetElementAsRef(c.Drive).Start;
-							if (c.Rotating) c.SurfaceVelocity += c.Lever * rate;
-							else if (c.Linear) c.SurfaceVelocity += c.Axis * rate;
-						}
 					}
 					ref var b = ref bodies.GetElementAsRef(pair ? c.B : c.A);
 					var inverse = a.InvMass + (pair ? b.InvMass : 0);
 					if (inverse <= 0) continue;
 					// Resolve placements without releasing the compression
 					// of already loaded contacts, including moving supports.
-					var depth = dt > 0 ? c.GeometricDepth : c.PlacementDepth;
+					var depth = recovery ? c.GeometricDepth : c.PlacementDepth;
 					var d = depth - math.dot(c.Normal, shift[c.A] - (pair ? shift[c.B] : double3.zero));
 					if (d > 1e-8) {
 						var dx = c.Normal * (d / inverse);
@@ -104,8 +97,15 @@ namespace VisualPinball.Unity
 						if (pair) shift[c.B] -= dx * b.InvMass;
 						changed = true;
 					}
-					if (dt == 0) continue;
-					var speed = math.dot(c.Normal, a.Velocity - (pair ? b.Velocity : c.SurfaceVelocity));
+					if (!recovery) continue;
+					// Repeated recovery trials must not accumulate the drive velocity.
+					var surface = pair ? b.Velocity : c.SurfaceVelocity;
+					if (c.Drive >= 0) {
+						var rate = _unified.Newton.Drives.GetElementAsRef(c.Drive).Start;
+						if (c.Rotating) surface += c.Lever * rate;
+						else if (c.Linear) surface += c.Axis * rate;
+					}
+					var speed = math.dot(c.Normal, a.Velocity - surface);
 					if (speed >= -1e-8) continue;
 					var magnitude = -speed / inverse;
 					c.LoadImpulse += magnitude;
@@ -118,8 +118,8 @@ namespace VisualPinball.Unity
 			}
 			for (var i = 0; i < bodies.Length; i++) {
 				ref var b = ref bodies.GetElementAsRef(i);
-				if (b.InvMass == 0 || dt > 0 && !b.NeedsProjection) continue;
-				ref var ball = ref state.Balls.GetValueByEntryIndex(b.Entry);
+				if (b.InvMass == 0 || recovery && !b.NeedsProjection) continue;
+
 				// Stop short of one radius per query so a previously unseen
 				// one-sided face is sampled before the centre can cross it.
 				var limit = b.Radius * MaxShiftFraction;
@@ -128,9 +128,21 @@ namespace VisualPinball.Unity
 					correction = limit * math.normalize(correction);
 					shift[i] = correction;
 				}
-				ball.Position += (float3)(correction / Length);
-				if (dt > 0) ball.Velocity = (float3)(b.Velocity / Speed);
+				if (!recovery) state.Balls.GetValueByEntryIndex(b.Entry).Position += (float3)(correction / Length);
 			}
+		}
+
+		private void CommitRecovery(ref PhysicsState state)
+		{
+			for (var i = 0; i < _unified.Balls.Length; i++) {
+				ref var b = ref _unified.Balls.GetElementAsRef(i);
+				if (!b.NeedsProjection || b.InvMass == 0) continue;
+				ref var ball = ref state.Balls.GetValueByEntryIndex(b.Entry);
+				ball.Position += (float3)(_unified.ProjectionShifts[i] / Length);
+				ball.Velocity = (float3)(b.Velocity / Speed);
+			}
+			// The push-out itself is not travel through a switch or cup.
+			_unified.Zones.Begin(ref state, ref _unified.Balls);
 		}
 	}
 }

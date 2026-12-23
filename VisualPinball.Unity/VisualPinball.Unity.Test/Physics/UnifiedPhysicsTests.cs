@@ -43,7 +43,7 @@ namespace VisualPinball.Unity.Test
 				bool rod = false, bool? sling = null, bool guided = false, float slope = 0, int points = 0, bool curved = false, int fan = 0,
 				bool backstop = false, bool? spinner = null, bool? bumper = null, bool mesh = false, bool selfWired = true, int wire = 0,
 				int sensors = 0, bool kicker = false, bool fallIn = true, bool drop = false, bool blade = false, bool cup = false, bool fallThrough = false,
-				SupportFace support = SupportFace.None, bool sideWall = false)
+				SupportFace support = SupportFace.None, bool sideWall = false, bool recoveryHinge = false)
 			{
 				kicker |= cup;
 				_root.SetActive(false);
@@ -226,6 +226,16 @@ namespace VisualPinball.Unity.Test
 						} else {
 							colliders.Add(face, float4x4.identity);
 						}
+					}
+					if (recoveryHinge) {
+						var pivot = new float3(74.5f, 0, 25);
+						Context.SpringHingeStates.Ref[12] = new SpringHingeState(12, new SpringHingeStaticState {
+							OwnerId = 12, Pivot = pivot, Axis = new float3(0, 0, 1),
+							Inertia = 10, MinimumAngle = -math.PI, MaximumAngle = math.PI
+						}, default);
+						colliders.Add(new SpringHingeCollider(12, pivot, float3.zero, new float3(2, 20, 20),
+							new float3(1, 0, 0), new float3(0, 1, 0), new float3(0, 0, 1),
+							new ColliderInfo { ItemId = 12, Material = new PhysicsMaterialData { Elasticity = 0.5f } }));
 					}
 					Context.PhysicsEnv = new PhysicsEnv(0, playfield, gravity);
 					Context.InsideOfs = new InsideOfs(Allocator.Persistent);
@@ -659,6 +669,23 @@ namespace VisualPinball.Unity.Test
 			Assert.That(rig.Context.PhysicsCycle.UnifiedFailures, Is.EqualTo(1));
 			while (rig.Context.EventQueue.Ref.TryDequeue(out var e))
 				Assert.That(e.ItemId, Is.Not.EqualTo(50), "A push-out should skip the switch at x=35");
+		}
+
+		[Test]
+		public void RecoverySplitsMotionAtNewHingeImpact()
+		{
+			using var rig = new Rig(gravity: 0, floor: false, bat: 1, recoveryHinge: true);
+			rig.Put(new float3(45, 0, 25));
+			rig.Run(1);
+			// Projection puts the centre at 45. Hit the hinge at 47.5,
+			// then rebound for the remaining 1.5 units of incoming travel.
+			rig.Put(new float3(30, 0, 25), new float3(40, 0, 0));
+			rig.Put(new float3(200, 0, 25), new float3(0, 10, 0), 2);
+			rig.Advance(1);
+			Assert.That(rig.Context.PhysicsCycle.UnifiedFailures, Is.EqualTo(1));
+			Assert.That(rig.Ball().Velocity.x, Is.EqualTo(-20).Within(0.01));
+			Assert.That(rig.Ball().Position.x, Is.EqualTo(46.75f).Within(0.02));
+			Assert.That(rig.Ball(2).Position.y, Is.EqualTo(1).Within(0.001));
 		}
 
 		[Test]
