@@ -148,7 +148,12 @@ namespace VisualPinball.Unity.Editor
 				}
 			}
 			var usesPhysicalResponse = isThreeDimensional || _forceProfileProperty.enumValueIndex == (int)MagnetForceProfile.Physical;
-			if (usesPhysicalResponse) {
+			var fixedField = !isThreeDimensional && usesPhysicalResponse && !_isKinematicProperty.boolValue
+				&& (!_grabBallProperty.boolValue || _grabRadiusProperty.floatValue <= 0) && _strengthProperty.floatValue > 0
+				&& ((MagnetComponent)target).GetComponentInParent<PhysicsEngine>(true) is { UseUnifiedPhysics: true };
+			if (fixedField) {
+				EditorGUILayout.HelpBox("Unified steel-core magnets use a fixed pole radius and coil response. Adjust Strength to change the pull.", MessageType.Info);
+			} else if (usesPhysicalResponse) {
 				if (!isCylindrical) {
 					PropertyField(_poleRadiusProperty);
 				}

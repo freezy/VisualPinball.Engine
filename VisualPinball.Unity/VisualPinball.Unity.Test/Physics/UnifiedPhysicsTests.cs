@@ -39,7 +39,7 @@ namespace VisualPinball.Unity.Test
 			internal Rig(bool unified = true, float gravity = 1.8f, bool floor = true, int bat = 0, bool target = false,
 				bool rod = false, bool? sling = null, bool guided = false, float slope = 0, int points = 0, bool curved = false, int fan = 0,
 				bool backstop = false, bool? spinner = null, bool? bumper = null, bool mesh = false, bool selfWired = true, int wire = 0,
-				int sensors = 0, bool kicker = false, bool drop = false, bool blade = false, bool cup = false, bool fallThrough = false)
+				int sensors = 0, bool kicker = false, bool fallIn = true, bool drop = false, bool blade = false, bool cup = false, bool fallThrough = false)
 			{
 				kicker |= cup;
 				_root.SetActive(false);
@@ -131,7 +131,7 @@ namespace VisualPinball.Unity.Test
 						var info = new ColliderInfo { ItemId = 10, ItemType = ItemType.Kicker, FireEvents = true };
 						colliders.Add(new CircleCollider(default, 10, 0, 35, info, ColliderType.KickerCircle), float4x4.identity);
 						Context.KickerStates.Ref[10] = new KickerState(new KickerStaticState {
-								FallThrough = fallThrough, FallIn = true, LegacyMode = true, PhysicalCup = cup
+								FallThrough = fallThrough, FallIn = fallIn, LegacyMode = true, PhysicalCup = cup
 							}, default,
 							new ColliderMeshData(new VisualPinball.Engine.Math.Vertex3DNoTex2[1], 10, default, Allocator.Persistent));
 					}
@@ -1246,15 +1246,16 @@ namespace VisualPinball.Unity.Test
 			}
 		}
 
-		[Test]
-		public void VirtualKickerParksThroughFlightAndReleasesOnce()
+		[TestCase(true, 25)]
+		[TestCase(false, 50)]
+		public void VirtualKickerParksThroughFlightAndReleasesOnce(bool fallIn, float height)
 		{
-			using var rig = new Rig(kicker: true, gravity: 0, floor: false);
+			using var rig = new Rig(kicker: true, fallIn: fallIn, gravity: 0, floor: false);
 			Assert.That(rig.Context.KickerStates.Ref[10].UnifiedZone, Is.True);
 			rig.Put(new float3(-11, 0, 25), new float3(250, 0, 0), spin: 9);
 			rig.Run(3);
 			Assert.That(rig.Ball().IsFrozen, Is.True);
-			Assert.That(rig.Ball().Position, Is.EqualTo(new float3(0, 0, 25)));
+			Assert.That(rig.Ball().Position, Is.EqualTo(new float3(0, 0, height)));
 			Assert.That(rig.Ball().Velocity, Is.EqualTo(float3.zero));
 			Assert.That(rig.Ball().AngularMomentum, Is.EqualTo(float3.zero));
 			Assert.That(rig.Context.EventQueue.Ref.TryDequeue(out var hit), Is.True);

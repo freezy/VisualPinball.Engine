@@ -137,7 +137,7 @@ namespace VisualPinball.Unity
 				if (kickerState.UnifiedZone && !kickerState.Collision.HasBall) {
 					if (kickerState.Cup.Active) {
 						if (state.DisabledCollisionItems.Contains(kickerId)) {
-						UnifiedZones.Park(ref state, ref ball, ref kickerState.Collision, kickerId, kickerState.Cup.Center);
+						UnifiedZones.Park(ref state, ref ball, ref kickerState.Collision, kickerId, kickerState.Cup.Center, fallIn: true);
 						state.InsideOfs.SetOutsideOf(kickerId, ballId);
 						return;
 					}
@@ -149,7 +149,7 @@ namespace VisualPinball.Unity
 						return;
 					}
 					UnifiedZones.Park(ref state, ref ball, ref kickerState.Collision, kickerId,
-						new float3(kickerState.Static.Center, kickerState.Static.ZLow));
+						new float3(kickerState.Static.Center, kickerState.Static.ZLow), kickerState.Static.FallIn);
 					return;
 				}
 				var events = state.EventQueue;

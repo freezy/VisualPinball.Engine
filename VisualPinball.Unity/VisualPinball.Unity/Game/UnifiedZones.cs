@@ -263,7 +263,7 @@ namespace VisualPinball.Unity
 					ref var kicker = ref state.KickerStates.GetValueByRef(z.Item);
 					if (e.Inside) {
 						if (ball.IsFrozen || kicker.Collision.HasBall) continue;
-						Park(ref state, ref ball, ref kicker.Collision, z.Item, new float3(z.Centre, z.Low.z));
+						Park(ref state, ref ball, ref kicker.Collision, z.Item, new float3(z.Centre, z.Low.z), kicker.Static.FallIn);
 						// A capture ends this trajectory. Other balls still own
 						// their later crossings, even within the same segment.
 						for (var j = i + 1; j < _crossings.Length; j++) {
@@ -311,13 +311,13 @@ namespace VisualPinball.Unity
 		}
 
 		internal static void Park(ref PhysicsState state, ref BallState ball, ref KickerCollisionState kicker,
-			int item, float3 centre)
+			int item, float3 centre, bool fallIn)
 		{
 			MagnetPhysics.ReleaseOwnedAttachmentForUnsupportedInteraction(ref state, ref ball, item);
 			kicker.BallId = kicker.LastCapturedBallId = ball.Id;
 			state.InsideOfs.SetInsideOf(item, ball.Id);
 			ball.IsFrozen = true;
-			ball.Position = centre + new float3(0, 0, ball.Radius);
+			ball.Position = centre + new float3(0, 0, fallIn ? ball.Radius : 2 * ball.Radius);
 			ball.Velocity = ball.OldVelocity = ball.AngularMomentum = default;
 			ball.CollisionEvent = CollisionEventData.None;
 		}
