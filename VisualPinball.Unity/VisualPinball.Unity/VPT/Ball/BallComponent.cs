@@ -91,7 +91,7 @@ namespace VisualPinball.Unity
 #endif
 
 			// calculate/adapt height of ball
-			var zHeight = !ball.IsFrozen ? ball.Position.z : ball.Position.z - ball.Radius;
+			var zHeight = !ball.HasFixedTransform ? ball.Position.z : ball.Position.z - ball.Radius;
 			ballTransform.localPosition = Physics.TranslateToWorld(ball.Position.x, ball.Position.y, zHeight);
 
 			var or = ball.BallOrientationForUnity;

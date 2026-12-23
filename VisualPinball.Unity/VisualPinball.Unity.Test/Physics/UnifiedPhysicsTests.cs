@@ -983,6 +983,26 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void DisabledCupRestoresFloorAndOpensItsSwitch()
+		{
+			using var rig = new Rig(cup: true);
+			rig.Context.DisabledCollisionItems.Ref.Add(10);
+			rig.Put(new float3(0, 0, 25));
+			rig.Run(300);
+			Assert.That(rig.Ball().Position.z, Is.EqualTo(25).Within(0.1f));
+			Assert.That(rig.Context.KickerStates.Ref[10].Collision.HasBall, Is.False);
+
+			rig.Context.DisabledCollisionItems.Ref.Remove(10);
+			rig.Run(800);
+			Assert.That(rig.Context.KickerStates.Ref[10].Collision.HasBall, Is.True);
+			Assert.That(rig.Ball().HasFixedTransform, Is.False);
+			rig.Context.DisabledCollisionItems.Ref.Add(10);
+			rig.Run(2);
+			Assert.That(rig.Context.KickerStates.Ref[10].Collision.HasBall, Is.False);
+			Assert.That(rig.Context.InsideOfs.IsInsideOf(10, 1), Is.False);
+		}
+
+		[Test]
 		public void InclinedCupReleasesAtTheTangent()
 		{
 			using var rig = new Rig(cup: true, gravity: 0);
@@ -996,7 +1016,10 @@ namespace VisualPinball.Unity.Test
 			rig.Context.BallStates.Ref[1] = b;
 			rig.Run(14);
 			Assert.That(rig.Ball().IsFrozen, Is.True);
+			Assert.That(rig.Ball().HasFixedTransform, Is.False);
+			Assert.That(rig.Ball().Position.z, Is.GreaterThan(start.z));
 			rig.Run(1);
+			Assert.That(rig.Ball().OnCupArm, Is.False);
 			var r = 17 * UnifiedCup.Mm;
 			var remaining = 1.5f - math.PI * 0.25f * r / math.length(launch);
 			var expected = start + r * new float3(0, math.sqrt(0.5f) - 1, math.sqrt(0.5f)) + remaining * launch;

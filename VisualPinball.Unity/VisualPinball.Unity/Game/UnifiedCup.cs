@@ -97,7 +97,7 @@ namespace VisualPinball.Unity
 			_end = math.atan2(horizontal, math.max(0, launch.z));
 			_angle = 0;
 			_rate = speed / Stroke;
-			ball.IsFrozen = true;
+			ball.IsFrozen = ball.OnCupArm = true;
 			ball.AngularMomentum = default;
 			ball.Velocity = new float3(0, 0, speed);
 		}
@@ -110,6 +110,15 @@ namespace VisualPinball.Unity
 		internal void Advance(ref PhysicsState state, ref KickerCollisionState collision, int item,
 			ref NativeList<UnifiedBall> bodies, float dt)
 		{
+			var enabled = !state.DisabledCollisionItems.Contains(item);
+			if (!enabled) {
+				if (Carried != 0 && state.Balls.TryGetEntryIndex(Carried, out var carriedEntry)) {
+					ref var lifting = ref state.Balls.GetValueByEntryIndex(carriedEntry);
+					lifting.IsFrozen = lifting.OnCupArm = false;
+				}
+				Carried = 0;
+				collision.BallId = 0;
+			}
 			if (Carried != 0) {
 				if (!state.Balls.TryGetEntryIndex(Carried, out var entry)) {
 					Carried = 0;
@@ -120,7 +129,7 @@ namespace VisualPinball.Unity
 					held.Position = _start + Stroke * new float3(_direction * (1 - c), s);
 					held.Velocity = Stroke * _rate * new float3(_direction * s, c);
 					if (_end - _angle < 1e-6f) {
-						held.IsFrozen = false;
+						held.IsFrozen = held.OnCupArm = false;
 						held.Velocity = _launch;
 						Carried = 0;
 					}
@@ -130,7 +139,7 @@ namespace VisualPinball.Unity
 				ref var ball = ref state.Balls.GetValueByEntryIndex(bodies[i].Entry);
 				var delta = ball.Position - Center;
 				var was = state.InsideOfs.IsInsideOf(item, ball.Id);
-				var now = math.lengthsq(delta.xy) < Hole * Hole && delta.z >= 0 &&
+				var now = enabled && math.lengthsq(delta.xy) < Hole * Hole && delta.z >= 0 &&
 					delta.z <= ball.Radius - (was ? 7.15f : 10.15f) * Mm;
 				if (was == now) continue;
 				if (now) {
@@ -152,6 +161,7 @@ namespace VisualPinball.Unity
 		{
 			var cups = _unified.Zones.Cups;
 			for (var i = 0; i < cups.Length; i++) {
+				if (state.DisabledCollisionItems.Contains(cups[i])) continue;
 				var delta = p - state.KickerStates.GetValueByRef(cups[i]).Cup.Center;
 				if (math.abs(delta.z) < 0.01f && math.lengthsq(delta.xy) < UnifiedCup.Hole * UnifiedCup.Hole) return true;
 			}
@@ -164,6 +174,7 @@ namespace VisualPinball.Unity
 			var faces = _unified.Zones.Faces;
 			for (var j = 0; j < cups.Length; j++) {
 				var item = cups[j];
+				if (state.DisabledCollisionItems.Contains(item)) continue;
 				ref var cup = ref state.KickerStates.GetValueByRef(item).Cup;
 				var delta = ball.Position - cup.Center;
 				var reach = ball.Radius + math.length(ball.Velocity) * dt + 0.001f;

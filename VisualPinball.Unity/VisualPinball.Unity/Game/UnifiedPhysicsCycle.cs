@@ -229,7 +229,7 @@ namespace VisualPinball.Unity
 				var cups = _unified.Zones.Cups;
 				for (var i = 0; i < cups.Length; i++) {
 					ref var cup = ref state.KickerStates.GetValueByRef(cups[i]).Cup;
-					if (cup.Carried == 0) continue;
+					if (cup.Carried == 0 || state.DisabledCollisionItems.Contains(cups[i])) continue;
 					cup.Limit(ref dt);
 					for (var j = 0; j < bodies.Length; j++) {
 						ref var held = ref bodies.GetElementAsRef(j);

@@ -722,7 +722,7 @@ namespace VisualPinball.Unity
 						Position = ball.Position,
 						Velocity = ball.Velocity,
 						Radius = ball.Radius,
-						IsFrozen = ball.IsFrozen ? (byte)1 : (byte)0,
+						IsFrozen = ball.HasFixedTransform ? (byte)1 : (byte)0,
 						IsAttachedToMagnet = ball.AttachedMagnetId != 0 ? (byte)1 : (byte)0,
 						Orientation = ball.BallOrientationForUnity
 					};

@@ -59,6 +59,10 @@ namespace VisualPinball.Unity
 		public float Radius;
 		public float Mass;
 		public bool IsFrozen;
+		// A physical cup constrains integration during its stroke, but still
+		// publishes playfield-space poses to both presentation paths.
+		internal bool OnCupArm;
+		internal readonly bool HasFixedTransform => IsFrozen && !OnCupArm;
 		internal int AttachedMagnetId;
 		public int RingCounterOldPos;
 
