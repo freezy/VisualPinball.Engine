@@ -201,7 +201,7 @@ namespace VisualPinball.Unity
 							TrimMeshEdge(ref colliders, in ball, in tri, f.Rgv2, f.Rgv0, normal, radius, sqrt2R, (seams & 4) != 0);
 					}
 					if (face.Next >= 0 && dents.Faces[dents.Faces.Length - 1].Count > 0)
-						CheckMeshConcavity(ref colliders, in ball, j, radius);
+						CheckMeshConcavity(ref colliders, in ball, j, radius, sqrt2R);
 				}
 				var count = dents.Faces.Length;
 				if (count == 0) continue;
@@ -243,7 +243,7 @@ namespace VisualPinball.Unity
 
 		// Removing shared edges leaves a convex intersection only if
 		// every triangle lies inside every remaining half-plane.
-		private void CheckMeshConcavity(ref NativeColliders colliders, in BallState ball, int head, double radius)
+		private void CheckMeshConcavity(ref NativeColliders colliders, in BallState ball, int head, double radius, double sqrt2R)
 		{
 			ref var mesh = ref _unified.Mesh;
 			ref var dents = ref _unified.Dents;
@@ -258,7 +258,7 @@ namespace VisualPinball.Unity
 				for (var i = head; i >= 0; i = mesh.GetElementAsRef(i).Next) {
 					ref var part = ref colliders.Triangle(mesh.GetElementAsRef(i).ColliderId);
 					dents.AddPiece((double3)(ball.Position - part.Rgv0) * Length,
-						(double3)(ball.Position - part.Rgv1) * Length, (double3)(ball.Position - part.Rgv2) * Length, radius);
+						(double3)(ball.Position - part.Rgv1) * Length, (double3)(ball.Position - part.Rgv2) * Length, radius, sqrt2R);
 				}
 				return;
 			}

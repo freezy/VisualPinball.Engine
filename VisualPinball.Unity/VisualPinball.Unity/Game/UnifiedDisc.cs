@@ -168,6 +168,10 @@ namespace VisualPinball.Unity
 		{
 			ref var disc = ref table.Disc;
 			if (disc.Rate == 0 && disc.Drive == 0 && disc._shaft.Stretch == 0) return;
+			if (disc._freewheel) {
+				Accept(ref table, disc.Rate, default, h);
+				return;
+			}
 			var start = disc._shaft.Stretch * math.min(1, disc._shaft.Stiffness * InvTorsion);
 			var limit = disc._shaft.Sliding ? Sliding : Friction;
 			var slope = 0.5 * Torsion + disc._shaftDrag / h;
