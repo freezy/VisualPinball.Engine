@@ -24,6 +24,7 @@ using Unity.Mathematics;
 using UnityEngine;
 using VisualPinball.Engine.Game;
 using VisualPinball.Engine.VPT;
+using VisualPinball.Unity.Collections;
 using Object = UnityEngine.Object;
 
 namespace VisualPinball.Unity.Test
@@ -3766,6 +3767,389 @@ namespace VisualPinball.Unity.Test
 					if (expectTop) Assert.That(hitTop, Is.True);
 					if (expectBottom) Assert.That(hitBottom, Is.True);
 				}
+			}
+		}
+
+		[Test]
+		public void ZonesChordAndFinishMatchReference()
+		{
+			// Independent HEAD reference for UnifiedZones (Inside + Chord + Finish)
+			var hexVerts = new float2[] {
+				new(0, 12), new(10, 6), new(10, -6), new(0, -12), new(-10, -6), new(-10, 6)
+			};
+			// Non-convex L-shape with horizontal & vertical edges
+			var lVerts = new float2[] {
+				new(20, 0), new(40, 0), new(40, 8), new(28, 8), new(28, 20), new(20, 20)
+			};
+			// M1 repro polygon with slanted edges
+			var slantVerts = new float2[] {
+				new(13, -9), new(8, 2), new(2, 12), new(-14, 14)
+			};
+			var kickerCentre = new float2(-30, 0);
+			const float kickerRadius = 10f;
+			// M2 repro kicker (centre (-10,-1), radius 13)
+			var kicker2Centre = new float2(-10, -1);
+			const float kicker2Radius = 13f;
+			const float zLow = 0f, zHigh = 30f;
+
+			var transforms = new NativeParallelHashMap<int, float4x4>(4, Allocator.Temp);
+			var colRef = new ColliderReference(ref transforms, Allocator.Temp);
+			var colliders = default(NativeColliders);
+			var hasColliders = false;
+			var bodiesF = new NativeList<UnifiedBall>(2, Allocator.Temp);
+			try {
+			var hexInfo = new ColliderInfo { ItemId = 101, ItemType = ItemType.Trigger, FireEvents = true };
+			for (var i = 0; i < hexVerts.Length; i++) {
+				colRef.Add(new LineCollider(hexVerts[i], hexVerts[(i + 1) % hexVerts.Length], zLow, zHigh, hexInfo), float4x4.identity);
+			}
+			var lInfo = new ColliderInfo { ItemId = 102, ItemType = ItemType.Trigger, FireEvents = true };
+			for (var i = 0; i < lVerts.Length; i++) {
+				colRef.Add(new LineCollider(lVerts[i], lVerts[(i + 1) % lVerts.Length], zLow, zHigh, lInfo), float4x4.identity);
+			}
+			var kickerInfo = new ColliderInfo { ItemId = 103, ItemType = ItemType.Kicker, FireEvents = true };
+			colRef.Add(new CircleCollider(kickerCentre, kickerRadius, zLow, zHigh, kickerInfo, ColliderType.KickerCircle), float4x4.identity);
+			var slantInfo = new ColliderInfo { ItemId = 104, ItemType = ItemType.Trigger, FireEvents = true };
+			for (var i = 0; i < slantVerts.Length; i++) {
+				colRef.Add(new LineCollider(slantVerts[i], slantVerts[(i + 1) % slantVerts.Length], -10f, 35f, slantInfo), float4x4.identity);
+			}
+			var kicker2Info = new ColliderInfo { ItemId = 105, ItemType = ItemType.Kicker, FireEvents = true };
+			colRef.Add(new CircleCollider(kicker2Centre, kicker2Radius, zLow, zHigh, kicker2Info, ColliderType.KickerCircle), float4x4.identity);
+
+			colliders = new NativeColliders(ref colRef, Allocator.Temp);
+			hasColliders = true;
+			using var rig = new Rig(unified: true);
+			using var rigRef = new Rig(unified: true);
+			rig.Context.KickerStates.Ref[103] = new KickerState(new KickerStaticState { FallThrough = false, PhysicalCup = false }, default,
+				new ColliderMeshData(new VisualPinball.Engine.Math.Vertex3DNoTex2[1], 10, default, Allocator.Persistent));
+			rigRef.Context.KickerStates.Ref[103] = new KickerState(new KickerStaticState { FallThrough = false, PhysicalCup = false }, default,
+				new ColliderMeshData(new VisualPinball.Engine.Math.Vertex3DNoTex2[1], 10, default, Allocator.Persistent));
+			rig.Context.KickerStates.Ref[105] = new KickerState(new KickerStaticState { FallThrough = false, PhysicalCup = false }, default,
+				new ColliderMeshData(new VisualPinball.Engine.Math.Vertex3DNoTex2[1], 10, default, Allocator.Persistent));
+			rigRef.Context.KickerStates.Ref[105] = new KickerState(new KickerStaticState { FallThrough = false, PhysicalCup = false }, default,
+				new ColliderMeshData(new VisualPinball.Engine.Math.Vertex3DNoTex2[1], 10, default, Allocator.Persistent));
+
+			using var zones = new UnifiedZones(Allocator.Temp);
+			zones.Build(ref colliders, ref rig.Context.KickerStates.Ref);
+
+			// Reference zone list matching HEAD UnifiedZones
+			var refZones = new (int item, float3 low, float3 high, float2 centre, float radius, float4[] edges)[] {
+				(101, new float3(-10, -12, zLow), new float3(10, 12, zHigh), default, 0f,
+					new[] {
+						new float4(hexVerts[0], hexVerts[1]), new float4(hexVerts[1], hexVerts[2]), new float4(hexVerts[2], hexVerts[3]),
+						new float4(hexVerts[3], hexVerts[4]), new float4(hexVerts[4], hexVerts[5]), new float4(hexVerts[5], hexVerts[0])
+					}),
+				(102, new float3(20, 0, zLow), new float3(40, 20, zHigh), default, 0f,
+					new[] {
+						new float4(lVerts[0], lVerts[1]), new float4(lVerts[1], lVerts[2]), new float4(lVerts[2], lVerts[3]),
+						new float4(lVerts[3], lVerts[4]), new float4(lVerts[4], lVerts[5]), new float4(lVerts[5], lVerts[0])
+					}),
+				(103, new float3(kickerCentre - kickerRadius, zLow), new float3(kickerCentre + kickerRadius, zHigh), kickerCentre, kickerRadius, null),
+				(104, new float3(-14, -9, -10f), new float3(13, 14, 35f), default, 0f,
+					new[] {
+						new float4(slantVerts[0], slantVerts[1]), new float4(slantVerts[1], slantVerts[2]),
+						new float4(slantVerts[2], slantVerts[3]), new float4(slantVerts[3], slantVerts[0])
+					}),
+				(105, new float3(kicker2Centre - kicker2Radius, zLow), new float3(kicker2Centre + kicker2Radius, zHigh), kicker2Centre, kicker2Radius, null)
+			};
+
+			bool RefInside(int zi, double3 pt)
+			{
+				var rz = refZones[zi];
+				if (math.any(pt < rz.low) || math.any(pt > rz.high)) return false;
+				if (rz.radius > 0) return math.distancesq(pt.xy, (double2)rz.centre) < (double)rz.radius * rz.radius;
+				var inside = false;
+				foreach (var ef in rz.edges) {
+					double4 e = ef;
+					if ((e.y > pt.y) != (e.w > pt.y) && pt.x < e.x + (e.z - e.x) * (pt.y - e.y) / (e.w - e.y)) inside = !inside;
+				}
+				return inside;
+			}
+
+			void RunRefFinish(ref PhysicsState st, float3[] starts, UnifiedBall[] balls)
+			{
+				var crossings = new System.Collections.Generic.List<(double time, int ball, int entry, int zone, bool inside)>();
+				void RefQueue(int zone, in UnifiedBall b, double time, bool inside)
+				{
+					var idx = crossings.Count;
+					crossings.Add((time, b.Id, b.Entry, zone, inside));
+					while (idx > 0 && crossings[idx - 1].time > time) {
+						crossings[idx] = crossings[idx - 1];
+						idx--;
+					}
+					crossings[idx] = (time, b.Id, b.Entry, zone, inside);
+				}
+
+				for (var bi = 0; bi < balls.Length; bi++) {
+					var body = balls[bi];
+					var a = starts[bi];
+					var b = st.Balls.GetValueByEntryIndex(body.Entry).Position;
+					var lo = math.min(a, b);
+					var hi = math.max(a, b);
+					if (st.InsideOfs.TryGetBitIndex(body.Id, out var bit)) {
+						using var occ = st.InsideOfs.OccupiedItems();
+						while (occ.MoveNext()) {
+							if (!occ.Current.Value.IsSet(bit)) continue;
+							var zi = System.Array.FindIndex(refZones, rz => rz.item == occ.Current.Key);
+							if (zi < 0) continue;
+							var rz = refZones[zi];
+							if (rz.radius > 0 && body.InvMass == 0 || st.DisabledCollisionItems.Contains(rz.item)) continue;
+							if (math.any(hi < rz.low) || math.any(lo > rz.high)) RefQueue(zi, in body, 0, false);
+						}
+					}
+					for (var zi = 0; zi < refZones.Length; zi++) {
+						var rz = refZones[zi];
+						if (math.any(hi < rz.low) || math.any(lo > rz.high)) continue;
+						if (rz.radius > 0 && body.InvMass == 0 || st.DisabledCollisionItems.Contains(rz.item)) continue;
+						var held = st.InsideOfs.IsInsideOf(rz.item, body.Id);
+						double3 start = a, end = b, d = end - start;
+						var cuts = new System.Collections.Generic.List<double>();
+						void RefCut(double t)
+						{
+							if (!(t > 0 && t < 1)) return;
+							var k = cuts.Count;
+							cuts.Add(t);
+							while (k > 0 && cuts[k - 1] > t) { cuts[k] = cuts[k - 1]; k--; }
+							cuts[k] = t;
+						}
+						if (rz.radius > 0) {
+							var q = start.xy - rz.centre;
+							var qa = math.lengthsq(d.xy);
+							var qb = math.dot(q, d.xy);
+							var disc = qb * qb - qa * (math.lengthsq(q) - (double)rz.radius * rz.radius);
+							if (qa > 0 && disc > 0) {
+								var root = math.sqrt(disc);
+								RefCut((-qb - root) / qa);
+								RefCut((-qb + root) / qa);
+							}
+						} else {
+							foreach (var ef in rz.edges) {
+								double4 edge = ef;
+								var r = edge.zw - edge.xy;
+								var ea = edge.xy - start.xy;
+								var det = d.x * r.y - d.y * r.x;
+								if (det == 0) continue;
+								var u = (ea.x * d.y - ea.y * d.x) / det;
+								if (u >= 0 && u <= 1) RefCut((ea.x * r.y - ea.y * r.x) / det);
+							}
+						}
+						if (d.z != 0) {
+							RefCut((rz.low.z - start.z) / d.z);
+							RefCut((rz.high.z - start.z) / d.z);
+						}
+						var from = 0.0;
+						for (var c = 0; c <= cuts.Count; c++) {
+							var to = c == cuts.Count ? 1 : cuts[c];
+							if (to <= from) continue;
+							var inside = RefInside(zi, start + (0.5 * (from + to)) * d);
+							if (inside != held) RefQueue(zi, in body, from, inside);
+							held = inside;
+							from = to;
+						}
+						var final = RefInside(zi, end);
+						if (held != final) RefQueue(zi, in body, 1, final);
+					}
+				}
+				foreach (var e in crossings) {
+					var rz = refZones[e.zone];
+					ref var ball = ref st.Balls.GetValueByEntryIndex(e.entry);
+					if (rz.radius > 0) {
+						ref var kicker = ref st.KickerStates.GetValueByRef(rz.item);
+						if (e.inside) {
+							if (ball.IsFrozen || kicker.Collision.HasBall) continue;
+							UnifiedZones.Park(ref st, ref ball, ref kicker.Collision, rz.item, new float3(rz.centre, rz.low.z));
+						} else if (kicker.Collision.BallId == ball.Id || !st.InsideOfs.IsInsideOf(rz.item, ball.Id)) continue;
+					}
+					if (!e.inside) st.InsideOfs.SetOutsideOf(rz.item, e.ball);
+					else if (rz.radius == 0) st.InsideOfs.SetInsideOf(rz.item, e.ball);
+					st.EventQueue.Enqueue(new EventData(e.inside ? EventId.HitEventsHit : EventId.HitEventsUnhit, rz.item, e.ball, true));
+				}
+			}
+
+			rig.Put(new float3(-100, 0, 15), id: 1);
+			rig.Put(new float3(-100, 20, 15), id: 2);
+			rigRef.Put(new float3(-100, 0, 15), id: 1);
+			rigRef.Put(new float3(-100, 20, 15), id: 2);
+
+			ref var stFast = ref rig.Context.UpdateState();
+			ref var stRef = ref rigRef.Context.UpdateState();
+			Assert.That(stFast.Balls.TryGetEntryIndex(1, out var e1F), Is.True);
+			Assert.That(stFast.Balls.TryGetEntryIndex(2, out var e2F), Is.True);
+			Assert.That(stRef.Balls.TryGetEntryIndex(1, out var e1R), Is.True);
+			Assert.That(stRef.Balls.TryGetEntryIndex(2, out var e2R), Is.True);
+
+			bodiesF.Add(new UnifiedBall { Id = 1, Entry = e1F, InvMass = 1 });
+			bodiesF.Add(new UnifiedBall { Id = 2, Entry = e2F, InvMass = 1 });
+			var bodiesR = new[] {
+				new UnifiedBall { Id = 1, Entry = e1R, InvMass = 1 },
+				new UnifiedBall { Id = 2, Entry = e2R, InvMass = 1 }
+			};
+
+			// Deterministic adversarial chords + 200 seeded random chords
+			var chords = new System.Collections.Generic.List<(float3 s1, float3 e1, float3 s2, float3 e2, bool disableHex, bool freezeB2)> {
+				// M1 repro: slanted polygon (13,-9) (8,2) (2,12) (-14,14), ball ending strictly on vertex (13,-9)
+				(new float3(-8, -14, -5), new float3(13, -9, 30), new float3(50, 50, 15), new float3(50, 50, 15), false, false),
+				// M2 repro: unregistered ball starting inside kicker (-10,-1,r=13) on short chord ending strictly on circle (3,-1)
+				(new float3(2.99998021f, -1.00239551f, 15f), new float3(3f, -1f, 15f), new float3(50, 50, 15), new float3(50, 50, 15), false, false),
+				// Frozen-ball-only test: ball 1 stays far away while frozen ball 2 (InvMass==0) enters unoccupied kicker 103
+				(new float3(80, 80, 15), new float3(80, 80, 15), new float3(-45, 0, 15), new float3(-30, 0, 15), false, true),
+				// Stationary inside hex, stationary outside
+				(new float3(0, 0, 15), new float3(0, 0, 15), new float3(50, 50, 15), new float3(50, 50, 15), false, false),
+				// Disabled hex while ball 1 is ALREADY registered inside it: teleporting outside must skip exit
+				(new float3(200, 200, 15), new float3(205, 200, 15), new float3(-20, 0, 15), new float3(0, 0, 15), true, false),
+				// Re-enable hex while ball 1 is outside: now exit fires via occupied snapshot
+				(new float3(200, 200, 15), new float3(205, 200, 15), new float3(50, 50, 15), new float3(50, 50, 15), false, false),
+				// End lands strictly on hex edge (x=10, y=0) and on L-shape vertex (28, 8)
+				(new float3(0, 0, 15), new float3(10, 0, 15), new float3(24, 4, 15), new float3(28, 8, 15), false, false),
+				// Collinear along horizontal L edge y=0 and vertical edge x=20
+				(new float3(15, 0, 15), new float3(35, 0, 15), new float3(20, -5, 15), new float3(20, 15, 15), false, false),
+				// Vertical-only Z crossing & landing right on zHigh / zLow
+				(new float3(0, 0, 15), new float3(0, 0, 30), new float3(24, 4, -5), new float3(24, 4, 0), false, false),
+				// Kicker circle: tangent (disc == 0), landing on radius (dist == 10), entering & parking
+				(new float3(-45, 10, 15), new float3(-15, 10, 15), new float3(-45, 0, 15), new float3(-40, 0, 15), false, false),
+				// Short chords near slanted polygon edges & unregistered ball starting inside hex
+				(new float3(0, 0, 15), new float3(0.001f, 0.002f, 15f), new float3(10.5f, -3.5f, 15f), new float3(10.499f, -3.501f, 15f), false, false),
+				// Teleport out of hex to far outside _boundsLow.._boundsHigh
+				(new float3(200, 200, 15), new float3(205, 200, 15), new float3(200, 200, 15), new float3(205, 200, 15), false, false),
+			};
+			var rng = new global::Unity.Mathematics.Random(0xF12C0DEu);
+			for (var i = 0; i < 200; i++) {
+				var s1 = rng.NextFloat3(new float3(-45, -18, -5), new float3(45, 25, 35));
+				var e1 = s1 + rng.NextFloat3(new float3(-25, -25, -10), new float3(25, 25, 10));
+				var s2 = rng.NextFloat3(new float3(-45, -18, -5), new float3(45, 25, 35));
+				var e2 = s2 + rng.NextFloat3(new float3(-25, -25, -10), new float3(25, 25, 10));
+				chords.Add((s1, e1, s2, e2, false, false));
+			}
+
+			for (var step = 0; step < chords.Count; step++) {
+				var (s1, e1, s2, e2, disableHex, freezeB2) = chords[step];
+				// Reset kicker holds between steps so kicker parking can be re-tested
+				foreach (var kid in new[] { 103, 105 }) {
+					ref var kf = ref stFast.KickerStates.GetValueByRef(kid);
+					ref var kr = ref stRef.KickerStates.GetValueByRef(kid);
+					if (kf.Collision.HasBall || kr.Collision.HasBall) {
+						kf.Collision.BallId = 0;
+						kr.Collision.BallId = 0;
+						stFast.Balls.GetValueByEntryIndex(e1F).IsFrozen = false;
+						stRef.Balls.GetValueByEntryIndex(e1R).IsFrozen = false;
+						stFast.Balls.GetValueByEntryIndex(e2F).IsFrozen = false;
+						stRef.Balls.GetValueByEntryIndex(e2R).IsFrozen = false;
+					}
+				}
+				stFast.DisabledCollisionItems.Clear();
+				stRef.DisabledCollisionItems.Clear();
+				if (disableHex) {
+					stFast.DisabledCollisionItems.Add(101);
+					stRef.DisabledCollisionItems.Add(101);
+				}
+				var b2F = bodiesF[1]; b2F.InvMass = freezeB2 ? 0 : 1; bodiesF[1] = b2F;
+				bodiesR[1].InvMass = freezeB2 ? 0 : 1;
+
+				stFast.Balls.GetValueByEntryIndex(e1F).Position = s1;
+				stFast.Balls.GetValueByEntryIndex(e2F).Position = s2;
+				zones.Begin(ref stFast, ref bodiesF);
+				stFast.Balls.GetValueByEntryIndex(e1F).Position = e1;
+				stFast.Balls.GetValueByEntryIndex(e2F).Position = e2;
+				zones.Finish(ref stFast, ref bodiesF);
+
+				stRef.Balls.GetValueByEntryIndex(e1R).Position = e1;
+				stRef.Balls.GetValueByEntryIndex(e2R).Position = e2;
+				RunRefFinish(ref stRef, new[] { s1, s2 }, bodiesR);
+
+				Assert.That(rig.Context.EventQueue.Ref.Count, Is.EqualTo(rigRef.Context.EventQueue.Ref.Count), $"Step {step} event count mismatch");
+				while (rig.Context.EventQueue.Ref.TryDequeue(out var evF)) {
+					Assert.That(rigRef.Context.EventQueue.Ref.TryDequeue(out var evR), Is.True);
+					Assert.That(evF.EventId, Is.EqualTo(evR.EventId), $"Step {step} EventId mismatch");
+					Assert.That(evF.ItemId, Is.EqualTo(evR.ItemId), $"Step {step} ItemId mismatch");
+					Assert.That(evF.BallId, Is.EqualTo(evR.BallId), $"Step {step} BallId mismatch");
+				}
+				// Verify ball positions, frozen flags, and kicker capture state match HEAD
+				ref var b1Fast = ref stFast.Balls.GetValueByEntryIndex(e1F);
+				ref var b1Ref = ref stRef.Balls.GetValueByEntryIndex(e1R);
+				ref var b2Fast = ref stFast.Balls.GetValueByEntryIndex(e2F);
+				ref var b2Ref = ref stRef.Balls.GetValueByEntryIndex(e2R);
+				Assert.That(math.length(b1Fast.Position - b1Ref.Position), Is.LessThan(1e-5f), $"Step {step} ball 1 pos mismatch");
+				Assert.That(math.length(b2Fast.Position - b2Ref.Position), Is.LessThan(1e-5f), $"Step {step} ball 2 pos mismatch");
+				Assert.That(b1Fast.IsFrozen, Is.EqualTo(b1Ref.IsFrozen), $"Step {step} ball 1 frozen mismatch");
+				Assert.That(b2Fast.IsFrozen, Is.EqualTo(b2Ref.IsFrozen), $"Step {step} ball 2 frozen mismatch");
+				foreach (var kid in new[] { 103, 105 }) {
+					Assert.That(stFast.KickerStates.GetValueByRef(kid).Collision.BallId,
+						Is.EqualTo(stRef.KickerStates.GetValueByRef(kid).Collision.BallId), $"Step {step} kicker {kid} BallId mismatch");
+				}
+				foreach (var itemId in new[] { 101, 102, 103, 104, 105 }) {
+					Assert.That(stFast.InsideOfs.IsInsideOfReadOnly(itemId, 1), Is.EqualTo(stRef.InsideOfs.IsInsideOfReadOnly(itemId, 1)), $"Step {step} InsideOf({itemId},1)");
+					Assert.That(stFast.InsideOfs.IsInsideOfReadOnly(itemId, 2), Is.EqualTo(stRef.InsideOfs.IsInsideOfReadOnly(itemId, 2)), $"Step {step} InsideOf({itemId},2)");
+				}
+				if (step == 1) {
+					// M2 repro must capture ball 1 in kicker 105
+					Assert.That(stFast.KickerStates.GetValueByRef(105).Collision.BallId, Is.EqualTo(1));
+					Assert.That(b1Fast.IsFrozen, Is.True);
+				} else if (step == 2) {
+					// Frozen ball 2 alone must NOT be captured by unoccupied kicker 103
+					Assert.That(stFast.KickerStates.GetValueByRef(103).Collision.BallId, Is.EqualTo(0));
+				} else if (step == 4) {
+					// Disabled hex must keep ball 1 registered inside despite teleporting outside
+					Assert.That(stFast.InsideOfs.IsInsideOfReadOnly(101, 1), Is.True);
+				} else if (step == 5) {
+					// Re-enabled hex must now exit ball 1
+					Assert.That(stFast.InsideOfs.IsInsideOfReadOnly(101, 1), Is.False);
+				}
+			}
+
+			// Verify InsideOfs.IsInsideOfReadOnly does not pollute _bitLookup for an outside ball
+			using var io = new InsideOfs(Allocator.Temp);
+			io.SetInsideOf(101, 1);
+			Assert.That(io.IsInsideOfReadOnly(101, 2), Is.False);
+			Assert.That(io.TryGetBitIndex(2, out _), Is.False);
+
+			// Verify exact 64-zone boundary (useMask == true, bit 63) and > 64 fallback (useMask == false, zone 65)
+			foreach (var count in new[] { 64, 66 }) {
+				var lastIdx = count - 1;
+				var lastItem = 500 + lastIdx;
+				var manyTransforms = new NativeParallelHashMap<int, float4x4>(4, Allocator.Temp);
+				var manyColRef = new ColliderReference(ref manyTransforms, Allocator.Temp);
+				var manyColliders = default(NativeColliders);
+				var hasManyColliders = false;
+				var bodiesMany = new NativeList<UnifiedBall>(1, Allocator.Temp);
+				try {
+					for (var z = 0; z < count; z++) {
+						var info = new ColliderInfo { ItemId = 500 + z, ItemType = ItemType.Trigger, FireEvents = true };
+						var x0 = z * 20f;
+						var pts = new[] { new float2(x0, 0), new float2(x0 + 10, 0), new float2(x0 + 10, 10), new float2(x0, 10) };
+						for (var j = 0; j < 4; j++) {
+							manyColRef.Add(new LineCollider(pts[j], pts[(j + 1) % 4], 0, 30, info), float4x4.identity);
+						}
+					}
+					manyColliders = new NativeColliders(ref manyColRef, Allocator.Temp);
+					hasManyColliders = true;
+					using var manyZones = new UnifiedZones(Allocator.Temp);
+					using var rigMany = new Rig(unified: true);
+					manyZones.Build(ref manyColliders, ref rigMany.Context.KickerStates.Ref);
+					rigMany.Put(new float3(lastIdx * 20f - 5f, 5f, 15f), id: 1);
+					ref var stMany = ref rigMany.Context.UpdateState();
+					Assert.That(stMany.Balls.TryGetEntryIndex(1, out var em1), Is.True);
+					bodiesMany.Add(new UnifiedBall { Id = 1, Entry = em1, InvMass = 1 });
+					manyZones.Begin(ref stMany, ref bodiesMany);
+					stMany.Balls.GetValueByEntryIndex(em1).Position = new float3(lastIdx * 20f + 5f, 5f, 15f);
+					manyZones.Finish(ref stMany, ref bodiesMany);
+					Assert.That(stMany.InsideOfs.IsInsideOfReadOnly(lastItem, 1), Is.True);
+					Assert.That(rigMany.Context.EventQueue.Ref.TryDequeue(out var evEnter) && evEnter.EventId == EventId.HitEventsHit && evEnter.ItemId == lastItem, Is.True);
+					manyZones.Begin(ref stMany, ref bodiesMany);
+					stMany.Balls.GetValueByEntryIndex(em1).Position = new float3(lastIdx * 20f + 15f, 5f, 15f);
+					manyZones.Finish(ref stMany, ref bodiesMany);
+					Assert.That(stMany.InsideOfs.IsInsideOfReadOnly(lastItem, 1), Is.False);
+					Assert.That(rigMany.Context.EventQueue.Ref.TryDequeue(out var evExit) && evExit.EventId == EventId.HitEventsUnhit && evExit.ItemId == lastItem, Is.True);
+				} finally {
+					bodiesMany.Dispose();
+					if (hasManyColliders) manyColliders.Dispose();
+					manyColRef.Dispose();
+					manyTransforms.Dispose();
+				}
+			}
+			} finally {
+				bodiesF.Dispose();
+				if (hasColliders) colliders.Dispose();
+				colRef.Dispose();
+				transforms.Dispose();
 			}
 		}
 

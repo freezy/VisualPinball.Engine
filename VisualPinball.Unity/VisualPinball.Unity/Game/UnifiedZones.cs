@@ -30,10 +30,20 @@ namespace VisualPinball.Unity
 		private struct Zone
 		{
 			internal int Item, First, Count;
-			internal float3 Low, High;
 			internal float2 Centre;
-			internal float Radius;
-			internal bool Kicker => Radius > 0;
+			internal double RadiusSq;
+			internal bool Kicker => RadiusSq > 0;
+		}
+
+		private struct ZoneBounds
+		{
+			internal float3 Low, High;
+		}
+
+		private struct OccupiedZone
+		{
+			internal int Zone;
+			internal BitField64 Bits;
 		}
 
 		private struct Crossing
@@ -45,11 +55,14 @@ namespace VisualPinball.Unity
 
 		private NativeParallelHashMap<int, int> _items;
 		private NativeList<Zone> _zones;
+		private NativeList<ZoneBounds> _bounds;
 		private NativeList<float4> _edges;
 		private NativeList<float3> _start;
 		private NativeList<double> _cuts;
 		private NativeList<Crossing> _crossings;
 		private NativeList<int2> _projectedInside;
+		private NativeList<OccupiedZone> _occupied;
+		private float3 _boundsLow, _boundsHigh;
 		internal NativeList<int> Cups;
 		internal NativeArray<UnifiedCup.Face> Faces;
 		internal NativeList<byte> CupCandidates;
@@ -63,11 +76,15 @@ namespace VisualPinball.Unity
 			CupCandidates = default;
 			CupSweep = default;
 			_zones = new NativeList<Zone>(16, allocator);
+			_bounds = new NativeList<ZoneBounds>(16, allocator);
 			_edges = new NativeList<float4>(64, allocator);
 			_start = new NativeList<float3>(8, allocator);
 			_cuts = new NativeList<double>(8, allocator);
 			_crossings = new NativeList<Crossing>(8, allocator);
 			_projectedInside = new NativeList<int2>(2, allocator);
+			_occupied = new NativeList<OccupiedZone>(8, allocator);
+			_boundsLow = float.MaxValue;
+			_boundsHigh = float.MinValue;
 		}
 
 		public void Dispose()
@@ -78,11 +95,13 @@ namespace VisualPinball.Unity
 			if (Faces.IsCreated) Faces.Dispose();
 			if (CupCandidates.IsCreated) CupCandidates.Dispose();
 			_zones.Dispose();
+			_bounds.Dispose();
 			_edges.Dispose();
 			_start.Dispose();
 			_cuts.Dispose();
 			_crossings.Dispose();
 			_projectedInside.Dispose();
+			_occupied.Dispose();
 		}
 
 		internal bool Contains(int item) => _items.ContainsKey(item);
@@ -113,39 +132,51 @@ namespace VisualPinball.Unity
 						Cups.Add(item);
 						continue;
 					}
+					var low = new float3(c.Center - c.Radius, c.ZLow);
+					var high = new float3(c.Center + c.Radius, c.ZHigh);
+					_boundsLow = math.min(_boundsLow, low);
+					_boundsHigh = math.max(_boundsHigh, high);
 					_zones.Add(new Zone {
-						Item = item, Centre = c.Center, Radius = c.Radius,
-						Low = new float3(c.Center - c.Radius, c.ZLow), High = new float3(c.Center + c.Radius, c.ZHigh)
+						Item = item, Centre = c.Center, RadiusSq = (double)c.Radius * c.Radius
 					});
+					_bounds.Add(new ZoneBounds { Low = low, High = high });
 				} else if (header.ItemType == ItemType.Trigger && header.Type == ColliderType.Line && !_items.ContainsKey(item)) {
-					var z = new Zone { Item = item, First = _edges.Length, Low = float.MaxValue, High = float.MinValue };
+					var z = new Zone { Item = item, First = _edges.Length };
+					var low = new float3(float.MaxValue);
+					var high = new float3(float.MinValue);
 					for (var j = i; j < colliders.Length; j++) {
 						ref var h = ref colliders.GetHeader(j);
 						// TriggerColliderGenerator emits the complete perimeter
 						// consecutively, immediately after the top triangles.
 						if (h.ItemId != item || h.Type != ColliderType.Line) break;
 						ref var line = ref colliders.Line(j);
-						z.Low = math.min(z.Low, new float3(math.min(line.V1, line.V2), line.ZLow));
-						z.High = math.max(z.High, new float3(math.max(line.V1, line.V2), line.ZHigh));
+						low = math.min(low, new float3(math.min(line.V1, line.V2), line.ZLow));
+						high = math.max(high, new float3(math.max(line.V1, line.V2), line.ZHigh));
 						_edges.Add(new float4(line.V1, line.V2));
 						z.Count++;
 					}
 					if (z.Count < 3) continue;
+					_boundsLow = math.min(_boundsLow, low);
+					_boundsHigh = math.max(_boundsHigh, high);
 					_items.Add(item, _zones.Length);
 					_zones.Add(z);
+					_bounds.Add(new ZoneBounds { Low = low, High = high });
 				}
 			}
 		}
 
-		private bool Inside(in Zone z, double3 point)
+		private bool Inside(in Zone z, in ZoneBounds bounds, double3 point)
 		{
-			if (math.any(point < z.Low) || math.any(point > z.High)) return false;
-			if (z.Kicker) return math.distancesq(point.xy, (double2)z.Centre) < (double)z.Radius * z.Radius;
+			if (math.any(point < bounds.Low) || math.any(point > bounds.High)) return false;
+			if (z.Kicker) return math.distancesq(point.xy, (double2)z.Centre) < z.RadiusSq;
 			var inside = false;
-			for (var i = z.First; i < z.First + z.Count; i++) {
+			var px = point.x;
+			var py = point.y;
+			var end = z.First + z.Count;
+			for (var i = z.First; i < end; i++) {
 				double4 e = _edges[i];
-				if ((e.y > point.y) != (e.w > point.y) &&
-					point.x < e.x + (e.z - e.x) * (point.y - e.y) / (e.w - e.y)) inside = !inside;
+				if ((e.y > py) != (e.w > py) &&
+					px < e.x + (e.z - e.x) * (py - e.y) / (e.w - e.y)) inside = !inside;
 			}
 			return inside;
 		}
@@ -174,24 +205,39 @@ namespace VisualPinball.Unity
 			_crossings[i] = crossing;
 		}
 
-		private void Chord(int index, in UnifiedBall ball, double3 start, double3 end, bool held)
+		private void Chord(int index, in UnifiedBall ball, float3 startF, float3 endF, float3 lo, float3 hi, bool held)
 		{
 			ref var z = ref _zones.GetElementAsRef(index);
+			ref var bounds = ref _bounds.GetElementAsRef(index);
+			double3 start = startF;
+			double3 end = endF;
 			var d = end - start;
+			if (d.x == 0 && d.y == 0 && d.z == 0) {
+				var stationaryInside = Inside(in z, in bounds, end);
+				if (stationaryInside != held) Queue(index, in ball, 0, stationaryInside);
+				return;
+			}
 			_cuts.Clear();
 			if (z.Kicker) {
 				var q = start.xy - z.Centre;
 				var a = math.lengthsq(d.xy);
 				var b = math.dot(q, d.xy);
-				var disc = b * b - a * (math.lengthsq(q) - (double)z.Radius * z.Radius);
+				var disc = b * b - a * (math.lengthsq(q) - z.RadiusSq);
 				if (a > 0 && disc > 0) {
 					var root = math.sqrt(disc);
 					Cut((-b - root) / a);
 					Cut((-b + root) / a);
 				}
-			} else {
-				for (var i = z.First; i < z.First + z.Count; i++) {
-					double4 edge = _edges[i];
+			} else if (d.x != 0 || d.y != 0) {
+				var loXY = lo.xy;
+				var hiXY = hi.xy;
+				var edgeEnd = z.First + z.Count;
+				for (var i = z.First; i < edgeEnd; i++) {
+					var ef = _edges[i];
+					var v1 = ef.xy;
+					var v2 = ef.zw;
+					if (math.any(hiXY < math.min(v1, v2)) || math.any(loXY > math.max(v1, v2))) continue;
+					double4 edge = ef;
 					var r = edge.zw - edge.xy;
 					var a = edge.xy - start.xy;
 					var det = d.x * r.y - d.y * r.x;
@@ -201,19 +247,27 @@ namespace VisualPinball.Unity
 				}
 			}
 			if (d.z != 0) {
-				Cut((z.Low.z - start.z) / d.z);
-				Cut((z.High.z - start.z) / d.z);
+				double lowZ = bounds.Low.z, highZ = bounds.High.z;
+				if (lowZ >= lo.z && lowZ <= hi.z) Cut((lowZ - start.z) / d.z);
+				if (highZ >= lo.z && highZ <= hi.z) Cut((highZ - start.z) / d.z);
+			}
+			if (_cuts.Length == 0) {
+				var mid = Inside(in z, in bounds, start + 0.5 * d);
+				if (mid != held) Queue(index, in ball, 0, mid);
+				var endInside = Inside(in z, in bounds, end);
+				if (mid != endInside) Queue(index, in ball, 1, endInside);
+				return;
 			}
 			var from = 0.0;
 			for (var j = 0; j <= _cuts.Length; j++) {
 				var to = j == _cuts.Length ? 1 : _cuts[j];
 				if (to <= from) continue;
-				var inside = Inside(in z, start + (0.5 * (from + to)) * d);
+				var inside = Inside(in z, in bounds, start + (0.5 * (from + to)) * d);
 				if (inside != held) Queue(index, in ball, from, inside);
 				held = inside;
 				from = to;
 			}
-			var final = Inside(in z, end);
+			var final = Inside(in z, in bounds, end);
 			if (held != final) Queue(index, in ball, 1, final);
 		}
 
@@ -223,7 +277,9 @@ namespace VisualPinball.Unity
 		{
 			for (var j = 0; j < _zones.Length; j++) {
 				ref var z = ref _zones.GetElementAsRef(j);
-				if (!z.Kicker || !Inside(in z, to) || Inside(in z, from)) continue;
+				if (!z.Kicker) continue;
+				ref var zb = ref _bounds.GetElementAsRef(j);
+				if (!Inside(in z, in zb, to) || Inside(in z, in zb, from)) continue;
 				_projectedInside.Add(new int2(id, j));
 			}
 		}
@@ -233,8 +289,9 @@ namespace VisualPinball.Unity
 			for (var i = _projectedInside.Length - 1; i >= 0; i--) {
 				var p = _projectedInside[i];
 				ref var z = ref _zones.GetElementAsRef(p.y);
+				ref var zb = ref _bounds.GetElementAsRef(p.y);
 				if (!state.Balls.TryGetEntryIndex(p.x, out var entry)
-					|| !Inside(in z, state.Balls.GetValueByEntryIndex(entry).Position))
+					|| !Inside(in z, in zb, state.Balls.GetValueByEntryIndex(entry).Position))
 					_projectedInside.RemoveAtSwapBack(i);
 			}
 		}
@@ -254,6 +311,20 @@ namespace VisualPinball.Unity
 		{
 			if (_zones.Length == 0) return;
 			_crossings.Clear();
+			var hasDisabled = !state.DisabledCollisionItems.IsEmpty;
+			_occupied.Clear();
+			if (state.InsideOfs.HasOccupiedItems) {
+				using var items = state.InsideOfs.OccupiedItems();
+				while (items.MoveNext()) {
+					var item = items.Current.Key;
+					if (!_items.TryGetValue(item, out var index) || index < 0) continue;
+					if (hasDisabled && state.DisabledCollisionItems.Contains(item)) continue;
+					_occupied.Add(new OccupiedZone { Zone = index, Bits = items.Current.Value });
+				}
+			}
+			var useMask = _zones.Length <= 64;
+			var hasOccupied = _occupied.Length > 0;
+			var zoneCount = _zones.Length;
 			for (var i = 0; i < bodies.Length; i++) {
 				ref var body = ref bodies.GetElementAsRef(i);
 				var a = _start[i];
@@ -261,24 +332,33 @@ namespace VisualPinball.Unity
 				_start[i] = b;
 				var lo = math.min(a, b);
 				var hi = math.max(a, b);
+				var hasBit = false;
+				var bit = 0;
+				ulong insideMask = 0;
 				// Teleports and externally changed kicker memberships can
 				// require an exit even when the entire chord is outside.
 				// Read the authoritative sparse bitset, not a second cache.
-				if (state.InsideOfs.TryGetBitIndex(body.Id, out var bit)) {
-					using var items = state.InsideOfs.OccupiedItems();
-					while (items.MoveNext()) {
-						if (!items.Current.Value.IsSet(bit) || !_items.TryGetValue(items.Current.Key, out var index) || index < 0) continue;
+				if (hasOccupied && state.InsideOfs.TryGetBitIndex(body.Id, out bit)) {
+					hasBit = true;
+					for (var k = 0; k < _occupied.Length; k++) {
+						var occ = _occupied[k];
+						if (!occ.Bits.IsSet(bit)) continue;
+						var index = occ.Zone;
+						if (useMask) insideMask |= 1UL << index;
 						ref var zone = ref _zones.GetElementAsRef(index);
-						if (zone.Kicker && body.InvMass == 0 || state.DisabledCollisionItems.Contains(zone.Item)) continue;
-						if (math.any(hi < zone.Low) || math.any(lo > zone.High)) Queue(index, in body, 0, false);
+						if (zone.Kicker && body.InvMass == 0) continue;
+						ref var zb = ref _bounds.GetElementAsRef(index);
+						if (math.any(hi < zb.Low) || math.any(lo > zb.High)) Queue(index, in body, 0, false);
 					}
 				}
-				for (var j = 0; j < _zones.Length; j++) {
+				if (math.any(hi < _boundsLow) || math.any(lo > _boundsHigh)) continue;
+				for (var j = 0; j < zoneCount; j++) {
+					ref var zb = ref _bounds.GetElementAsRef(j);
+					if (math.any(hi < zb.Low) || math.any(lo > zb.High)) continue;
 					ref var z = ref _zones.GetElementAsRef(j);
-					if (math.any(hi < z.Low) || math.any(lo > z.High)) continue;
-					if (z.Kicker && body.InvMass == 0 || state.DisabledCollisionItems.Contains(z.Item)) continue;
-					var held = state.InsideOfs.IsInsideOf(z.Item, body.Id);
-					if (z.Kicker && !held) {
+					if (z.Kicker && body.InvMass == 0 || (hasDisabled && state.DisabledCollisionItems.Contains(z.Item))) continue;
+					var held = hasBit && (useMask ? (insideMask & (1UL << j)) != 0 : state.InsideOfs.IsInsideOfBit(z.Item, bit));
+					if (z.Kicker && !held && _projectedInside.Length > 0) {
 						for (var k = 0; k < _projectedInside.Length; k++) {
 							if (math.all(_projectedInside[k] == new int2(body.Id, j))) {
 								held = true;
@@ -286,7 +366,7 @@ namespace VisualPinball.Unity
 							}
 						}
 					}
-					Chord(j, in body, a, b, held);
+					Chord(j, in body, a, b, lo, hi, held);
 				}
 			}
 			for (var i = 0; i < _crossings.Length; i++) {
@@ -298,7 +378,7 @@ namespace VisualPinball.Unity
 					ref var kicker = ref state.KickerStates.GetValueByRef(z.Item);
 					if (e.Inside) {
 						if (ball.IsFrozen || kicker.Collision.HasBall) continue;
-						Park(ref state, ref ball, ref kicker.Collision, z.Item, new float3(z.Centre, z.Low.z), kicker.Static.FallIn);
+						Park(ref state, ref ball, ref kicker.Collision, z.Item, new float3(z.Centre, _bounds[e.Zone].Low.z), kicker.Static.FallIn);
 						// A capture ends this trajectory. Other balls still own
 						// their later crossings, even within the same segment.
 						for (var j = i + 1; j < _crossings.Length; j++) {
@@ -308,7 +388,7 @@ namespace VisualPinball.Unity
 						for (var j = 0; j < bodies.Length; j++) {
 							if (bodies[j].Id == ball.Id) _start[j] = ball.Position;
 						}
-					} else if (kicker.Collision.BallId == ball.Id || !state.InsideOfs.IsInsideOf(z.Item, ball.Id)) continue;
+					} else if (kicker.Collision.BallId == ball.Id || !state.InsideOfs.IsInsideOfReadOnly(z.Item, ball.Id)) continue;
 				}
 				if (!z.Kicker) SetTriggerMembership(ref state, z.Item, e.Ball, e.Inside);
 				else if (!e.Inside) state.InsideOfs.SetOutsideOf(z.Item, e.Ball);
@@ -339,8 +419,8 @@ namespace VisualPinball.Unity
 			for (var i = 0; i < _zones.Length; i++) {
 				ref var zone = ref _zones.GetElementAsRef(i);
 				if (zone.Kicker || state.DisabledCollisionItems.Contains(zone.Item)) continue;
-				var inside = Inside(in zone, ball.Position);
-				if (inside == state.InsideOfs.IsInsideOf(zone.Item, ball.Id)) continue;
+				var inside = Inside(in zone, in _bounds.GetElementAsRef(i), ball.Position);
+				if (inside == state.InsideOfs.IsInsideOfReadOnly(zone.Item, ball.Id)) continue;
 				SetTriggerMembership(ref state, zone.Item, ball.Id, inside);
 				state.EventQueue.Enqueue(new EventData(inside ? EventId.HitEventsHit : EventId.HitEventsUnhit, zone.Item, ball.Id, true));
 			}
