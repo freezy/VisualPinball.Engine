@@ -58,7 +58,8 @@ namespace VisualPinball.Unity
 		internal NativeList<UnifiedFlipper> Flippers;
 		internal NativeList<UnifiedSling> Slings;
 		internal NativeParallelHashMap<int, UnifiedWire> Wires;
-		internal NativeList<int> MovingWires;
+		// Stores (itemId, wireEntryIndex); Wires is populated once during collider bake and never mutated at runtime.
+		internal NativeList<int2> MovingWires;
 		internal NativeList<int> MovingCaps;
 		internal NativeList<int2> MovingJets;
 		internal NativeList<int2> Discs;
@@ -100,7 +101,7 @@ namespace VisualPinball.Unity
 			Flippers = new NativeList<UnifiedFlipper>(4, allocator);
 			Slings = new NativeList<UnifiedSling>(4, allocator);
 			Wires = new NativeParallelHashMap<int, UnifiedWire>(4, allocator);
-			MovingWires = new NativeList<int>(4, allocator);
+			MovingWires = new NativeList<int2>(4, allocator);
 			MovingJets = new NativeList<int2>(4, allocator);
 			Discs = new NativeList<int2>(2, allocator);
 			RaisedDiscs = new NativeList<int2>(2, allocator);
@@ -173,6 +174,8 @@ namespace VisualPinball.Unity
 		private static readonly ProfilerMarker PerfMarkerUnifiedHingeAdvance = new("Unified.Hinge.Advance");
 		private static readonly ProfilerMarker PerfMarkerUnifiedDiscCollect = new("Unified.Disc.Collect");
 		private static readonly ProfilerMarker PerfMarkerUnifiedDiscFree = new("Unified.Disc.Free");
+		private static readonly ProfilerMarker PerfMarkerUnifiedWireCollect = new("Unified.Wire.Collect");
+		private static readonly ProfilerMarker PerfMarkerUnifiedWireAdvance = new("Unified.Wire.Advance");
 		private static readonly ProfilerMarker PerfMarkerUnifiedPublish = new("Unified.PublishContacts");
 
 		private UnifiedWorkspace _unified;
@@ -824,13 +827,18 @@ namespace VisualPinball.Unity
 					_unified.MovingCaps.RemoveAtSwapBack(i);
 				}
 			}
-			for (var i = _unified.MovingWires.Length - 1; i >= 0; i--) {
-				var item = _unified.MovingWires[i];
-				ref var wire = ref _unified.Wires.GetValueByRef(item);
-				wire.Advance(ref state, item, dt);
-				if (wire.Angle == 0 && wire.Rate == 0) {
-					wire.Moving = false;
-					_unified.MovingWires.RemoveAtSwapBack(i);
+			if (_unified.MovingWires.Length > 0) {
+				using (PerfMarkerUnifiedWireAdvance.Auto()) {
+					var g = (double3)state.Env.Gravity * (Speed / 0.01);
+					for (var i = _unified.MovingWires.Length - 1; i >= 0; i--) {
+						var entry = _unified.MovingWires[i];
+						ref var wire = ref _unified.Wires.GetValueByEntryIndex(entry.y);
+						wire.Advance(ref state, entry.x, dt, g);
+						if (wire.Angle == 0 && wire.Rate == 0) {
+							wire.Moving = false;
+							_unified.MovingWires.RemoveAtSwapBack(i);
+						}
+					}
 				}
 			}
 			if (_unified.Gates.Length > 0 || _unified.Spinners.Length > 0) {
@@ -992,9 +1000,14 @@ namespace VisualPinball.Unity
 				}
 				if (header.ItemType == ItemType.Trigger && header.Type == ColliderType.Line3D && !colliders.IsKinematic
 					&& _unified.Wires.TryGetEntryIndex(header.ItemId, out var wireIndex)) {
-					ref var wire = ref _unified.Wires.GetValueByEntryIndex(wireIndex);
-					var c = new UnifiedContact { A = index, B = -1, BallId = ball.Id, ColliderId = id, ItemId = header.ItemId };
-					if (wire.Probe(in ball, ref c, ref dt) && !recoverySweep) AddContact(ref c);
+					using (PerfMarkerUnifiedWireCollect.Auto()) {
+						ref var wire = ref _unified.Wires.GetValueByEntryIndex(wireIndex);
+						if (wire.ProbeGeometry(in ball, ref dt, out var hit) && !recoverySweep) {
+							var c = new UnifiedContact { A = index, B = -1, BallId = ball.Id, ColliderId = id, ItemId = header.ItemId };
+							wire.FinishProbe(ball.Radius * Length, in hit, ref c);
+							AddContact(ref c);
+						}
+					}
 					continue;
 				}
 				if (!colliders.IsKinematic && header.IsTransformed && (header.Type == ColliderType.Spinner || header.Type == ColliderType.Gate)) {
@@ -1744,12 +1757,14 @@ namespace VisualPinball.Unity
 						_unified.MovingJets.Add(new int2(d.ItemId, entry));
 				} else if (d.Kind == DriveKind.Hinge) {
 					if (d.Model.Hinge.SwitchWire) {
-						ref var wire = ref _unified.Wires.GetValueByRef(d.ItemId);
-						wire.Hinge.Accept(in d);
-						wire.Press(_unified.Balls[d.Owner].Id);
-						if (!wire.Moving) {
-							wire.Moving = true;
-							_unified.MovingWires.Add(d.ItemId);
+						if (_unified.Wires.TryGetEntryIndex(d.ItemId, out var wireEntry)) {
+							ref var wire = ref _unified.Wires.GetValueByEntryIndex(wireEntry);
+							wire.Hinge.Accept(in d);
+							wire.Press(_unified.Balls[d.Owner].Id);
+							if (!wire.Moving) {
+								wire.Moving = true;
+								_unified.MovingWires.Add(new int2(d.ItemId, wireEntry));
+							}
 						}
 					} else if (d.Model.Hinge.Spinner) state.SpinnerStates.GetValueByRef(d.ItemId).Hinge.Accept(in d);
 					else state.GateStates.GetValueByRef(d.ItemId).Hinge.Accept(in d);

@@ -33,18 +33,29 @@ namespace VisualPinball.Unity
 		internal bool Moving;
 		internal int Owner;
 		private bool _closed;
-
 		// A second ball can depress a returning wire. Preserve the
 		// owner through the matching unhit, even if another ball joins.
 		internal void Press(int ball)
 		{
 			if (!_closed) Owner = ball;
 		}
-		private float3 _axis, _lane, _pivot;
+		private float3 _axis, _lane, _up, _pivot;
 		private int _clamp;
 		private FixedList512Bytes<float2> _points;
+		// Per-segment precomputed (dx, dy, length, invLenSq) for _points[i] -> _points[i+1].
+		private FixedList512Bytes<float4> _segments;
 		private const double Radius = 0.0005;
 		private const double Pivot = -19.3;
+		private const double InvLog3 = 1.0 / 1.0986122886681098;
+
+		internal struct ProbeHit
+		{
+			internal double3 Normal, Lever, Local;
+			internal double2 Foot;
+			internal double Depth, IncomingSpeed;
+			internal int Segment;
+			internal bool Blocked;
+		}
 
 		// BodyStopPlace::Setup for SpringStopSteel (e = 0.2 at 0.1 m/s).
 		private static readonly double[] StopTable = {
@@ -55,7 +66,7 @@ namespace VisualPinball.Unity
 
 		internal static double Restitution(double speed)
 		{
-			var u = math.clamp(math.log(math.max(1, speed * 1e4)) / math.log(3.0), 0, 11);
+			var u = math.clamp(math.log(math.max(1, speed * 1e4)) * InvLog3, 0, 11);
 			var i = math.min((int)u, 10);
 			return math.lerp(StopTable[i], StopTable[i + 1], u - i);
 		}
@@ -166,6 +177,7 @@ namespace VisualPinball.Unity
 			var lane = math.normalizesafe(frame.c1.xyz);
 			wire._lane = lane;
 			wire._axis = math.normalizesafe(math.cross(frame.c2.xyz, lane));
+			wire._up = math.cross(lane, wire._axis);
 			wire._pivot = frame.c3.xyz + (float)(0.001 / Length) * ((float)Pivot * math.normalize(frame.c2.xyz) - lane * (float)centre);
 			wire.Peak = (peak - new double2(0, Pivot)) * 0.001;
 			wire.Full = (float)(math.acos((wire.Peak.y - 0.001 * (peak.y + 3)) / math.length(wire.Peak))
@@ -183,6 +195,10 @@ namespace VisualPinball.Unity
 				low = math.min(low, math.min(start, end));
 				high = math.max(high, math.max(start, end));
 				if (i > 0) {
+					var segD = (float2)p - (float2)previous;
+					var lenSq = math.lengthsq(segD);
+					var segLen = math.sqrt(lenSq);
+					wire._segments.Add(new float4(segD.x, segD.y, segLen, lenSq > 0 ? 1f / lenSq : 0f));
 					var m = 7850 * math.PI * Radius * Radius * math.distance(p, previous);
 					mass += m;
 					first += 0.5 * m * (p + previous);
@@ -204,11 +220,21 @@ namespace VisualPinball.Unity
 				+ (float)((p.y * cs - p.x * sn) / Length) * math.cross(_lane, _axis);
 		}
 
-		internal double Drop(double angle) => Peak.y * (1 - math.cos(angle)) + Peak.x * math.sin(angle);
+		internal double Drop(double angle)
+		{
+			if (angle == 0) return 0;
+			math.sincos(angle, out var sn, out var cs);
+			return Peak.y * (1 - cs) + Peak.x * sn;
+		}
 
 		internal void Advance(ref PhysicsState state, int id, float dt)
 		{
-			Hinge.Advance(ref state, id, ref Angle, ref Rate, 0, Full, dt);
+			Advance(ref state, id, dt, (double3)state.Env.Gravity * (Speed / 0.01));
+		}
+
+		internal void Advance(ref PhysicsState state, int id, float dt, double3 g)
+		{
+			Hinge.Advance(ref state, id, ref Angle, ref Rate, 0, Full, dt, g);
 			var drop = Drop(Angle);
 			ref var trigger = ref state.TriggerStates.GetValueByRef(id);
 			trigger.Movement.HeightOffset = -(float)(drop / Length);
@@ -230,9 +256,19 @@ namespace VisualPinball.Unity
 			var sum = double4.zero;
 			for (var i = _clamp; i <= segment; i++) {
 				double2 a = _points[i];
-				double2 b = i == segment ? contact : _points[i + 1];
-				var d = b - a;
-				var length = math.length(d);
+				double2 d;
+				double length;
+				double2 b;
+				if (i == segment) {
+					b = contact;
+					d = b - a;
+					length = math.length(d);
+				} else {
+					var seg = _segments[i];
+					b = _points[i + 1];
+					d = new double2(seg.x, seg.y);
+					length = seg.z;
+				}
 				if (length <= 1e-12) continue;
 				var mid = contact - 0.5 * (a + b);
 				var moment = mid * mid + d * d / 12;
@@ -254,50 +290,79 @@ namespace VisualPinball.Unity
 			return math.dot(force, math.mul(matrix, force));
 		}
 
-		internal bool Probe(in BallState ball, ref UnifiedContact c, ref float dt)
+		internal bool ProbeGeometry(in BallState ball, ref float dt, out ProbeHit hit)
 		{
-			math.sincos(Angle, out var sn, out var cs);
-			var up = math.cross(_lane, _axis);
-			var along = cs * _lane - sn * up;
-			var vertical = sn * _lane + cs * up;
+			float3 along, vertical;
+			if (Angle == 0) {
+				along = _lane;
+				vertical = _up;
+			} else {
+				math.sincos(Angle, out var sn, out var cs);
+				along = cs * _lane - sn * _up;
+				vertical = sn * _lane + cs * _up;
+			}
 			var delta = ball.Position - _pivot;
 			var p = new float2(math.dot(delta, along), math.dot(delta, vertical)) * (float)Length;
 			var closest = float.MaxValue;
 			var foot = float2.zero;
 			var segment = 0;
-			for (var i = 1; i < _points.Length; i++) {
-				var a = _points[i - 1];
-				var d = _points[i] - a;
-				var q = a + math.saturate(math.dot(p - a, d) / math.lengthsq(d)) * d;
+			var segCount = _segments.Length;
+			for (var i = 0; i < segCount; i++) {
+				var a = _points[i];
+				var seg = _segments[i];
+				var d = seg.xy;
+				var q = a + math.saturate(math.dot(p - a, d) * seg.w) * d;
 				var sq = math.distancesq(p, q);
 				if (sq >= closest) continue;
 				closest = sq;
 				foot = q;
-				segment = i - 1;
+				segment = i;
 			}
-			var offset = (double3)delta * Length - (double3)along * foot.x - (double3)vertical * foot.y;
-			var n = math.normalizesafe(offset, (double3)up);
-			var lever = math.cross((double3)_axis, (double3)delta * Length - n * (ball.Radius * Length));
-			var torque = -math.dot(lever, n);
-			var blocked = Angle <= 0 && torque < 0 && Rate <= 0 || Angle >= Full && torque > 0 && Rate >= 0;
+			var deltaSi = (double3)delta * Length;
+			var offset = deltaSi - (double3)along * foot.x - (double3)vertical * foot.y;
+			var len = math.length(offset);
+			var n = len > 1e-19 ? offset / len : (double3)_up;
+			var lever = math.cross((double3)_axis, deltaSi - n * (ball.Radius * Length));
 			var speed = -math.dot((double3)ball.Velocity - Rate * lever / Length, n);
-			var gap = (math.length(offset) - Radius) / Length - ball.Radius;
+			var gap = (len - Radius) / Length - ball.Radius;
 			if (gap > 0.001) {
 				if (speed > 0 && gap <= speed * dt) dt = math.min(dt, math.max(0.0005f, (float)(gap / speed)));
+				hit = default;
 				return false;
 			}
 			dt = math.min(dt, 0.005f);
+			var torque = -math.dot(lever, n);
+			hit = new ProbeHit {
+				Normal = n,
+				Lever = lever,
+				Local = new double3(math.dot(n, along), math.dot(n, vertical), math.dot(n, _axis)),
+				Foot = foot,
+				Depth = -gap * Length,
+				IncomingSpeed = speed,
+				Segment = segment,
+				Blocked = Angle <= 0 && torque < 0 && Rate <= 0 || Angle >= Full && torque > 0 && Rate >= 0
+			};
+			return true;
+		}
+
+		internal void FinishProbe(double ballRadiusSi, in ProbeHit hit, ref UnifiedContact c)
+		{
 			c.Hinge = c.Wire = true;
-			c.Normal = n;
+			c.Normal = hit.Normal;
 			c.Axis = _axis;
-			c.Lever = lever;
+			c.Lever = hit.Lever;
 			c.StartOmega = Rate * 100.0;
-			c.Depth = -gap * Length;
-			c.IncomingSpeed = speed;
-			c.InverseDriveMass = blocked ? 0 : 1 / Hinge.Inertia;
-			var local = new double3(math.dot(n, along), math.dot(n, vertical), math.dot(n, _axis));
-			var compliance = Compliance(segment, foot, local, out var across);
-			c.Law = UnifiedContactLaw.Hinge(ball.Radius * Length, compliance, across);
+			c.Depth = hit.Depth;
+			c.IncomingSpeed = hit.IncomingSpeed;
+			c.InverseDriveMass = hit.Blocked ? 0 : 1 / Hinge.Inertia;
+			var compliance = Compliance(hit.Segment, hit.Foot, hit.Local, out var across);
+			c.Law = UnifiedContactLaw.Hinge(ballRadiusSi, compliance, across);
+		}
+
+		internal bool Probe(in BallState ball, ref UnifiedContact c, ref float dt)
+		{
+			if (!ProbeGeometry(in ball, ref dt, out var hit)) return false;
+			FinishProbe(ball.Radius * Length, in hit, ref c);
 			return true;
 		}
 	}

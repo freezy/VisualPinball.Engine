@@ -274,20 +274,102 @@ namespace VisualPinball.Unity
 				Coupled = false;
 			} else if (SwitchWire) {
 				if (start == 0 && angle == 0) return;
+				// Keep the free-step switch-wire equations in sync with Evaluate().
+				var gy = math.dot(g, (double3)_front);
+				var zAxis = math.cross((double3)_front, (double3)_axis);
+				var gz = math.dot(g, zAxis);
+				var spring = _spring + gy * _gravitySlope.x - gz * _gravitySlope.y;
+				var bladeBase = _preload + gy * _vertical - gz * _moment;
+				var massGy = _mass * gy;
+				var massGz = _mass * gz;
+				math.sincos((double)angle, out var sin0, out var cos0);
+				var invH = 1.0 / h;
+				var halfH2 = 0.5 * h * h;
+				var cachedLoad = _cachedLoad;
+				var cachedCbrt = _cachedCbrt;
+				var pinSliding = _pin.Sliding;
+				var pinForceBound = _pin.Stiffness * math.abs(_pin.Stretch);
+				var effMuPivot = pinSliding ? _pinMuPivot * 0.85 : _pinMuPivot;
+				var minLoadForBound = 0.125 * cachedLoad;
+				var quarterCachedK = 0.25 * _pinKScale * cachedCbrt;
 				for (var i = 0; i < 8; i++) {
-					var impulse = Evaluate(angle, start, next, h, g, default, out var bearing, out var slope);
-					var residual = Inertia * (start - next) + impulse;
+					var omega = 0.5 * (start + next);
+					var da = h * omega;
+					var halfDa = 0.5 * da;
+					SinCosSinc(halfDa, out var sd, out var cd, out _);
+					var sin = sin0 * cd + cos0 * sd;
+					var cos = cos0 * cd - sin0 * sd;
+					var along = _moment * cos + _vertical * sin;
+					var up = _vertical * cos - _moment * sin;
+					var omega2 = omega * omega;
+					var fFront = massGy + omega2 * along;
+					var fZ = massGz + omega2 * up;
+					var normalLoad = math.sqrt(fFront * fFront + fZ * fZ);
+					double drag, pinSlope;
+					var k = 0.0;
+					var pinStart = 0.0;
+					var slope = 0.0;
+					var sliding = false;
+					var fastSlide = false;
+					if (normalLoad <= 0) {
+						drag = 0;
+						pinSlope = 0;
+						fastSlide = true;
+					} else {
+						var limit = effMuPivot * normalLoad;
+						if (normalLoad >= minLoadForBound && quarterCachedK * math.abs(da) > limit + pinForceBound) {
+							drag = da > 0 ? -limit : limit;
+							pinSlope = 0;
+							sliding = true;
+							fastSlide = true;
+						} else {
+							if (normalLoad != cachedLoad) {
+								cachedCbrt = Cbrt(normalLoad, cachedCbrt);
+								cachedLoad = normalLoad;
+							}
+							k = _pinKScale * cachedCbrt;
+							var pinDrag = _pinDragScale * math.sqrt(k);
+							pinStart = _pin.Stretch * math.min(1, _pin.Stiffness / k);
+							slope = 0.5 * k + pinDrag * invH;
+							var trial = -k * pinStart - slope * da;
+							drag = math.clamp(trial, -limit, limit);
+							sliding = trial != drag;
+							pinSlope = sliding ? 0 : slope;
+						}
+					}
+					var blade = bladeBase + spring * (angle + halfDa);
+					var residual = Inertia * (start - next) + h * (drag - blade + gy * up - gz * along);
 					if (math.abs(residual) < 1e-13 || i == 7) {
-						_pin = bearing;
+						if (normalLoad <= 0) {
+							_pin = default;
+						} else {
+							if (fastSlide) {
+								if (normalLoad != cachedLoad) {
+									cachedCbrt = Cbrt(normalLoad, cachedCbrt);
+									cachedLoad = normalLoad;
+								}
+								k = _pinKScale * cachedCbrt;
+								var pinDrag = _pinDragScale * math.sqrt(k);
+								pinStart = _pin.Stretch * math.min(1, _pin.Stiffness / k);
+								slope = 0.5 * k + pinDrag * invH;
+							}
+							_pin = new UnifiedPin {
+								Stiffness = k,
+								Sliding = sliding,
+								Stretch = pinStart + (sliding ? (-drag - k * pinStart) / slope : da)
+							};
+							_cachedLoad = cachedLoad;
+							_cachedCbrt = cachedCbrt;
+						}
 						break;
 					}
-					next += residual / (Inertia + slope);
+					next += residual / (Inertia + halfH2 * (0.5 * (spring + gy * along + gz * up) + pinSlope));
 				}
 			} else {
 				// Keep the free-step cam, load and pin friction equations in sync with Evaluate().
 				var gy = math.dot(g, (double3)_front);
 				if (start == 0 && angle == 0 && math.abs(gy) < 1e-6 * (Speed / 0.01)) return;
-				math.sincos(angle, out var sin0, out var cos0);
+				math.sincos((double)angle, out var sin0, out var cos0);
 				var gz = g.z;
 				// Gate resting against a stop with gravity pushing into the stop stays pinned at zero rate.
 				if (!Spinner && start == 0 && _pin.Stiffness == 0 && min != max && (angle == min || angle == max)) {
