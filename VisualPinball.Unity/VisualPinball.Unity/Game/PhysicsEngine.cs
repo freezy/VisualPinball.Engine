@@ -340,8 +340,10 @@ namespace VisualPinball.Unity
 			}
 		}
 
+		// Use the same FIFO on both clocks. Switching back to Unity must
+		// not let a new level overtake a queued simulation-thread command.
 		internal void SetSlingActuator(int rubberId, bool energized)
-			=> MutateState((ref PhysicsState state) => _ctx.PhysicsCycle.SetSlingActuator(rubberId, energized));
+			=> Schedule((ref PhysicsState state) => _ctx.PhysicsCycle.SetSlingActuator(rubberId, energized));
 
 		internal void MutateState(InputAction action)
 		{

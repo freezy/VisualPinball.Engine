@@ -14,6 +14,7 @@
 // You should have received a copy of the GNU General Public License
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
 
+using System.Runtime.InteropServices;
 using Unity.Mathematics;
 using static VisualPinball.Unity.UnifiedContactLaw;
 
@@ -29,6 +30,8 @@ namespace VisualPinball.Unity
 		private double _rated, _up, _down, _drag, _coast, _torque;
 		private double _scale, _angle;
 		private UnifiedPin _shaft;
+		[MarshalAs(UnmanagedType.U1)]
+		private bool _freewheel;
 		internal double Rate, Inertia, Radius;
 		internal bool Ready => Inertia > 0;
 		internal double Drive, Damping;
@@ -72,7 +75,9 @@ namespace VisualPinball.Unity
 			var down = table.SpinDown > 0 && max > 0 ? max / table.SpinDown : 4;
 			var radius = table.Radius * Length;
 			if (radius != Radius || _rated != rated || _up != up || _down != down) Derive(radius, rated, up, down);
-			Drive = table.MotorOn && table.SpinUp > 0 ? math.sign(table.TargetSpeed) * _torque : 0;
+			// Keep a finite inertia for contact even with a disabled ramp.
+			_freewheel = (table.MotorOn ? table.SpinUp : table.SpinDown) <= 0;
+			Drive = table.MotorOn && !_freewheel ? math.sign(table.TargetSpeed) * _torque : 0;
 			Damping = Drive != 0 ? _drag : _coast;
 		}
 
@@ -121,6 +126,11 @@ namespace VisualPinball.Unity
 
 		internal double Evaluate(double end, double h, out UnifiedPin pin, out double tangent)
 		{
+			if (_freewheel) {
+				pin = default;
+				tangent = 0;
+				return 0;
+			}
 			var move = 0.5 * h * (Rate + end);
 			var torque = _shaft.Spring(move, h, Torsion, Inertia, Friction, out pin, out var slope);
 			tangent = 0.5 * h * (Damping + h * slope);

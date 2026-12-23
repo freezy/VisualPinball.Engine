@@ -895,26 +895,53 @@ namespace VisualPinball.Unity.Test
 		[Test]
 		public void ExternalSlingCanEnergizeBeforePlateBinding()
 		{
-			var root = new GameObject("Sling startup");
-			try {
-				root.SetActive(false);
-				var physics = root.AddComponent<PhysicsEngine>();
-				physics.UseUnifiedPhysics = true;
-				var sling = root.AddComponent<RubberSlingshotComponent>();
-				sling.SelfWired = false;
-				sling.SlingshotWall = root.AddComponent<SurfaceComponent>();
-				var api = new RubberSlingshotApi(root, null, physics, sling);
-				var changes = 0;
-				api.CoilStatusChanged += (_, _) => changes++;
-				api.SetCoil(true);
-				api.SetCoil(true);
-				Assert.That(api.HasUnifiedPlate, Is.False);
-				Assert.That(api.IsCoilEnergized, Is.True);
-				Assert.That(api.CoilEnergizeCount, Is.EqualTo(1));
-				Assert.That(changes, Is.EqualTo(1));
-			} finally {
-				Object.DestroyImmediate(root);
-			}
+			using var rig = new Rig();
+			var physics = rig.Engine;
+			var root = physics.gameObject;
+			physics.UseUnifiedPhysics = true;
+			var sling = root.AddComponent<RubberSlingshotComponent>();
+			sling.SelfWired = false;
+			sling.SlingshotWall = root.AddComponent<SurfaceComponent>();
+			var api = new RubberSlingshotApi(root, null, physics, sling);
+			var changes = 0;
+			api.CoilStatusChanged += (_, _) => changes++;
+			api.SetCoil(true);
+			api.SetCoil(true);
+			Assert.That(api.HasUnifiedPlate, Is.False);
+			Assert.That(api.IsCoilEnergized, Is.True);
+			Assert.That(api.CoilEnergizeCount, Is.EqualTo(1));
+			Assert.That(changes, Is.EqualTo(1));
+		}
+
+		[Test]
+		public void SlingCommandsStayOrderedWhenUnityResumesStepping()
+		{
+			using var rig = new Rig(sling: true, guided: true, selfWired: false);
+			rig.Context.UseExternalTiming = true;
+			rig.Engine.SetSlingActuator(rig.RubberId, true);
+			rig.Context.UseExternalTiming = false;
+			rig.Engine.SetSlingActuator(rig.RubberId, false);
+			Assert.That(rig.Context.InputActions.Count, Is.EqualTo(2));
+			ref var state = ref rig.Context.UpdateState();
+			while (rig.Context.InputActions.Count > 0) rig.Context.InputActions.Dequeue()(ref state);
+			rig.Put(new float3(0, 32, 25), new float3(0, -6, 0));
+			rig.Run(50);
+			Assert.That(rig.Ball().Velocity.y, Is.LessThan(6));
+		}
+
+		[TestCase(true)]
+		[TestCase(false)]
+		public void DisabledMotorRampPreservesUnloadedSpeed(bool powered)
+		{
+			var table = Turntable();
+			table.Speed = 100;
+			table.MotorOn = powered;
+			if (powered) table.SpinUp = 0;
+			else table.SpinDown = 0;
+			table.Disc.Configure(in table);
+			for (var i = 0; i < 100; i++) UnifiedDisc.Free(ref table, 0.001);
+			Assert.That(table.Speed, Is.EqualTo(100).Within(1e-5));
+			Assert.That(table.RotationAngle, Is.EqualTo(60).Within(1e-4));
 		}
 
 		[Test]
