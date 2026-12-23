@@ -40,5 +40,7 @@ namespace VisualPinball.Unity
 		internal float VisualSpeedFactor;
 		internal UnifiedDisc Disc;
 		internal int RollingSurfaceId;
+		[MarshalAs(UnmanagedType.U1)]
+		internal bool OverridesRollingSurface;
 	}
 }

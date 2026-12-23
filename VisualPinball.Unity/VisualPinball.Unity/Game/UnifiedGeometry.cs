@@ -248,9 +248,22 @@ namespace VisualPinball.Unity
 		internal bool Segment(float3 p, float3 travel, float3 a, float3 b, float radius)
 		{
 			var axis = b - a;
-			var t = math.dot(p - a, axis) / math.max(math.lengthsq(axis), 1e-12f);
-			if (!Radial(p - a - t * axis, radius)) return false;
-			var q = p + travel * Arrival(travel);
+			var lengthSq = math.max(math.lengthsq(axis), 1e-12f);
+			var t = math.dot(p - a, axis) / lengthSq;
+			var offset = p - a - t * axis;
+			if (!Radial(offset, radius)) return false;
+			var q = p;
+			if (Gap > 0.001f) {
+				// Solve the radial quadratic before checking the end planes.
+				// The linear closing-speed estimate is early for glancing hits.
+				var radial = travel - axis * (math.dot(travel, axis) / lengthSq);
+				var approach = -math.dot(offset, radial);
+				if (approach <= 0) return false;
+				var c = Gap * (Gap + 2 * radius);
+				var discriminant = approach * approach - math.lengthsq(radial) * c;
+				if (discriminant < 0) return false;
+				q += travel * math.saturate(c / (approach + math.sqrt(discriminant)));
+			}
 			return math.dot(q - a, axis) >= 0 && math.dot(b - q, axis) >= 0;
 		}
 

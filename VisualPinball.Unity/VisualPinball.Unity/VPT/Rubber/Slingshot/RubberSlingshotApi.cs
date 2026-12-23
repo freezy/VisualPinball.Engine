@@ -26,7 +26,8 @@ namespace VisualPinball.Unity
 	/// </summary>
 	/// <remarks>
 	/// The switch is the slingshot wall's: every slingshot event of the wall closes it
-	/// as a pulse. The coil only animates; the wall has already kicked the ball.
+	/// as a pulse. A bound unified plate transfers the coil force to the rubber.
+	/// Without a plate the wall supplies the kick and the coil drives animation only.
 	/// </remarks>
 	[Api]
 	public class RubberSlingshotApi : IApi, IApiSwitch, IApiSwitchDevice, IApiCoilDevice,
@@ -43,6 +44,9 @@ namespace VisualPinball.Unity
 
 		/// <summary>The actuator coil, driven by the gamelogic engine or a wire.</summary>
 		public DeviceCoil ActuatorCoil { get; }
+
+		/// <summary>Whether the solver bound a physical plate at startup. A coil event alone only reports the commanded level.</summary>
+		public bool HasUnifiedPlate => _component && _component.HasUnifiedPlate;
 
 		/// <summary>Whether the coil is currently energized.</summary>
 		public bool IsCoilEnergized { get; private set; }

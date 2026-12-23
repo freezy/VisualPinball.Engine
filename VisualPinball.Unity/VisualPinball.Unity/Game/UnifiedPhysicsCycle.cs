@@ -1048,8 +1048,14 @@ namespace VisualPinball.Unity
 						&& RollingPhysics.IsSupport(normal, state.Env.Gravity, (float)(-c.Depth / Length), (float)-c.IncomingSpeed)) {
 						ref var table = ref state.TurntableStates.GetValueByRef(c.ItemId);
 						var velocity = ball.Velocity - (float3)((c.SurfaceVelocity + c.Lever * table.Disc.Rate) / Speed);
+						// Explicit silence is an override, even though its surface ID is zero.
+						var surface = table.RollingSurfaceId;
+						if (!table.OverridesRollingSurface && c.ColliderId >= 0) {
+							ref var backing = ref (c.Kinematic ? ref state.KinematicColliders : ref state.Colliders);
+							surface = backing.GetHeader(c.ColliderId).RollingSurfaceId;
+						}
 						RollingPhysics.RecordSupport(ref _rollingCandidates, _unified.RollingOwners, ball.Id, c.ItemId,
-							table.RollingSurfaceId, velocity, normal, state.Env.Gravity, (float)(h * 100));
+							surface, velocity, normal, state.Env.Gravity, (float)(h * 100));
 					}
 					if (c.ColliderId < 0) continue;
 				}

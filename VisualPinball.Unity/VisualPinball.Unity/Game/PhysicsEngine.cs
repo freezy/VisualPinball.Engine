@@ -991,7 +991,11 @@ namespace VisualPinball.Unity
 				case SpinnerComponent c: _ctx.SpinnerStates.Ref[itemId] = c.CreateState(); break;
 				case SpringHingeComponent c: _ctx.SpringHingeStates.Ref[itemId] = c.CreateState(); break;
 				case SurfaceComponent c: _ctx.SurfaceStates.Ref[itemId] = c.CreateState(); break;
-				case TurntableComponent c: _ctx.TurntableStates.Ref[itemId] = c.CreateState(); break;
+				case TurntableComponent c:
+					var discState = c.CreateState();
+					if (UseUnifiedPhysics && _ctx.IsInitialized) BindDiscSurface(c, ref discState);
+					_ctx.TurntableStates.Ref[itemId] = discState;
+					break;
 				case TriggerComponent c: _ctx.TriggerStates.Ref[itemId] = c.CreateState(); break;
 			}
 
@@ -1380,6 +1384,13 @@ namespace VisualPinball.Unity
 			if (rolling) rolling.Prepare(_ctx);
 		}
 
+		private static void BindDiscSurface(TurntableComponent disc, ref TurntableState tableState)
+		{
+			var setting = disc.GetComponent<RollingSoundSurfaceComponent>();
+			tableState.OverridesRollingSurface = setting && setting.enabled && setting.Mode != RollingSurfaceMode.Inherit;
+			tableState.RollingSurfaceId = RollingSoundComponent.SurfaceId(disc, null);
+		}
+
 		private void Start()
 		{
 			var sw = Stopwatch.StartNew();
@@ -1388,8 +1399,8 @@ namespace VisualPinball.Unity
 			// Turntable Awake may have run before the rolling controller was prepared.
 			if (UseUnifiedPhysics && !_ctx.TurntableStates.Ref.IsEmpty) {
 				foreach (var disc in GetComponentsInChildren<TurntableComponent>()) {
-					if (_ctx.TurntableStates.Ref.TryGetEntryIndex(disc.ItemId, out var entry))
-						_ctx.TurntableStates.Ref.GetValueByEntryIndex(entry).RollingSurfaceId = RollingSoundComponent.SurfaceId(disc, null);
+					if (!_ctx.TurntableStates.Ref.TryGetEntryIndex(disc.ItemId, out var entry)) continue;
+					BindDiscSurface(disc, ref _ctx.TurntableStates.Ref.GetValueByEntryIndex(entry));
 				}
 			}
 
@@ -1494,10 +1505,13 @@ namespace VisualPinball.Unity
 				colliders.BandSegments.Dispose();
 				foreach (var sling in GetComponentsInChildren<RubberSlingshotComponent>()) {
 					if (!sling.isActiveAndEnabled || !sling.SlingshotWall || !sling.TryResolveSpan(out var span, out _)) continue;
-					_ctx.PhysicsCycle.BindSling(ref _ctx.Colliders, UnityObjectId.Get(sling.gameObject),
+					sling.HasUnifiedPlate = _ctx.PhysicsCycle.BindSling(ref _ctx.Colliders, UnityObjectId.Get(sling.gameObject),
 						UnityObjectId.Get(sling.SlingshotWall.gameObject), span.PathElementIndex,
 						span.ToPathCoordinate(sling.ArmContactPosition01), sling.ArmRestClearance,
 						sling.ArmTipTravel, sling.SelfWired ? sling.SelfWirePulseMs * 0.001 : 0);
+					if (!sling.HasUnifiedPlate) {
+						Logger.Warn("Cannot bind the unified slingshot plate on {Name}. The coil only animates. Check the guided span, slingshot wall, clearance and travel.", sling.name);
+					}
 				}
 			}
 

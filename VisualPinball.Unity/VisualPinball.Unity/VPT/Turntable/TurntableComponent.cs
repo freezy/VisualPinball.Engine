@@ -154,11 +154,13 @@ namespace VisualPinball.Unity
 					return;
 				}
 				ref var turntable = ref state.TurntableStates.GetValueByRef(itemId);
+				synced.Disc = turntable.Disc;
 				synced.Speed = turntable.Speed;
 				synced.MotorOn = turntable.MotorOn;
 				synced.SpinClockwise = turntable.SpinClockwise;
 				synced.RotationAngle = turntable.RotationAngle;
 				synced.RollingSurfaceId = turntable.RollingSurfaceId;
+				synced.OverridesRollingSurface = turntable.OverridesRollingSurface;
 				TurntablePhysics.RefreshTargetSpeed(ref synced);
 				turntable = synced;
 			});

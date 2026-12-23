@@ -97,6 +97,8 @@ namespace VisualPinball.Unity
 		/// <summary>The runtime api, created in <c>Awake</c> in play mode.</summary>
 		public RubberSlingshotApi SlingshotApi { get; private set; }
 
+		internal bool HasUnifiedPlate { get; set; }
+
 		public IEnumerable<GamelogicEngineSwitch> AvailableSwitches => new[] {
 			new GamelogicEngineSwitch(SwitchItem) {
 				Description = "Slingshot switch",
@@ -152,6 +154,12 @@ namespace VisualPinball.Unity
 			if (!IsFiniteNonNegative(_armRestClearance)
 				|| !IsFiniteNonNegative(_armTipTravel)) {
 				errors.Add("Arm clearance and travel must be finite and non-negative.");
+			} else if (Rubber && GetComponentInParent<PhysicsEngine>() is { UseUnifiedPhysics: true }) {
+				var plate = new UnifiedSling { Span = 0.1, Radius = Rubber.Thickness * 0.5 * UnifiedContactLaw.Length };
+				if (_armTipTravel <= _armRestClearance || !plate.FitTravel(_armRestClearance * UnifiedContactLaw.Length,
+					_armTipTravel * UnifiedContactLaw.Length)) {
+					errors.Add("The unified slingshot cannot reach this travel with the selected clearance and rubber thickness.");
+				}
 			}
 			if (!_slingshotWall) {
 				errors.Add("The slingshot has no slingshot wall, so nothing kicks the ball or closes the switch.");

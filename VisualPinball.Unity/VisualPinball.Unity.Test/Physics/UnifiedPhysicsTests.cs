@@ -51,7 +51,7 @@ namespace VisualPinball.Unity.Test
 				var empty = new ColliderReference(ref transforms, Allocator.Temp, true);
 				try {
 					if (floor) {
-						var info = new ColliderInfo { ItemId = 1, ItemType = ItemType.Playfield, Material = new PhysicsMaterialData { Friction = 0.23f } };
+						var info = new ColliderInfo { ItemId = 1, ItemType = ItemType.Playfield, RollingSurfaceId = 13, Material = new PhysicsMaterialData { Friction = 0.23f } };
 						colliders.Add(new PlaneCollider(new float3(0, 0, 1), 0, info));
 						colliders.Add(new PlaneCollider(new float3(0, 0, -1), 500, info));
 					}
@@ -887,6 +887,7 @@ namespace VisualPinball.Unity.Test
 			var g = new UnifiedGeometry();
 			Assert.That(g.Segment(point, sweep, a, b, 25), Is.True);
 			Assert.That(g.Segment(point, sweep, b, a, 25), Is.True);
+			Assert.That(g.Segment(new float3(30, 0, 44.7f), new float3(-10, 10, 10), a, b, 25), Is.True);
 			Assert.That(g.Segment(point, new float3(-2, 0, -4), a, b, 25), Is.False);
 			Assert.That(g.Segment(new float3(24, 0, 49), sweep, a, b, 25), Is.False);
 		}
@@ -928,7 +929,8 @@ namespace VisualPinball.Unity.Test
 			using var rig = new Rig();
 			var table = Turntable(height);
 			table.TargetSpeed *= sign;
-			table.RollingSurfaceId = 17;
+			table.OverridesRollingSurface = height > 0 || sign < 0;
+			table.RollingSurfaceId = height > 0 ? 17 : 0;
 			rig.Context.Rolling.RegisterBall(1, 1);
 			rig.Context.TurntableStates.Ref[9] = table;
 			rig.Put(new float3(75, 0, 25 + height));
@@ -938,7 +940,7 @@ namespace VisualPinball.Unity.Test
 			var rolling = rig.Context.Rolling.Balls[1];
 			Assert.That(rolling.Supported, Is.True);
 			Assert.That(rolling.SupportItemId, Is.EqualTo(9));
-			Assert.That(rolling.Surface, Is.EqualTo(17));
+			Assert.That(rolling.Surface, Is.EqualTo(height > 0 ? 17 : sign < 0 ? 0 : 13));
 			var expected = rig.Ball().Velocity.y - (float)(rig.Ball().Position.x * loaded.Disc.Rate * 0.01);
 			Assert.That(rolling.Velocity.y, Is.EqualTo(expected).Within(0.001f));
 			table.Disc.Configure(in table);
