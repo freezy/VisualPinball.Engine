@@ -129,17 +129,7 @@ namespace VisualPinball.Unity
 					shift[i] = correction;
 				}
 				ball.Position += (float3)(correction / Length);
-				if (dt > 0 && ball.CollisionEvent.HasCollider()) {
-					// The saved device hit predates both the push-out and the
-					// impulse. Replay that sweep along the accepted trajectory.
-					ref var hit = ref ball.CollisionEvent;
-					ref var colliders = ref (hit.IsKinematic ? ref state.KinematicColliders : ref state.Colliders);
-					_sortedColliders.Clear();
-					_sortedColliders.Add(hit.ColliderId);
-					hit.ClearCollider(dt);
-					ball.Velocity = (float3)(b.Velocity / Speed);
-					PhysicsStaticNarrowPhase.TestCandidates(ref colliders, ref ball, ref _sortedColliders, ref _contacts, ref state, ref Counters);
-				}
+				if (dt > 0) ball.Velocity = (float3)(b.Velocity / Speed);
 			}
 		}
 	}

@@ -146,7 +146,7 @@ namespace VisualPinball.Unity
 			return FallbackHitTest(ref collEvent, in hinge, in ball, time, maxTime);
 		}
 
-		internal void Collide(ref BallState ball, ref SpringHingeState hinge,
+		internal float Collide(ref BallState ball, ref SpringHingeState hinge,
 			in CollisionEventData collEvent, ref PhysicsState state)
 		{
 			var distance = Distance(in hinge, ball.Position, ball.Radius);
@@ -161,7 +161,7 @@ namespace VisualPinball.Unity
 			var surfaceVelocity = hinge.Movement.AngularVelocity * math.cross(hinge.Static.Axis, arm);
 			var normalVelocity = math.dot(ball.Velocity - surfaceVelocity, normal);
 			if (normalVelocity >= -PhysicsConstants.LowNormVel) {
-				return;
+				return 0;
 			}
 
 			var responseArm = math.dot(hinge.Static.Axis, math.cross(arm, normal));
@@ -171,7 +171,7 @@ namespace VisualPinball.Unity
 			}
 			var inverseEffectiveMass = ball.InvMass + hingeResponse;
 			if (inverseEffectiveMass <= math.EPSILON) {
-				return;
+				return 0;
 			}
 			var elasticity = Math.ElasticityWithFalloff(Header.Material.Elasticity,
 				Header.Material.ElasticityFalloff, normalVelocity);
@@ -208,6 +208,7 @@ namespace VisualPinball.Unity
 			if (-normalVelocity >= Header.Threshold) {
 				Collider.FireHitEvent(ref ball, ref state.EventQueue, in Header);
 			}
+			return -normalVelocity;
 		}
 
 		internal void Contact(ref BallState ball, ref SpringHingeState hinge,
