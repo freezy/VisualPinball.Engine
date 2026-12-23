@@ -722,6 +722,24 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void RecoverySplitsMotionAtNewWallImpact()
+		{
+			using var rig = new Rig(gravity: 0, floor: false, bat: 1, sideWall: true, wallX: 70.2f);
+			rig.Put(new float3(45, 0, 25));
+			rig.Run(1);
+			// The push-out ends at 45. The next 0.2 units of free travel
+			// must give the same wall impact as starting there directly.
+			rig.Put(new float3(30, 0, 25), new float3(40, 0, 0));
+			rig.Advance(1);
+			Assert.That(rig.Context.PhysicsCycle.UnifiedFailures, Is.Positive);
+			using var direct = new Rig(gravity: 0, floor: false, bat: 1, sideWall: true, wallX: 70.2f);
+			direct.Put(new float3(45, 0, 25), new float3(40, 0, 0));
+			direct.Run(1);
+			Assert.That(rig.Ball().Position.x, Is.EqualTo(direct.Ball().Position.x).Within(0.001));
+			Assert.That(rig.Ball().Velocity.x, Is.EqualTo(direct.Ball().Velocity.x).Within(0.01));
+		}
+
+		[Test]
 		public void RecoverySplitsMotionAtNewHingeImpact()
 		{
 			using var rig = new Rig(gravity: 0, floor: false, bat: 1, recoveryHinge: true);
