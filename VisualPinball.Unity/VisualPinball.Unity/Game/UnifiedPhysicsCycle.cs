@@ -178,6 +178,8 @@ namespace VisualPinball.Unity
 		private static readonly ProfilerMarker PerfMarkerUnifiedWireAdvance = new("Unified.Wire.Advance");
 		private static readonly ProfilerMarker PerfMarkerUnifiedCapCollect = new("Unified.Cap.Collect");
 		private static readonly ProfilerMarker PerfMarkerUnifiedCapAdvance = new("Unified.Cap.Advance");
+		private static readonly ProfilerMarker PerfMarkerUnifiedZonesBegin = new("Unified.Zones.Begin");
+		private static readonly ProfilerMarker PerfMarkerUnifiedZonesFinish = new("Unified.Zones.Finish");
 		private static readonly ProfilerMarker PerfMarkerUnifiedPublish = new("Unified.PublishContacts");
 
 		private UnifiedWorkspace _unified;
@@ -334,7 +336,9 @@ namespace VisualPinball.Unity
 					body.LastSpinAcceleration = guess.Angular;
 				}
 			}
-			_unified.Zones.Begin(ref state, ref bodies);
+			using (PerfMarkerUnifiedZonesBegin.Auto()) {
+				_unified.Zones.Begin(ref state, ref bodies);
+			}
 			_unified.Newton.Iron.Begin(ref state);
 			_unified.Newton.Iron.Interact(ref state, ref bodies);
 			var lastStep = duration;
@@ -446,7 +450,9 @@ namespace VisualPinball.Unity
 					// first solve. The placement itself is not a switch sweep.
 					placements++;
 					ProjectContacts(ref state, 0);
-					_unified.Zones.Begin(ref state, ref bodies);
+					using (PerfMarkerUnifiedZonesBegin.Auto()) {
+						_unified.Zones.Begin(ref state, ref bodies);
+					}
 					for (var i = 0; i < _unified.Previous.Length; i++) _unified.Previous.GetElementAsRef(i).Used = false;
 					continue;
 				}
@@ -813,7 +819,9 @@ namespace VisualPinball.Unity
 			AdvanceBalls(ref state, dt);
 			// Commit crossings along each accepted segment before endpoint
 			// switches. A rebound can put both tick endpoints outside.
-			_unified.Zones.Finish(ref state, ref _unified.Balls);
+			using (PerfMarkerUnifiedZonesFinish.Auto()) {
+				_unified.Zones.Finish(ref state, ref _unified.Balls);
+			}
 			var cups = _unified.Zones.Cups;
 			for (var i = 0; i < cups.Length; i++) {
 				ref var k = ref state.KickerStates.GetValueByRef(cups[i]);
