@@ -958,11 +958,14 @@ namespace VisualPinball.Unity.Test
 			UnifiedDisc.Free(ref table, 0.001);
 			Assert.That(table.Speed, Is.EqualTo(100).Within(1e-5));
 			Assert.That(table.RotationAngle, Is.EqualTo(angle + 0.3).Within(1e-5));
-			var rate = table.Disc.Rate;
 			table.VisualSpeedFactor = 0;
 			table.Disc.Configure(in table);
 			UnifiedDisc.Free(ref table, 0.001);
-			Assert.That(table.Disc.Rate, Is.EqualTo(rate).Within(1e-8));
+			var loaded = table;
+			loaded.Disc = default;
+			loaded.Disc.Configure(in loaded);
+			Assert.That(table.Disc.Rate, Is.EqualTo(loaded.Disc.Rate).Within(1e-8));
+			Assert.That(table.Disc.Rate, Is.EqualTo(math.radians(400.0)).Within(1e-8));
 			Assert.That(table.Speed, Is.EqualTo(100).Within(1e-5));
 		}
 
