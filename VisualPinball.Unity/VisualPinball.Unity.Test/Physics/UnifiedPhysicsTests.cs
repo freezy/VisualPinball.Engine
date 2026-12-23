@@ -3614,6 +3614,162 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void CapProbeAndAdvanceMatchReference()
+		{
+			// 1. M1/L1: Verify ProbeGeometry + FinishProbe against an independent HEAD Probe reference
+			// (own profile points, division by lengthsq, normalizesafe, original IncomingSpeed).
+			const double travel = UnifiedCap.Travel, cornerConst = 0.00079375;
+			var circleInfo = new ColliderInfo { ItemId = 9, ItemType = ItemType.Trigger };
+			var circle = new CircleCollider(new float2(100f, 200f), 25f, 0f, 35f, circleInfo, ColliderType.TriggerCircle);
+			var capRadiusSi = circle.Radius * UnifiedContactLaw.Length;
+			var ballPositions = new[] {
+				new float3(100f, 200f, 25f),   // dead center (rho == 0)
+				new float3(110f, 205f, 25f),   // top slope / star ridges
+				new float3(124f, 200f, 24f),   // outer slope
+				new float3(127f, 200f, 22f),   // near-contact star/button outer corner cap (AtCap=true)
+				new float3(160f, 200f, 25f),   // outside cap
+			};
+			foreach (var star in new[] { false, true }) {
+				var cap = new UnifiedCap();
+				cap.Build(capRadiusSi, star);
+				cap.Sink = 0.001;
+				cap.Rate = 0.25;
+
+				// Build independent HEAD profile
+				var refProfile = new System.Collections.Generic.List<float3>();
+				if (!star) {
+					var r = math.min(capRadiusSi, cornerConst);
+					refProfile.Add((float3)new double3(0, travel - r, r));
+					refProfile.Add((float3)new double3(capRadiusSi - r, travel - r, r));
+					refProfile.Add((float3)new double3(capRadiusSi - r, travel - 0.00397 + r, r));
+				} else {
+					var pts = new double2[] {
+						new(0, 0.292), new(0.19, 0.292), new(0.47, 0.256),
+						new(0.79, 0.177), new(0.97, 0.105), new(0.97, -0.037)
+					};
+					var norms = new double2[5];
+					var lens = new double[5];
+					var turns = new double[5];
+					for (var i = 0; i < 6; i++) {
+						pts[i] *= new double2(capRadiusSi, travel / 0.292);
+						if (i == 0) continue;
+						var d = pts[i] - pts[i - 1];
+						lens[i - 1] = math.length(d);
+						var n = math.normalize(new double2(-d.y, d.x));
+						if (i > 1) turns[i - 1] = math.length(n - norms[i - 2]) / math.length(n + norms[i - 2]);
+						norms[i - 1] = n;
+					}
+					var kink = math.min(0.0002, math.min(lens[0] / turns[1], lens[3] / turns[3]));
+					for (var i = 1; i <= 2; i++) kink = math.min(kink, lens[i] / (turns[i] + turns[i + 1]));
+					var corner = math.min(cornerConst, math.min((lens[3] - kink * turns[3]) / turns[4], lens[4] / (turns[4] + 1)));
+					refProfile.Add((float3)new double3(0, travel - kink, kink));
+					for (var i = 1; i <= 4; i++) {
+						var a = norms[i - 1];
+						var b = norms[i];
+						var r = i == 4 ? corner : kink;
+						var p = pts[i] - r * (a + b) / (1 + math.dot(a, b));
+						if (i == 4) {
+							var q = p + (r - kink) * a;
+							refProfile.Add((float3)new double3(q.x, q.y, kink));
+						}
+						refProfile.Add((float3)new double3(p.x, p.y, r));
+					}
+					refProfile.Add((float3)new double3(pts[5].x - corner, pts[5].y + corner, corner));
+					Assert.That(refProfile.Count, Is.EqualTo(7));
+				}
+
+				foreach (var bp in ballPositions) {
+					var ball = new BallState { Id = 1, Position = bp, Velocity = new float3(12f, -4f, -2f), Radius = 25f };
+					cap.ProbeGeometry(in circle, in ball, out var hit);
+					var cSplit = new UnifiedContact { A = 0, B = -1, BallId = 1, ColliderId = 0, ItemId = 9 };
+					cap.FinishProbe(ball.Radius * UnifiedContactLaw.Length, in hit, ref cSplit);
+
+					// Independent HEAD Probe math
+					var pos = (double3)(ball.Position - new float3(circle.Center, circle.ZLow)) * UnifiedContactLaw.Length;
+					var rho = math.length(pos.xy);
+					var p = new double2(rho, pos.z + cap.Sink);
+					var refGap = double.PositiveInfinity;
+					var refNormal2 = new double2(0, 1);
+					var refCurv = 0.0;
+					for (var i = 1; i < refProfile.Count; i++) {
+						double3 a = refProfile[i - 1], b = refProfile[i];
+						if (a.z != b.z) continue;
+						var run = b.xy - a.xy;
+						var t = math.saturate(math.dot(p - a.xy, run) / math.max(1e-20, math.lengthsq(run)));
+						var centre = a.xy + t * run;
+						var dist = math.distance(p, centre) - a.z;
+						if (dist >= refGap) continue;
+						refGap = dist;
+						refNormal2 = math.normalizesafe(p - centre, new double2(0, 1));
+						var sr = centre.x + a.z * refNormal2.x;
+						refCurv = sr > 0.0001 ? refNormal2.x / sr : 0;
+						if (t == 0 && i > 1 || t == 1) refCurv += 1 / math.max(0.0002, a.z);
+					}
+					var br = ball.Radius * UnifiedContactLaw.Length;
+					var refN = new double3(refNormal2.x * math.normalizesafe(pos.xy), refNormal2.y);
+					var refAxis = new double3(0, 0, -1);
+					var refIncoming = -math.dot((double3)ball.Velocity - cap.Rate / UnifiedContactLaw.Speed * refAxis, refN);
+					var refLaw = UnifiedContactLaw.Create(ItemType.Primitive, 1 / math.max(1 / (50 * br), 1 / br + refCurv));
+
+					Assert.That(cSplit.Depth, Is.EqualTo(br - refGap).Within(1e-12));
+					Assert.That(math.length(cSplit.Normal - refN), Is.LessThan(1e-12));
+					Assert.That(cSplit.IncomingSpeed, Is.EqualTo(refIncoming).Within(1e-11));
+					Assert.That(cSplit.InverseDriveMass, Is.EqualTo(1.0 / (star ? 0.0025 : 0.001)).Within(1e-12));
+					Assert.That(cSplit.Law.Hertz, Is.EqualTo(refLaw.Hertz).Within(1e-11 * refLaw.Hertz));
+					Assert.That(cSplit.Cap, Is.True);
+				}
+
+				// 2. M2: Verify Advance() across mid-travel, bottom stop (Sink=0), and full-travel stop (Sink=Travel + Close)
+				var advCases = new (double sink, double rate, bool expectTopStop, bool expectBottomStop)[] {
+					(0.002, -0.35, false, false), // mid-travel free return
+					(0.0002, -0.35, true, false), // hits Sink == 0 stop & bounces/settles
+					(0.0030, 0.50, false, true),  // crosses Close and hits Sink == Travel stop
+				};
+				foreach (var (initSink, initRate, expectTop, expectBottom) in advCases) {
+					using var rig = new Rig(unified: true);
+					rig.Put(new float3(0, 0, 25), id: 1);
+					ref var state = ref rig.Context.UpdateState();
+					var g = -state.Env.Gravity.z * UnifiedContactLaw.Speed / 0.01;
+					var fast = new UnifiedCap();
+					fast.Build(capRadiusSi, star);
+					fast.Accept(new UnifiedDrive { End = initRate }, 1);
+					fast.Coupled = false;
+					fast.Sink = initSink;
+					fast.Rate = initRate;
+					double refSink = initSink, refRate = initRate;
+					var bodyMass = star ? 0.0025 : 0.001;
+					var move = default(TriggerMovementState);
+					bool hitTop = false, hitBottom = false;
+					for (var step = 0; step < 12; step++) {
+						const double h = 2e-4;
+						fast.Advance(ref state, 9, ref move, h, g);
+
+						var k = UnifiedCap.Spring / bodyMass;
+						var next = refRate + h * (g - 0.1 / bodyMass - k * (refSink + 0.5 * h * refRate)) / (1 + 0.25 * h * h * k);
+						var end = refSink + 0.5 * h * (refRate + next);
+						if (end < 0 || end > UnifiedCap.Travel) {
+							var stop = end < 0 ? 0 : UnifiedCap.Travel;
+							if (end < 0) hitTop = true;
+							else hitBottom = true;
+							var a = (next - refRate) / h;
+							var impact = math.sqrt(math.max(0, refRate * refRate + 2 * (stop - refSink) * a));
+							next = (end < 0 ? 0.2 : -0.2) * impact;
+							if (2 * math.abs(next) <= 0.0002 * math.abs(a)) next = 0;
+							end = stop;
+						}
+						refSink = end;
+						refRate = next;
+
+						Assert.That(fast.Sink, Is.EqualTo(refSink).Within(1e-14));
+						Assert.That(fast.Rate, Is.EqualTo(refRate).Within(1e-13));
+					}
+					if (expectTop) Assert.That(hitTop, Is.True);
+					if (expectBottom) Assert.That(hitBottom, Is.True);
+				}
+			}
+		}
+
+		[Test]
 		public void BackedRubberEnergyMatchesForce()
 		{
 			var law = UnifiedContactLaw.Create(ItemType.Flipper, 25 * UnifiedContactLaw.Length);

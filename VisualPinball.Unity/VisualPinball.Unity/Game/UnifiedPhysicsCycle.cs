@@ -176,6 +176,8 @@ namespace VisualPinball.Unity
 		private static readonly ProfilerMarker PerfMarkerUnifiedDiscFree = new("Unified.Disc.Free");
 		private static readonly ProfilerMarker PerfMarkerUnifiedWireCollect = new("Unified.Wire.Collect");
 		private static readonly ProfilerMarker PerfMarkerUnifiedWireAdvance = new("Unified.Wire.Advance");
+		private static readonly ProfilerMarker PerfMarkerUnifiedCapCollect = new("Unified.Cap.Collect");
+		private static readonly ProfilerMarker PerfMarkerUnifiedCapAdvance = new("Unified.Cap.Advance");
 		private static readonly ProfilerMarker PerfMarkerUnifiedPublish = new("Unified.PublishContacts");
 
 		private UnifiedWorkspace _unified;
@@ -818,13 +820,19 @@ namespace VisualPinball.Unity
 				k.Cup.Advance(ref state, ref k.Collision, cups[i], ref _unified.Balls, dt);
 			}
 			if (_unified.MovingDrops.Length > 0) UnifiedDrop.Advance(ref state, ref _unified.MovingDrops, dt);
-			for (var i = _unified.MovingCaps.Length - 1; i >= 0; i--) {
-				var item = _unified.MovingCaps[i];
-				ref var trigger = ref state.TriggerStates.GetValueByRef(item);
-				trigger.Cap.Advance(ref state, item, ref trigger.Movement, dt * 0.01);
-				if (trigger.Cap.Sink == 0 && trigger.Cap.Rate == 0) {
-					trigger.Cap.Moving = false;
-					_unified.MovingCaps.RemoveAtSwapBack(i);
+			if (_unified.MovingCaps.Length > 0) {
+				using (PerfMarkerUnifiedCapAdvance.Auto()) {
+					var capGravity = -state.Env.Gravity.z * Speed / 0.01;
+					var capH = dt * 0.01;
+					for (var i = _unified.MovingCaps.Length - 1; i >= 0; i--) {
+						var item = _unified.MovingCaps[i];
+						ref var trigger = ref state.TriggerStates.GetValueByRef(item);
+						trigger.Cap.Advance(ref state, item, ref trigger.Movement, capH, capGravity);
+						if (trigger.Cap.Sink == 0 && trigger.Cap.Rate == 0) {
+							trigger.Cap.Moving = false;
+							_unified.MovingCaps.RemoveAtSwapBack(i);
+						}
+					}
 				}
 			}
 			if (_unified.MovingWires.Length > 0) {
@@ -989,12 +997,23 @@ namespace VisualPinball.Unity
 				if (header.ItemType == ItemType.Trigger && header.Type == ColliderType.TriggerCircle && header.IsTransformed && !colliders.IsKinematic) {
 					ref var trigger = ref state.GetTriggerState(id, ref colliders);
 					if (trigger.Static.Shape == TriggerShape.TriggerButton || trigger.Static.Shape == TriggerShape.TriggerStar) {
-						ref var circle = ref colliders.Circle(id);
-						if (circle.Radius <= 0) continue;
-						if (!trigger.Cap.Ready) trigger.Cap.Build(circle.Radius * Length, trigger.Static.Shape == TriggerShape.TriggerStar);
-						var c = new UnifiedContact { A = index, B = -1, BallId = ball.Id, ColliderId = id, ItemId = header.ItemId };
-						trigger.Cap.Probe(in circle, in ball, ref c);
-						if (Near(ref c, ItemType.Primitive, ref dt) && !recoverySweep) AddContact(ref c);
+						using (PerfMarkerUnifiedCapCollect.Auto()) {
+							ref var circle = ref colliders.Circle(id);
+							if (circle.Radius <= 0) continue;
+							if (!trigger.Cap.Ready) trigger.Cap.Build(circle.Radius * Length, trigger.Static.Shape == TriggerShape.TriggerStar);
+							trigger.Cap.ProbeGeometry(in circle, in ball, out var capHit);
+							var gap = (float)(-capHit.Depth / Length);
+							var speed = (float)capHit.IncomingSpeed;
+							if (Near(gap, speed, ref dt)) {
+								// Matches Near(ref contact, ItemType.Primitive, ref dt) dt clamp.
+								if (math.abs(speed) > 0.25f || gap < -0.03f) dt = math.min(dt, 0.0025f);
+								if (!recoverySweep) {
+									var c = new UnifiedContact { A = index, B = -1, BallId = ball.Id, ColliderId = id, ItemId = header.ItemId };
+									trigger.Cap.FinishProbe(ball.Radius * Length, in capHit, ref c);
+									AddContact(ref c);
+								}
+							}
+						}
 						continue;
 					}
 				}
