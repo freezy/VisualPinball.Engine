@@ -304,7 +304,7 @@ namespace VisualPinball.Unity
 						AddPair(in ball, in other, i, j, ref dt, ref overlap);
 					}
 				}
-				if (remaining == duration && placements < 3
+				if (remaining == duration && placements < 8
 					&& (overlap || placements > 0 || state.KinematicColliders.Length > 0)
 					&& PreparePlacement(placements > 0)) {
 					// A spawn or teleport can place several balls on top of
@@ -1282,6 +1282,7 @@ namespace VisualPinball.Unity
 					c.PlacementDepth = c.GeometricDepth - c.KinematicEndDepth;
 				} else if (c.B >= 0) {
 					c.PlacementDepth = c.Continuing ? 0 : c.GeometricDepth;
+					if (recheck && c.PlacementDepth > 1e-6) RedirectBlockedPlacement(ref c);
 				} else if (recheck && !c.Continuing) {
 					// A displacement can reach a wall outside the first search.
 					// Undo only the penetration introduced by that displacement.

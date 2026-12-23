@@ -22,6 +22,30 @@ namespace VisualPinball.Unity
 {
 	public partial struct PhysicsCycle
 	{
+		private const double MaxShiftFraction = 0.75;
+
+		// A coincident pair has no separation axis. If the initial
+		// choice traps the free ball against a wall, slide it along
+		// that wall rather than alternating between opposing planes.
+		private void RedirectBlockedPlacement(ref UnifiedContact pair)
+		{
+			ref var a = ref _unified.Balls.GetElementAsRef(pair.A);
+			ref var b = ref _unified.Balls.GetElementAsRef(pair.B);
+			if (b.InvMass != 0) return;
+			for (var i = 0; i < _unified.Current.Length; i++) {
+				ref var wall = ref _unified.Current.GetElementAsRef(i);
+				if (wall.B >= 0 || wall.A != pair.A || math.dot(wall.Normal, pair.Normal) > -0.99999) continue;
+				var tangent = math.cross(new double3(0, 0, 1), wall.Normal);
+				pair.Normal = math.normalizesafe(tangent, new double3(1, 0, 0));
+				// Reserve the normal correction before spending the rest
+				// of this query's displacement on the tangent.
+				var limit = a.Radius * MaxShiftFraction;
+				var depth = math.max(0, wall.GeometricDepth);
+				pair.PlacementDepth = math.sqrt(math.max(0, limit * limit - depth * depth));
+				break;
+			}
+		}
+
 		// A local version of the fork's push-out. Project inverse-mass
 		// weighted displacements against the gathered contact planes. Only
 		// a failed step also needs a velocity correction. No trial impulses,
@@ -96,7 +120,26 @@ namespace VisualPinball.Unity
 				ref var b = ref bodies.GetElementAsRef(i);
 				if (b.InvMass == 0 || dt > 0 && !b.NeedsProjection) continue;
 				ref var ball = ref state.Balls.GetValueByEntryIndex(b.Entry);
-				ball.Position += (float3)(shift[i] / Length);
+				// Stop short of one radius per query so a previously unseen
+				// one-sided face is sampled before the centre can cross it.
+				var limit = b.Radius * MaxShiftFraction;
+				var correction = shift[i];
+				if (math.lengthsq(correction) > limit * limit) {
+					correction = limit * math.normalize(correction);
+					shift[i] = correction;
+				}
+				ball.Position += (float3)(correction / Length);
+				if (dt > 0 && ball.CollisionEvent.HasCollider()) {
+					// The saved device hit predates both the push-out and the
+					// impulse. Replay that sweep along the accepted trajectory.
+					ref var hit = ref ball.CollisionEvent;
+					ref var colliders = ref (hit.IsKinematic ? ref state.KinematicColliders : ref state.Colliders);
+					_sortedColliders.Clear();
+					_sortedColliders.Add(hit.ColliderId);
+					hit.ClearCollider(dt);
+					ball.Velocity = (float3)(b.Velocity / Speed);
+					PhysicsStaticNarrowPhase.TestCandidates(ref colliders, ref ball, ref _sortedColliders, ref _contacts, ref state, ref Counters);
+				}
 			}
 		}
 	}

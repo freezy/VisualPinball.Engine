@@ -38,16 +38,9 @@ namespace VisualPinball.Unity.Editor
 			visualTree.CloneTree(ui);
 
 			var nameDropdown = ui.Q<DropdownField>("eventName");
-			var validUnits = new[] {
-				PinballEventUnit.None,
-				PinballEventUnit.Degrees,
-				PinballEventUnit.DegreesPerSecond,
-				PinballEventUnit.Radians,
-				PinballEventUnit.RadiansPerSecond,
-			};
 			nameDropdown.choices = eventEmitterComponents
 				.SelectMany(c => c.Events)
-				.Where(c => validUnits.Contains(c.Unit))
+				.Where(c => c.Unit == PinballEventUnit.Degrees || c.Unit == PinballEventUnit.Radians)
 				.Select(c => c.Name)
 				.ToList();
 
