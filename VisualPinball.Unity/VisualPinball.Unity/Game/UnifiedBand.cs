@@ -374,6 +374,8 @@ namespace VisualPinball.Unity
 
 		private double2 _trial;
 
+		internal void DiscardTrial() => _trial = default;
+
 		// Discrete extension gradient and its derivative. At fixed station
 		// the elastic work is exactly the change of k (L-l0)^2 / 2.
 		private double3 Load(double start, double end, double travel, double dz, double h, double slice1,

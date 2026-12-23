@@ -304,7 +304,9 @@ namespace VisualPinball.Unity
 						AddPair(in ball, in other, i, j, ref dt, ref overlap);
 					}
 				}
-				if (remaining == duration && placements < 3 && (overlap || state.KinematicColliders.Length > 0 && HasKinematicOverlap())) {
+				if (remaining == duration && placements < 3
+					&& (overlap || placements > 0 || state.KinematicColliders.Length > 0)
+					&& PreparePlacement(placements > 0)) {
 					// A spawn or teleport can place several balls on top of
 					// each other. Re-query at the corrected centres before the
 					// first solve. The placement itself is not a switch sweep.
@@ -387,6 +389,7 @@ namespace VisualPinball.Unity
 		private void StepGroup(ref PhysicsState state, ref float dt, bool releasing)
 		{
 			var requested = dt;
+			var recovering = false;
 			ref var solver = ref _unified.Newton;
 			if (solver.Bands.Length > 0) solver.RouteBands(ref _unified.Balls, ref _unified.Current, ref _unified.PreviousBands,
 				ref _unified.Slings, ref _unified.BandSegments);
@@ -395,20 +398,25 @@ namespace VisualPinball.Unity
 				PrepareDrives(ref state, dt * 0.01);
 				if (solver.Solve(ref _unified.Balls, ref _unified.Current, dt * 0.01)) break;
 				if (dt <= 1e-7f) {
-					// Discard every trial. Advance the original swept interval
-					// with inelastic constraints and unloaded drives instead of
-					// retrying the same failed state for the rest of play.
+					// The contact graph stays fixed during retries. Exclude only the
+					// rejected group and let all others choose a safe common step.
 					if ((solver.Failed++ & 1023) == 0)
-						UnityEngine.Debug.LogWarning("Unified physics reached the minimum step. Projecting contacts without restitution.");
+						UnityEngine.Debug.LogWarning("Unified physics reached the minimum step. Projecting the rejected contact group.");
+					_unified.Balls.GetElementAsRef(solver.FailedRoot).NeedsProjection = true;
+					recovering = true;
 					dt = requested;
-					ProjectContacts(ref state, dt);
-					_unified.Current.Clear();
-					solver.Drives.Clear();
-					solver.Bands.Clear();
-					break;
+					continue;
 				}
 				solver.Halvings++;
 				dt = math.max(1e-7f, dt * 0.5f);
+			}
+			if (recovering) {
+				ProjectContacts(ref state, dt);
+				// Skipped groups have no solved drive rows. Only those drives
+				// advance unloaded. No contact uses its row after projection.
+				for (var i = solver.Drives.Length - 1; i >= 0; i--) {
+					if (solver.Drives.GetElementAsRef(i).Offset < 0) solver.Drives.RemoveAtSwapBack(i);
+				}
 			}
 			var flippers = _unified.Flippers;
 			var slings = _unified.Slings;
@@ -1233,7 +1241,11 @@ namespace VisualPinball.Unity
 				ref var body = ref _unified.Balls.GetElementAsRef(i);
 				if (body.InvMass == 0) continue;
 				ref var ball = ref state.Balls.GetValueByEntryIndex(body.Entry);
-				var ds = (float3)((body.StartVelocity + body.Velocity) * (0.5 / Speed)) * dt;
+				// Recovery applies an impulse at the start of the step. Keep
+				// the unmodified incoming velocity for first-touch events.
+				var start = body.NeedsProjection ? body.Velocity : body.StartVelocity;
+				body.NeedsProjection = false;
+				var ds = (float3)((start + body.Velocity) * (0.5 / Speed)) * dt;
 				ball.Position += ds;
 				ball.EventSqrDistance += math.lengthsq(ds);
 				body.Rotation += (float3)((body.StartSpin + body.Spin) * (0.005 * dt));
@@ -1245,13 +1257,24 @@ namespace VisualPinball.Unity
 		// A frame pose update can advance a supporting face into a resting
 		// ball. Project that displacement before Newton can turn it into
 		// elastic energy. Preserve the compression from the actual impact.
-		private bool HasKinematicOverlap()
+		private bool PreparePlacement(bool recheck)
 		{
+			var needed = false;
 			for (var i = 0; i < _unified.Current.Length; i++) {
 				ref var c = ref _unified.Current.GetElementAsRef(i);
-				if (c.Kinematic && c.PlacementDepth > 1e-6) return true;
+				if (c.Kinematic) {
+					c.PlacementDepth = c.GeometricDepth - c.KinematicEndDepth;
+				} else if (c.B >= 0) {
+					c.PlacementDepth = c.Continuing ? 0 : c.GeometricDepth;
+				} else if (recheck && !c.Continuing) {
+					// A displacement can reach a wall outside the first search.
+					// Undo only the penetration introduced by that displacement.
+					var into = -math.dot(c.Normal, _unified.ProjectionShifts[c.A]);
+					c.PlacementDepth = math.min(c.GeometricDepth, math.max(0, into));
+				}
+				needed |= c.PlacementDepth > 1e-6;
 			}
-			return false;
+			return needed;
 		}
 
 		private void PublishContacts(ref PhysicsState state, double h)

@@ -607,6 +607,48 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void RecoveryPreservesIndependentTargetHit()
+		{
+			using var rig = new Rig(gravity: 0, floor: false, bat: 1, drop: true);
+			rig.Put(new float3(45, 0, 25));
+			rig.Run(1);
+			// The jammed ball and the target hit have no common drive.
+			rig.Put(new float3(30, 0, 25), new float3(-1, 0, 0));
+			rig.Put(new float3(25, 60, 25), new float3(-20, 0, 0), 2);
+			rig.Advance(4);
+			Assert.That(rig.Context.PhysicsCycle.UnifiedFailures, Is.EqualTo(1));
+			Assert.That(rig.Ball(2).Velocity.x, Is.Positive);
+			Assert.That(rig.Context.DropTargetStates.Ref[4].Animation.ZOffset, Is.Negative);
+		}
+
+		[Test]
+		public void RecoveryUsesMovingBatVelocity()
+		{
+			using var rig = new Rig(gravity: 0, floor: false, bat: 1);
+			rig.Put(new float3(39.73f, -90, 25));
+			rig.Run(1);
+			rig.Put(new float3(25, -90, 25));
+			var bat = rig.Context.FlipperStates.Ref[3];
+			bat.Movement.AngleSpeed = 0.1f;
+			rig.Context.FlipperStates.Ref[3] = bat;
+			rig.Advance(1);
+			Assert.That(rig.Context.PhysicsCycle.UnifiedFailures, Is.Positive);
+			Assert.That(rig.Ball().Velocity.x, Is.GreaterThan(7));
+		}
+
+		[Test]
+		public void PlacementRechecksSupportBeyondInitialContactRange()
+		{
+			using var rig = new Rig(gravity: 0);
+			rig.Put(new float3(0, 0, 25.01f));
+			rig.Put(new float3(0, 0, 73), id: 2);
+			rig.Advance(1);
+			Assert.That(rig.Ball().Position.z, Is.GreaterThanOrEqualTo(24.999f));
+			Assert.That(rig.Ball(2).Position.z - rig.Ball().Position.z, Is.EqualTo(50).Within(0.001));
+			Assert.That(rig.Ball().Velocity.z, Is.Zero.Within(0.001));
+		}
+
+		[Test]
 		public void FailedTrialDoesNotChangeTheSharedDriveOrAcceptedPatch()
 		{
 			var balls = new NativeList<UnifiedBall>(2, Allocator.Temp);

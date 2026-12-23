@@ -37,6 +37,12 @@ namespace VisualPinball.Unity
 			for (var i = 0; i < bodies.Length; i++) {
 				shift[i] = default;
 				ref var b = ref bodies.GetElementAsRef(i);
+				if (dt > 0) {
+					// Union always points to a smaller index, so the parent's
+					// recovery flag is already final in this forward pass.
+					b.NeedsProjection = bodies.GetElementAsRef(b.Parent).NeedsProjection;
+					if (!b.NeedsProjection) continue;
+				}
 				b.LastAcceleration = b.LastSpinAcceleration = default;
 				if (dt == 0) continue;
 				b.Velocity = b.StartVelocity + (double3)b.Acceleration * (Speed * dt);
@@ -48,6 +54,19 @@ namespace VisualPinball.Unity
 					ref var c = ref contacts.GetElementAsRef(i);
 					var pair = c.B >= 0;
 					ref var a = ref bodies.GetElementAsRef(c.A);
+					if (dt > 0 && !a.NeedsProjection) continue;
+					if (dt > 0 && pass == 0) {
+						c.Patch = default;
+						c.LoadImpulse = 0;
+						if (c.BandIndex > 0) _unified.Newton.Bands.GetElementAsRef(c.BandIndex - 1).DiscardTrial();
+						// Lever already includes the cross product with the axis.
+						// Forced hinges already include their rate in SurfaceVelocity.
+						if (c.Drive >= 0) {
+							var rate = _unified.Newton.Drives.GetElementAsRef(c.Drive).Start;
+							if (c.Rotating) c.SurfaceVelocity += c.Lever * rate;
+							else if (c.Linear) c.SurfaceVelocity += c.Axis * rate;
+						}
+					}
 					ref var b = ref bodies.GetElementAsRef(pair ? c.B : c.A);
 					var inverse = a.InvMass + (pair ? b.InvMass : 0);
 					if (inverse <= 0) continue;
@@ -64,7 +83,9 @@ namespace VisualPinball.Unity
 					if (dt == 0) continue;
 					var speed = math.dot(c.Normal, a.Velocity - (pair ? b.Velocity : c.SurfaceVelocity));
 					if (speed >= -1e-8) continue;
-					var impulse = c.Normal * (-speed / inverse);
+					var magnitude = -speed / inverse;
+					c.LoadImpulse += magnitude;
+					var impulse = c.Normal * magnitude;
 					a.Velocity += impulse * a.InvMass;
 					if (pair) b.Velocity -= impulse * b.InvMass;
 					changed = true;
@@ -73,10 +94,9 @@ namespace VisualPinball.Unity
 			}
 			for (var i = 0; i < bodies.Length; i++) {
 				ref var b = ref bodies.GetElementAsRef(i);
-				if (b.InvMass == 0) continue;
+				if (b.InvMass == 0 || dt > 0 && !b.NeedsProjection) continue;
 				ref var ball = ref state.Balls.GetValueByEntryIndex(b.Entry);
 				ball.Position += (float3)(shift[i] / Length);
-				if (dt > 0) b.StartVelocity = b.Velocity;
 			}
 		}
 	}
