@@ -1757,6 +1757,7 @@ namespace VisualPinball.Unity
 		[SerializeField, Min(0f)] private float _elasticity = 0.3f;
 		[SerializeField, Min(0f)] private float _elasticityFalloff = 0.5f;
 		[SerializeField, Min(0f)] private float _friction = 0.15f;
+		public UnifiedFrictionOverride UnifiedFriction = new UnifiedFrictionOverride { Coefficient = 0.3f };
 		[SerializeField, Range(-90f, 90f)] private float _scatter;
 		[NonSerialized] private Mesh _renderMesh;
 		[NonSerialized] private Mesh _colliderMesh;
@@ -1868,6 +1869,7 @@ namespace VisualPinball.Unity
 			_elasticity = math.max(0f, data.Elasticity);
 			_elasticityFalloff = math.max(0f, data.ElasticityFalloff);
 			_friction = math.max(0f, data.Friction);
+			UnifiedFriction = data.UnifiedFriction;
 			_scatter = math.clamp(data.Scatter, -90f, 90f);
 			_segments = layouts ?? new List<WireRailSegment>();
 			_layoutDisplayOrder = displayOrder ?? new List<int>();
@@ -3873,6 +3875,7 @@ namespace VisualPinball.Unity
 					Friction = _friction,
 					ScatterAngleRad = math.radians(_scatter),
 				};
+			if (physicsEngine && physicsEngine.UseUnifiedPhysics) UnifiedFriction.Apply(ref material);
 			var info = new ColliderInfo {
 				Id = -1,
 				ItemId = ItemId,
@@ -3880,6 +3883,7 @@ namespace VisualPinball.Unity
 				RollingSurfaceId = RollingSoundComponent.SurfaceId(this, _physicsMaterial),
 				Material = material,
 				HitThreshold = 0f,
+				FireImpactEvents = GetComponent<CollisionSoundComponent>() != null,
 				FireEvents = false,
 			};
 			using var vertices = new NativeArray<Vector3>(_colliderMesh.vertices,

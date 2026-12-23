@@ -499,17 +499,18 @@ namespace VisualPinball.Unity
 
 				// vpx physics
 				var staticData = GetStaticData(colliderComponent);
+				var unified = GetComponentInParent<PhysicsEngine>(true)?.UseUnifiedPhysics == true;
 				var state = new FlipperState(
 					staticData,
 					GetMovementData(staticData),
 					GetVelocityData(staticData),
 					GetHitData(),
-					GetFlipperTricksData(colliderComponent, staticData),
+					unified ? default : GetFlipperTricksData(colliderComponent, staticData),
 					new SolenoidState { Value = false }
 				);
 
 				// flipper correction (nFozzy) assumes a static playfield-aligned flipper
-				if (colliderComponent.FlipperCorrection) {
+				if (!unified && colliderComponent.FlipperCorrection) {
 					if (colliderComponent.IsKinematic) {
 						Logger.Warn("Flipper \"{Name}\" is kinematic; skipping flipper correction trigger.", name);
 					} else {

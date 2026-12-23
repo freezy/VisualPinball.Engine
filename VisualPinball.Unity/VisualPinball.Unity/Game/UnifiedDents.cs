@@ -349,7 +349,21 @@ namespace VisualPinball.Unity
 				f.Elastic = f.Depth;
 				Measure(ref f, radius, true);
 			}
-			if (count < 2) return true;
+			if (count < 2 || TryCouple(count, radius)) return true;
+
+			// A singular or stalled coupling solve can leave partial iterates.
+			// Keep each face clipped to its finite area. Substituting the full
+			// supporting plane here can launch a ball grazing a rail edge.
+			for (var i = 0; i < count; i++) {
+				ref var f = ref Faces.GetElementAsRef(i);
+				f.Elastic = f.Depth;
+				Measure(ref f, radius, false);
+			}
+			return false;
+		}
+
+		private bool TryCouple(int count, double radius)
+		{
 			for (var i = 0; i < count; i++) {
 				for (var j = i + 1; j < count; j++) {
 					ref var a = ref Faces.GetElementAsRef(i);

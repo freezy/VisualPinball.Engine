@@ -66,7 +66,8 @@ namespace VisualPinball.Unity
 
 		internal void Prepare(PhysicsEngineContext context)
 		{
-			_context = context; _player = GetComponent<Player>();
+			_context = context;
+			_player = GetComponentInParent<Player>();
 			_materials.Clear(); _materials.Add(null);
 			_materialNames.Clear(); _materialNames.Add(null);
 			_pcmRendererCache.Invalidate();

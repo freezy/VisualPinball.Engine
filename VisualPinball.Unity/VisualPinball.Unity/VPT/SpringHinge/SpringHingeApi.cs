@@ -142,6 +142,7 @@ namespace VisualPinball.Unity
 				ItemId = _itemId,
 				RollingSurfaceId = RollingSoundComponent.SurfaceId(_colliderComponent, _colliderComponent.PhysicsMaterial),
 				ItemType = itemType,
+				FireImpactEvents = _component.GetComponent<CollisionSoundComponent>() != null,
 				FireEvents = _colliderComponent.HitEvent,
 				HitThreshold = _colliderComponent.HitThreshold,
 				Material = material

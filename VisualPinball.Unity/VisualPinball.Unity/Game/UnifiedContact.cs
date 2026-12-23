@@ -23,6 +23,7 @@ namespace VisualPinball.Unity
 	{
 		internal int Id;
 		internal int Parent, Offset, Head;
+		internal bool NeedsProjection;
 		internal int Entry;
 		internal float3 Rotation;
 		internal double Radius, InvMass, InvInertia;
@@ -36,6 +37,7 @@ namespace VisualPinball.Unity
 			Entry = -1;
 			Rotation = default;
 			Parent = Offset = Head = -1;
+			NeedsProjection = false;
 			Radius = ball.Radius * Length;
 			InvMass = ball.IsFrozen ? 0 : 1 / (ball.Mass * Mass);
 			InvInertia = 2.5 * InvMass / (Radius * Radius);
@@ -279,6 +281,10 @@ namespace VisualPinball.Unity
 		internal double Depth, IncomingSpeed, InverseDriveMass, StartOmega;
 		internal double MeshGradient;
 		private double _zero;
+		internal double GeometricDepth => Depth + _zero;
+		// Expected depth after integrating the last accepted relative motion.
+		internal double KinematicEndDepth;
+		internal double PlacementDepth;
 		internal UnifiedContactLaw Law;
 		internal UnifiedContactLaw.Start Start;
 		internal UnifiedPatch Patch;
@@ -289,6 +295,7 @@ namespace VisualPinball.Unity
 		internal void Carry(in UnifiedContact previous)
 		{
 			_zero = previous._zero;
+			if (Kinematic) KinematicEndDepth = previous.KinematicEndDepth;
 			Continuing = previous.LoadImpulse > 0;
 			if (!Continuing) return;
 			if ((BandIndex > 0) != (previous.BandIndex > 0)) return;

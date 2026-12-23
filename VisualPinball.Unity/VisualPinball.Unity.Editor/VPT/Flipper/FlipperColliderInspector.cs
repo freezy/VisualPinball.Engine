@@ -122,6 +122,17 @@ namespace VisualPinball.Unity.Editor
 
 			OnPreInspectorGUI();
 
+			var engine = ColliderComponent.GetComponentInParent<PhysicsEngine>(true);
+			if (engine && engine.UseUnifiedPhysics) {
+				EditorGUILayout.HelpBox("Unified physics models the linkage, rubber and catches directly. Set the coil and return spring under Physics Engine > Unified Drives. Set the throw on the flipper.", MessageType.Info);
+				if (UnityEngine.GUILayout.Button("Select Physics Engine")) {
+					Selection.activeGameObject = engine.gameObject;
+				}
+				base.OnInspectorGUI();
+				EndEditing();
+				return;
+			}
+
 			PropertyField(_massProperty);
 			PropertyField(_strengthProperty);
 			PropertyField(_returnProperty, "Return Strength");

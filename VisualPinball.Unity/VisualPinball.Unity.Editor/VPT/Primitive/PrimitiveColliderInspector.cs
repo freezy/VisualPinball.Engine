@@ -65,6 +65,9 @@ namespace VisualPinball.Unity.Editor
 			PropertyField(_hitEventProperty, "Has Hit Event");
 			PropertyField(_thresholdProperty, "Hit Threshold");
 			PropertyField(_collisionReductionFactorProperty, "Reduce Polygons By");
+			if (ColliderComponent.GetComponentInParent<PhysicsEngine>(true)?.UseUnifiedPhysics == true) {
+				PropertyField(serializedObject.FindProperty(nameof(PrimitiveColliderComponent.UnifiedFriction)));
+			}
 
 			// physics material
 			if (_foldoutMaterial = EditorGUILayout.BeginFoldoutHeaderGroup(_foldoutMaterial, "Physics Material")) {

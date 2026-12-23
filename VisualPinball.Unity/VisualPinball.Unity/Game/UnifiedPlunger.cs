@@ -72,16 +72,16 @@ namespace VisualPinball.Unity
 		{
 			internal double Mass;
 			internal bool Active => Mass > 0;
-			private bool _powered;
+			private double _force;
 			private double _x, _v;
 			private double3 _weight;
 			private UnifiedPin _pin;
 			internal UnifiedPin Accepted;
 
-			internal Step(in PlungerState rod, float3 gravity)
+			internal Step(in PlungerState rod, float3 gravity, double energy = 1)
 			{
 				Mass = rod.Static.IsAutoPlunger ? AutoMass : RodMass;
-				_powered = rod.Movement.AutoPowered;
+				_force = rod.Movement.AutoPowered ? energy / AutoStroke : 0;
 				var rest = rod.Static.FrameEnd + rod.Static.FrameLen * rod.Static.RestPosition;
 				_x = (rod.Movement.Position - rest) * Length;
 				_v = rod.Movement.Speed * Speed;
@@ -98,9 +98,9 @@ namespace VisualPinball.Unity
 				var dx = mid * h;
 				if (Mass == AutoMass) {
 					// AutoPlunger::Part. The local y axis points away from the ball.
-					// A constant force supplies 1 J over the nominal 27 mm.
+					// Constant force supplies the configured work over 27 mm.
 					tangent = 0.25 * h * h * AutoReturnRate;
-					return h * (_weight.y + 1 - AutoReturnRate * (_x + 0.5 * dx) - (_powered ? 1 / AutoStroke : 0));
+					return h * (_weight.y + 1 - AutoReturnRate * (_x + 0.5 * dx) - _force);
 				}
 				var chord = StoredChord(_x, dx, out var slope);
 				var load = math.length((_weight + reaction).xz);
@@ -110,9 +110,9 @@ namespace VisualPinball.Unity
 			}
 		}
 
-		internal static void Drive(ref PlungerState rod, float3 gravity, double h)
+		internal static void Drive(ref PlungerState rod, float3 gravity, double h, double energy = 1)
 		{
-			var step = new Step(in rod, gravity);
+			var step = new Step(in rod, gravity, energy);
 			ref var m = ref rod.Movement;
 			m.StartSpeed = m.Speed;
 			var start = m.Speed * Speed;

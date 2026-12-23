@@ -29,7 +29,7 @@ namespace VisualPinball.Unity
 		private Player _player;
 		private int _itemId;
 		private readonly Dictionary<long, uint> _lastImpact = new();
-		public override Type GetRequiredType() => typeof(ItemComponent);
+		public override Type GetRequiredType() => Source == BallImpactKind.BallCollision ? null : typeof(ICollidableComponent);
 		public override bool SupportsLoopingSoundAssets() => false;
 
 		protected override void OnEnableAfterAfterAwake()
