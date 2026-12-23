@@ -893,15 +893,46 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void ExternalSlingCanEnergizeBeforePlateBinding()
+		{
+			var root = new GameObject("Sling startup");
+			try {
+				root.SetActive(false);
+				var physics = root.AddComponent<PhysicsEngine>();
+				physics.UseUnifiedPhysics = true;
+				var sling = root.AddComponent<RubberSlingshotComponent>();
+				sling.SelfWired = false;
+				sling.SlingshotWall = root.AddComponent<SurfaceComponent>();
+				var api = new RubberSlingshotApi(root, null, physics, sling);
+				var changes = 0;
+				api.CoilStatusChanged += (_, _) => changes++;
+				api.SetCoil(true);
+				api.SetCoil(true);
+				Assert.That(api.HasUnifiedPlate, Is.False);
+				Assert.That(api.IsCoilEnergized, Is.True);
+				Assert.That(api.CoilEnergizeCount, Is.EqualTo(1));
+				Assert.That(changes, Is.EqualTo(1));
+			} finally {
+				Object.DestroyImmediate(root);
+			}
+		}
+
+		[Test]
 		public void ZeroVisualSpeedLeavesTurntableArtStill()
 		{
 			var table = Turntable();
 			table.VisualSpeedFactor = 0;
 			table.RotationAngle = 42;
 			table.Disc.Configure(in table);
-			UnifiedDisc.Free(ref table, 0.001);
+			for (var i = 0; i < 100; i++) UnifiedDisc.Free(ref table, 0.001);
 			Assert.That(table.RotationAngle, Is.EqualTo(42));
-			Assert.That(math.isfinite(table.Speed), Is.True);
+			var rate = table.Disc.Rate;
+			Assert.That(rate, Is.GreaterThan(0));
+			table.VisualSpeedFactor = 6;
+			table.Disc.Configure(in table);
+			UnifiedDisc.Free(ref table, 0.001);
+			var step = math.degrees(0.0005 * (rate + table.Disc.Rate));
+			Assert.That(table.RotationAngle, Is.EqualTo(42 + step).Within(1e-5));
 		}
 
 		// DiscGroup::Part, 250 rpm motor, 1 s spin-up, 4 s coast.

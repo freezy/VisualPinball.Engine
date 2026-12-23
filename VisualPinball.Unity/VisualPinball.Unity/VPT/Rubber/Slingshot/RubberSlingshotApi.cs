@@ -133,7 +133,8 @@ namespace VisualPinball.Unity
 			IsCoilEnergized = energized;
 			// Self-wired pulses run on the simulation clock. Replaying their
 			// presentation callback would extend the pulse by a render frame.
-			if (_physics && _physics.UseUnifiedPhysics && _component && !_component.SelfWired && _component.SlingshotWall) {
+			// Before binding, the stored level is picked up by PhysicsEngine.Start.
+			if (HasUnifiedPlate && !_component.SelfWired && _physics) {
 				_physics.SetSlingActuator(UnityObjectId.Get(_component.gameObject), energized);
 			}
 			if (energized) {
