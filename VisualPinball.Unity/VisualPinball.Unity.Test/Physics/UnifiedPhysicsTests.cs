@@ -722,6 +722,47 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void RecoveryCannotPushABallThroughAFrozenNeighbour()
+		{
+			using var rig = new Rig(gravity: 0, floor: false, bat: 1);
+			rig.Put(new float3(45, 0, 25));
+			rig.Run(1);
+			rig.Put(new float3(30, 0, 25));
+			rig.Put(new float3(90, 0, 25), id: 2);
+			var held = rig.Ball(2);
+			held.IsFrozen = true;
+			rig.Context.BallStates.Ref[2] = held;
+			rig.Advance(1);
+			Assert.That(rig.Context.PhysicsCycle.UnifiedFailures, Is.Positive);
+			Assert.That(rig.Ball(2).Position, Is.EqualTo(held.Position));
+			// The bat still compresses the pair after the push-out. Compare
+			// against one full step starting at first touch.
+			using var direct = new Rig(gravity: 0, floor: false, bat: 1);
+			direct.Put(new float3(45, 0, 25));
+			direct.Run(1);
+			direct.Put(new float3(40, 0, 25));
+			direct.Context.BallStates.Ref[2] = held;
+			direct.Run(1);
+			Assert.That(rig.Ball().Position.x, Is.EqualTo(direct.Ball().Position.x).Within(0.001));
+			Assert.That(rig.Ball().Velocity.x, Is.EqualTo(direct.Ball().Velocity.x).Within(0.01));
+		}
+
+		[TestCase(95.2f)]
+		[TestCase(90f)]
+		public void RecoveryTransfersMomentumToANewBallContact(float x)
+		{
+			using var rig = new Rig(gravity: 0, floor: false, bat: 1);
+			rig.Put(new float3(45, 0, 25));
+			rig.Run(1);
+			rig.Put(new float3(30, 0, 25), new float3(40, 0, 0));
+			rig.Put(new float3(x, 0, 25), new float3(-5, 0, 0), 2);
+			rig.Advance(1);
+			Assert.That(rig.Context.PhysicsCycle.UnifiedFailures, Is.Positive);
+			Assert.That(rig.Ball(2).Velocity.x, Is.Positive);
+			Assert.That(rig.Ball(2).Position.x - rig.Ball().Position.x, Is.GreaterThan(49.95f));
+		}
+
+		[Test]
 		public void RecoverySplitsMotionAtNewWallImpact()
 		{
 			using var rig = new Rig(gravity: 0, floor: false, bat: 1, sideWall: true, wallX: 70.2f);

@@ -411,7 +411,7 @@ namespace VisualPinball.Unity
 				if (!sample.Sample(ref colliders, id, in header, ref state, in trial, 0, ref inverses)
 					|| sample.Gap > 0.001f) continue;
 				var closing = -math.dot(shift, sample.Normal);
-				if (closing <= 1e-6f) continue;
+				if (!velocityOnly && closing <= 1e-6f) continue;
 				var point = trial.Position - trial.Radius * sample.Normal;
 				if (header.ItemType == ItemType.Playfield && sample.Normal.z > 0.99999f && _unified.Zones.Cups.Length > 0
 					&& InCupHole(ref state, point - sample.Gap * sample.Normal)) continue;
@@ -444,9 +444,71 @@ namespace VisualPinball.Unity
 			return velocity;
 		}
 
+		// Use the same centre velocity as AdvanceBalls, including the
+		// motion of a ball carried by a cup.
+		private static double3 RecoveryVelocity(in UnifiedBall ball) => ball.InvMass == 0 ? ball.StartVelocity
+			: ball.NeedsProjection ? ball.Velocity : 0.5 * (ball.StartVelocity + ball.Velocity);
+
+		// A correction and the subsequent travel are separate segments.
+		// Sweep relative motion so two simultaneous corrections cannot
+		// pass through each other. Existing pairs already have solver rows.
+		private float RecoveryPairLimit(ref PhysicsState state, bool correcting, float limit)
+		{
+			var bodies = _unified.Balls;
+			var shifts = _unified.ProjectionShifts;
+			for (var i = 0; i < bodies.Length; i++) {
+				ref var a = ref bodies.GetElementAsRef(i);
+				if (!a.NeedsProjection || a.InvMass == 0) continue;
+				ref var ball = ref state.Balls.GetValueByEntryIndex(a.Entry);
+				for (var j = 0; j < bodies.Length; j++) {
+					ref var b = ref bodies.GetElementAsRef(j);
+					if (i == j || j < i && b.NeedsProjection && b.InvMass > 0) continue;
+					ref var other = ref state.Balls.GetValueByEntryIndex(b.Entry);
+					var radius = (double)ball.Radius + other.Radius;
+					var delta = (double3)ball.Position - other.Position;
+					if (math.lengthsq(delta) <= (radius + 0.001) * (radius + 0.001)) continue;
+					var travel = (shifts[i] - shifts[j]) / Length;
+					if (!correcting) {
+						// Test the actual float positions CommitRecovery will publish.
+						// A sub-ulp shift must never cause a zero-time retry.
+						var pa = ball.Position + (float3)(shifts[i] / Length);
+						var pb = other.Position + (float3)(shifts[j] / Length);
+						delta = (double3)pa - pb;
+						// A new touching pair needs a fresh solve before time advances.
+						if (math.lengthsq(delta) <= (radius + 0.001) * (radius + 0.001)) return 0;
+						travel = (RecoveryVelocity(in a) - RecoveryVelocity(in b)) / Speed;
+					}
+					var approach = -math.dot(delta, travel);
+					if (approach <= 0) continue;
+					var gap = math.lengthsq(delta) - radius * radius;
+					var discriminant = approach * approach - math.lengthsq(travel) * gap;
+					if (discriminant < 0) continue;
+					limit = math.min(limit, (float)(gap / (approach + math.sqrt(discriminant))));
+				}
+			}
+			return limit;
+		}
+
 		private float SweepRecovery(ref PhysicsState state, float dt, ref bool devices, ref float staticCounts,
 			ref NativeParallelHashSet<int> overlaps, in NativeOctree<int> kinematicOctree)
 		{
+			// First clip all shifts against the table, then stop at the
+			// earliest new pair. Only accepted centres can affect velocity.
+			for (var i = 0; i < _unified.Balls.Length; i++) {
+				ref var body = ref _unified.Balls.GetElementAsRef(i);
+				if (!body.NeedsProjection || body.InvMass == 0) continue;
+				ref var correction = ref _unified.ProjectionShifts.GetElementAsRef(i);
+				var shift = (float3)(correction / Length);
+				if (math.lengthsq(shift) <= 1e-12f) continue;
+				var trial = state.Balls.GetValueByEntryIndex(body.Entry);
+				trial.Position += shift;
+				var fraction = 1f;
+				LimitRecovery(ref state, ref state.Colliders, in state.Octree, ref overlaps, i, in trial, shift, ref fraction, false);
+				if (state.KinematicColliders.Length != 0)
+					LimitRecovery(ref state, ref state.KinematicColliders, in kinematicOctree, ref overlaps, i, in trial, shift, ref fraction, false);
+				correction *= fraction;
+			}
+			var scale = RecoveryPairLimit(ref state, true, 1);
 			var earliest = dt;
 			for (var i = 0; i < _unified.Balls.Length; i++) {
 				ref var body = ref _unified.Balls.GetElementAsRef(i);
@@ -457,24 +519,16 @@ namespace VisualPinball.Unity
 				}
 				var trial = ball;
 				ref var correction = ref _unified.ProjectionShifts.GetElementAsRef(i);
+				correction *= scale;
 				var shift = (float3)(correction / Length);
-				if (math.lengthsq(shift) > 1e-12f) {
-					// Find the nearest obstruction across both trees first. Only
-					// walls at the accepted centre can change the velocity.
-					var fraction = 1f;
-					trial.Position += shift;
-					_unified.RecoveryWalls.Clear();
-					for (var pass = 0; pass < 2; pass++) {
-						LimitRecovery(ref state, ref state.Colliders, in state.Octree, ref overlaps, i, in trial, shift, ref fraction, pass == 1);
-						if (state.KinematicColliders.Length != 0)
-							LimitRecovery(ref state, ref state.KinematicColliders, in kinematicOctree, ref overlaps, i, in trial, shift, ref fraction, pass == 1);
-						if (pass == 0) {
-							correction *= fraction;
-							trial.Position = ball.Position + (float3)(correction / Length);
-						}
-					}
-					body.Velocity = ResolveWallVelocity(body.Velocity, in _unified.RecoveryWalls);
-				}
+				// Even a completely blocked shift can leave velocity into a wall.
+				trial.Position += shift;
+				_unified.RecoveryWalls.Clear();
+				var fraction = 1f;
+				LimitRecovery(ref state, ref state.Colliders, in state.Octree, ref overlaps, i, in trial, shift, ref fraction, true);
+				if (state.KinematicColliders.Length != 0)
+					LimitRecovery(ref state, ref state.KinematicColliders, in kinematicOctree, ref overlaps, i, in trial, shift, ref fraction, true);
+				body.Velocity = ResolveWallVelocity(body.Velocity, in _unified.RecoveryWalls);
 				trial.Velocity = (float3)(body.Velocity / Speed);
 				trial.CollisionEvent.ClearCollider(dt);
 				var horizon = dt;
@@ -486,7 +540,7 @@ namespace VisualPinball.Unity
 				ApplyStaticTime(ref deviceTime, ref staticCounts, in trial);
 				earliest = math.min(earliest, math.min(horizon, deviceTime));
 			}
-			return earliest;
+			return RecoveryPairLimit(ref state, false, earliest);
 		}
 
 		private void StepGroup(ref PhysicsState state, ref float dt, bool releasing, ref bool devices, ref float staticCounts,
