@@ -33,6 +33,13 @@ namespace VisualPinball.Unity
 		internal bool Moving;
 		internal int Owner;
 		private bool _closed;
+
+		// A second ball can depress a returning wire. Preserve the
+		// owner through the matching unhit, even if another ball joins.
+		internal void Press(int ball)
+		{
+			if (!_closed) Owner = ball;
+		}
 		private float3 _axis, _lane, _pivot;
 		private int _clamp;
 		private FixedList512Bytes<float2> _points;

@@ -92,7 +92,7 @@ namespace VisualPinball.Unity
 
 		internal void Stop(double2 p, double radius)
 		{
-			_nodes.Add(new Node { Type = Kind.Solid, P = p, Radius = radius, Sign = 1 });
+			_nodes.Add(new Node { Type = Kind.Solid, P = p, Radius = radius, Sign = -math.sign(p.y) });
 			_first++;
 		}
 

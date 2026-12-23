@@ -22,6 +22,19 @@ namespace VisualPinball.Unity.Test
 {
 	public class UnifiedCordGraphTests
 	{
+		[TestCase(-0.011)]
+		[TestCase(0.011)]
+		public void ClearPostDoesNotDeflectRestingSpan(double y)
+		{
+			var graph = new UnifiedCordGraph(Allocator.Temp);
+			try {
+				graph.Begin(0.18, new double2(0.010795), default, 0, 0);
+				graph.Stop(new double2(0.075, y), 0.010);
+				Assert.That(graph.Solve(out var length), Is.True);
+				Assert.That(length, Is.Zero.Within(1e-10));
+			} finally { graph.Dispose(); }
+		}
+
 		// bandpd::evaluate, in metres. Gradients are dL/d(ball, plate).
 		[TestCase(0, 0.00269416372281, 0.04168811532, -0.3511109563, -0.596338755, -0.415912253, 1.349815551)]
 		[TestCase(1, 0.00341088859421, 0.009025783147, -0.4437319763, -0.596338755, -0.5206568942, 1.287219779)]
