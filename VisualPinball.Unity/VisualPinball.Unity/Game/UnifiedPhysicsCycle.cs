@@ -369,7 +369,8 @@ namespace VisualPinball.Unity
 			plate.ColliderId = wall;
 			plate.WallProxy = FittedWall(ref colliders, wall, (float)(plate.Radius / Length));
 			plate.Guide = guide + 1;
-			plate.FitTravel(clearance * Length, travel * Length);
+			plate.RubberId = rubberId;
+			if (!plate.FitTravel(clearance * Length, travel * Length)) return false;
 			plate.Pulse = math.max(0, pulse);
 			_unified.Slings.Add(plate);
 			geometry.Sling = _unified.Slings.Length;
@@ -408,6 +409,17 @@ namespace VisualPinball.Unity
 			return _unified.Slings.Length - 1;
 		}
 
+		internal bool SetSlingActuator(int rubberId, bool energized)
+		{
+			for (var i = 0; i < _unified.Slings.Length; i++) {
+				ref var plate = ref _unified.Slings.GetElementAsRef(i);
+				if (plate.Guide == 0 || plate.RubberId != rubberId) continue;
+				plate.Actuator = energized;
+				return true;
+			}
+			return false;
+		}
+
 		private void UpdateSlingSwitches(ref PhysicsState state)
 		{
 			for (var i = 0; i < _unified.Slings.Length; i++) {
@@ -418,7 +430,7 @@ namespace VisualPinball.Unity
 				ref var control = ref state.GetSurfaceState(plate.ColliderId, ref colliders).Slingshot;
 				var disabled = control.IsDisabled || state.DisabledCollisionItems.Contains(header.ItemId);
 				var active = plate.Active;
-				plate.Command = plate.Guide > 0 && !disabled && control.Actuator;
+				plate.Command = plate.Guide > 0 && !disabled && plate.Actuator;
 				if (plate.Switch(plate.Compression, disabled)) {
 					if (header.FireEvents || plate.Guide > 0) {
 						state.EventQueue.Enqueue(new EventData(EventId.SurfaceEventsSlingshot, header.ItemId, plate.BallId, true));
@@ -501,7 +513,7 @@ namespace VisualPinball.Unity
 				}
 				var contact = new UnifiedContact {
 					A = index, B = -1, BallId = ball.Id, ColliderId = id, ItemId = header.ItemId,
-					Kinematic = colliders.IsKinematic, Normal = sample.Normal, Bat = sample.Bat,
+					Kinematic = colliders.IsKinematic, Normal = sample.Normal, Bat = sample.Bat, BatBase = sample.BatBase,
 					Depth = -sample.Gap * Length,
 				};
 				var point = ball.Position - ball.Radius * sample.Normal;
@@ -740,7 +752,7 @@ namespace VisualPinball.Unity
 				hinge.Sample(in line, angle, ball.Position, ball.Radius, side, ref sample);
 				var lever = math.cross(sample.Axis, ball.Position - ball.Radius * sample.Normal - sample.Pivot);
 				var torque = -math.dot(lever, sample.Normal);
-				var blocked = min != max && (angle <= min && torque < 0 && rate <= 0 || angle >= max && torque > 0 && rate >= 0);
+				var blocked = min == max ? !spinner : (angle <= min && torque < 0 && rate <= 0 || angle >= max && torque > 0 && rate >= 0);
 				var speed = -math.dot(ball.Velocity - rate * lever, sample.Normal);
 				if (rate != 0) dt = math.min(dt, 0.02f / math.abs(rate));
 				var c = new UnifiedContact {
@@ -1036,7 +1048,7 @@ namespace VisualPinball.Unity
 				ref var header = ref colliders.GetHeader(c.ColliderId);
 				var hit = new CollisionEventData { HitNormal = normal, HitDistance = (float)(-c.Depth / Length), IsContact = true };
 				hit.SetCollider(c.ColliderId, c.Kinematic);
-				_contacts.Add(new ContactBufferElement(c.BallId, hit));
+				_contacts.Add(new ContactBufferElement(c.BallId, hit) { FrictionVelocity = incoming });
 				if (c.SlingIndex > 0 && !c.Plate) {
 					// CycleBegin samples the last accepted position. Using the
 					// start of this substep can delay the pulse by a full tick.
@@ -1072,7 +1084,9 @@ namespace VisualPinball.Unity
 					MagnetPhysics.ReleaseOwnedAttachmentForUnsupportedInteraction(ref state, ref ball, header.ItemId);
 					ref var bat = ref state.GetFlipperState(c.ColliderId, ref colliders);
 					if (speed > 0.25f && state.Env.TimeMsec - bat.Movement.LastHitTime > 250) {
-						state.EventQueue.Enqueue(new EventData(EventId.FlipperEventsCollide, header.ItemId, ball.Id, speed));
+						state.EventQueue.Enqueue(c.BatBase
+							? new EventData(EventId.HitEventsHit, header.ItemId, ball.Id, true)
+							: new EventData(EventId.FlipperEventsCollide, header.ItemId, ball.Id, speed));
 					}
 					bat.Movement.LastHitTime = state.Env.TimeMsec;
 				} else if (header.FireEvents && speed >= header.Threshold) {

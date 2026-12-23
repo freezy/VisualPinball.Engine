@@ -151,7 +151,7 @@ namespace VisualPinball.Unity
 			disc._angle -= (2 * math.PI) * math.floor(disc._angle / (2 * math.PI));
 			disc.Rate = end;
 			table.Speed = (float)(end / disc._scale);
-			table.RotationAngle = (float)math.degrees(disc._angle);
+			if (table.VisualSpeedFactor != 0) table.RotationAngle = (float)math.degrees(disc._angle);
 		}
 	}
 }

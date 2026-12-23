@@ -340,6 +340,9 @@ namespace VisualPinball.Unity
 			}
 		}
 
+		internal void SetSlingActuator(int rubberId, bool energized)
+			=> MutateState((ref PhysicsState state) => _ctx.PhysicsCycle.SetSlingActuator(rubberId, energized));
+
 		internal void MutateState(InputAction action)
 		{
 			if (_ctx.UseExternalTiming) {

@@ -30,7 +30,8 @@ namespace VisualPinball.Unity
 		private const double XRest = Link + Arm * 0.17364817766693033;
 		private const double XStop = 2 * Link - XRest;
 		internal int ColliderId, BallId, Guide; // one-based cord collider, zero for standalone lines
-		internal bool WallProxy;
+		internal int RubberId;
+		internal bool WallProxy, Actuator;
 		internal bool Kinematic, Closed, Command;
 		internal double Pulse;
 		internal double Compression, Angle, Rate, Current;
@@ -64,17 +65,18 @@ namespace VisualPinball.Unity
 			Rest = math.atan2(b, height) - math.asin(math.clamp(a / math.sqrt(b * b + height * height), -1, 1));
 		}
 
-		internal void FitTravel(double gap, double travel)
+		internal bool FitTravel(double gap, double travel)
 		{
 			// The authored tip travel refers to the full end-stop stroke.
 			// Fit the contact height without changing the coil linkage.
-			var lo = math.max(0.001, gap * 2);
+			var lo = math.sqrt(math.max(0, gap * (2 * (Pivot + Radius) - gap)));
 			var hi = math.max(lo, 4 * travel);
 			for (var i = 0; i < 32; i++) {
 				Configure(Span, math.csum(Corners) * 0.5, Radius, Posts, Tension, gap, (lo + hi) * 0.5);
 				if (Lift(Stop, out _) + gap < travel) lo = Height;
 				else hi = Height;
 			}
+			return math.abs(Lift(Stop, out _) + gap - travel) < 1e-8 && math.abs(Position + gap) < 1e-8;
 		}
 
 		internal bool Switch(double compression, bool disabled)
