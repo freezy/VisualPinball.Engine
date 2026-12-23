@@ -242,6 +242,7 @@ Built with Unity 6.5
 ### Fixed
 
 - Moving platforms in unified physics can lift resting balls together without launching them or pushing them through closed gates.
+- A motor at rest no longer plays its stop sound when the table loads or a sound component is re-enabled. Looping sounds still resume when their condition is active.
 - Rolling sounds follow the ball when the Player is on an ancestor of the playfield.
 
 - Unified physics now keeps the ball supported across flat mesh seams where several short edges meet one long edge. It also detects contacts more consistently near the ends of wire segments.
