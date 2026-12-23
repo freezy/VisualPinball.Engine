@@ -289,5 +289,217 @@ namespace VisualPinball.Unity.Test
 				poles2.Dispose();
 			}
 		}
+
+		[Test]
+		public void AirCorePullFieldProbeAndDipolesMatchReference()
+		{
+			// 1. Verify UnifiedAir.Pull (jacobian=false & true, unsaturated & saturated, on-axis & off-axis,
+			// z<0 & z>0, out-of-range, Current==0) and PullField against independent HEAD reference.
+			var iron = new UnifiedIron();
+			var magnets = new NativeParallelHashMap<int, MagnetState>(1, Allocator.Temp);
+			try {
+				magnets[1] = new MagnetState {
+					MagnetType = MagnetType.Playfield, Profile = MagnetForceProfile.AirCoreWithStop,
+					Strength = 10f, EffectiveStrength = 10f, Position = float2.zero, Height = 25f,
+					CoilAxis = new float3(0, 1, 0), IsEnabled = true
+				};
+				iron.Build(ref magnets);
+
+				var axis = math.normalizesafe(new double3(0.3, 0.9, 0.2));
+				var centre = new double3(0.1, -0.05, 0.0135);
+				var poses = new[] {
+					centre + 0.0153 * axis,                                     // on-axis (rr == 0), interior of cell 15
+					centre - 0.0183 * axis + new double3(0.012, -0.004, 0.006), // z < 0, off-axis
+					centre + 0.0243 * axis + new double3(-0.009, 0.005, -0.008), // z > 0, off-axis
+					centre + 0.14 * axis,                                       // out of reach
+					new double3(double.NaN, 0, 0),                              // NaN guard
+				};
+				// Independent HEAD reference of UnifiedAir.Pull
+				double3 RefPull(double3 c, double3 ax, double cur, double3 pos, double rad, bool jac, out double3x3 slp, out double3 fld)
+				{
+					slp = default;
+					fld = default;
+					var p = pos - c;
+					if (cur == 0 || math.lengthsq(p) >= UnifiedAir.Reach * UnifiedAir.Reach) return 0;
+					var z = math.dot(p, ax);
+					var r = p - z * ax;
+					var rr = math.length(r);
+					var u = rr > 1e-9 ? r / rr : double3.zero;
+					var f = 1000 * new double2(math.abs(z), rr);
+					var cell = (int2)f;
+					if (cell.x < 0 || cell.y < 0 || cell.x >= UnifiedAir.Size - 1 || cell.y >= UnifiedAir.Size - 1) return 0;
+					var w = f - cell;
+					var start = (cell.x * UnifiedAir.Size + cell.y) * UnifiedAir.Channels;
+					var factor = rad * rad * rad;
+					double2 g = 0, dz = 0, dr = 0, b = 0, bz = 0, br = 0;
+					for (var k = 0; k < UnifiedAir.Channels; k += 2) {
+						var idx = start + k;
+						var jdx = idx + UnifiedAir.Size * UnifiedAir.Channels;
+						var a = new double2(iron.AirGrid[idx], iron.AirGrid[idx + 1]);
+						var cc = new double2(iron.AirGrid[idx + UnifiedAir.Channels], iron.AirGrid[idx + UnifiedAir.Channels + 1]);
+						var d = new double2(iron.AirGrid[jdx], iron.AirGrid[jdx + 1]);
+						var e = new double2(iron.AirGrid[jdx + UnifiedAir.Channels], iron.AirGrid[jdx + UnifiedAir.Channels + 1]);
+						var v = math.lerp(math.lerp(a, cc, w.y), math.lerp(d, e, w.y), w.x);
+						var vz = jac ? 1000 * math.lerp(d - a, e - cc, w.y) : double2.zero;
+						var vr = jac ? 1000 * math.lerp(cc - a, e - d, w.x) : double2.zero;
+						if (k == 8) { b = v; bz = vz; br = vr; }
+						else { g += factor * v; dz += factor * vz; dr += factor * vr; factor *= rad * rad; }
+					}
+					var sign = z < 0 ? -1 : 1;
+					fld = cur * (b.x * ax + sign * b.y * u);
+					var mag = math.length(fld);
+					const double sat = 4e-7 * math.PI_DBL * 1.35e6 / 3;
+					var sc = cur * cur;
+					if (mag > sat) {
+						sc *= sat / mag;
+						dz -= g * (math.dot(b, bz) / math.lengthsq(b));
+						dr -= g * (math.dot(b, br) / math.lengthsq(b));
+					}
+					if (jac) {
+						var across = rr > 1e-9 ? g.y / rr : dr.y;
+						slp = sc * (across * double3x3.identity
+							+ UnifiedPatch.Outer(ax, (dz.x - across) * ax + sign * dr.x * u)
+							+ UnifiedPatch.Outer(u, sign * dz.y * ax + (dr.y - across) * u));
+					}
+					return sc * (sign * g.x * ax + g.y * u);
+				}
+				foreach (var current in new[] { 0.0, UnifiedAir.Amps, 40.0 * UnifiedAir.Amps }) {
+					var coil = new UnifiedAir { Centre = centre, Axis = axis, Current = current, Item = 1, Stop = true };
+					foreach (var pos in poses) {
+						var fRef = RefPull(centre, axis, current, pos, 0.01349375, true, out var sRef, out var bRef);
+						var fNoJac = coil.Pull(in iron.AirGrid, pos, 0.01349375, false, out var sNoJac, out var bNoJac);
+						var fJac = coil.Pull(in iron.AirGrid, pos, 0.01349375, true, out var sJac, out var bJac);
+						var bField = coil.PullField(in iron.AirGrid, pos);
+						Assert.That(math.distance(fNoJac, fRef), Is.LessThan(1e-13 * (1 + math.length(fRef))));
+						Assert.That(math.distance(fJac, fRef), Is.LessThan(1e-13 * (1 + math.length(fRef))));
+						Assert.That(math.distance(bNoJac, bRef), Is.LessThan(1e-13 * (1 + math.length(bRef))));
+						Assert.That(math.distance(bJac, bRef), Is.LessThan(1e-13 * (1 + math.length(bRef))));
+						Assert.That(math.distance(bField, bRef), Is.LessThan(1e-13 * (1 + math.length(bRef))));
+						Assert.That(sNoJac, Is.EqualTo(double3x3.zero));
+						Assert.That(math.distance(sJac.c0, sRef.c0), Is.LessThan(1e-12 * (1 + math.length(sRef.c0))));
+						Assert.That(math.distance(sJac.c1, sRef.c1), Is.LessThan(1e-12 * (1 + math.length(sRef.c1))));
+						Assert.That(math.distance(sJac.c2, sRef.c2), Is.LessThan(1e-12 * (1 + math.length(sRef.c2))));
+						if (current > 0 && math.all(math.isfinite(pos)) && math.distance(pos, centre) < 0.10) {
+							// Compare Pull Jacobian against central finite difference of Pull force at interior cell points
+							const double eps = 1e-7;
+							for (var a = 0; a < 3; a++) {
+								var step = a == 0 ? new double3(eps, 0, 0) : a == 1 ? new double3(0, eps, 0) : new double3(0, 0, eps);
+								var fp = coil.Pull(in iron.AirGrid, pos + step, 0.01349375, false, out _, out _);
+								var fm = coil.Pull(in iron.AirGrid, pos - step, 0.01349375, false, out _, out _);
+								var colFd = (fp - fm) / (2 * eps);
+								var colS = a == 0 ? sJac.c0 : a == 1 ? sJac.c1 : sJac.c2;
+								Assert.That(math.distance(colS, colFd), Is.LessThan(1e-4 * (1 + math.length(colFd))),
+									$"Pull Jacobian col {a} at current={current}, pos={pos}");
+							}
+						}
+					}
+				}
+
+				// 2. Verify ProbeGeometry bore & stop against independent formula
+				var probeCoil = new UnifiedAir { Centre = centre, Axis = axis, Current = UnifiedAir.Amps, Item = 7, Stop = true };
+				var vel = new double3(12.0, -5.0, 1.5);
+				var rad = 25.0 * UnifiedContactLaw.Length;
+				foreach (var stop in new[] { false, true }) {
+					foreach (var pOff in new[] { new double3(0.01, 0.015, 0.002), new double3(-0.005, 0.025, -0.004), 0.005 * axis }) {
+						var p = pOff;
+						var z = math.dot(p, axis);
+						var radial = p - z * axis;
+						var r = math.length(radial);
+						var ok = probeCoil.ProbeGeometry(z, r, math.normalizesafe(radial), vel, rad, stop,
+							out var depth, out var normal, out var incoming);
+						const double inner = 0.0144125, outer = 0.0279375, half = 0.0215875;
+						var dr = stop ? math.max(0, r - inner) : r - math.clamp(r, inner, outer);
+						var dz = stop ? z - 0.02 : z - math.clamp(z, -half, half);
+						var d = math.sqrt(dr * dr + dz * dz);
+						Assert.That(ok, Is.EqualTo(d >= 1e-10));
+						if (ok) {
+							var refN = (dz * axis + dr * math.normalizesafe(radial)) / d;
+							Assert.That(depth, Is.EqualTo(rad - d).Within(1e-15));
+							Assert.That(math.distance(normal, refN), Is.LessThan(1e-15));
+							Assert.That(incoming, Is.EqualTo(-math.dot(refN, vel)).Within(1e-14));
+						}
+					}
+				}
+			} finally {
+				magnets.Dispose();
+				iron.Dispose();
+			}
+
+			// 3. Verify UnifiedIron.Dipoles for count <= 16 (stackalloc pair cache) AND count > 16 (fallback),
+			// including elastic overlap (len < rA + rB), near-coincident (len < 1e-9), and unequal radii,
+			// against an independent naive HEAD reference.
+			static double3 RefInduced(double3 field, double radius)
+			{
+				var b = math.length(field);
+				var vol = 4 * math.PI_DBL / 3 * radius * radius * radius;
+				return b <= 1e-12 ? 0 : field * (math.min(3 / (4e-7 * math.PI_DBL), 1.35e6 / b) * vol);
+			}
+			foreach (var count in new[] { 2, 6, 16, 18 }) {
+				var opt = new NativeList<UnifiedMultipoles.Body>(count, Allocator.Temp);
+				var naive = new UnifiedMultipoles.Body[count];
+				try {
+					for (var i = 0; i < count; i++) {
+						var r = i % 3 == 0 ? 0.012 : i % 3 == 1 ? 0.0135 : 0.015;
+						// Pair (0,1) elastically overlaps (dist=0.018 < 0.0255); pair (2,3) near-coincident if count>=4
+						double3 p;
+						if (i == 0) p = new double3(0, 0, 0);
+						else if (i == 1) p = new double3(0.018, 0.002, -0.001);
+						else if (i == 2 && count >= 4) p = new double3(0.05, 0.01, 0);
+						else if (i == 3 && count >= 4) p = new double3(0.05 + 1e-10, 0.01, 0);
+						else p = new double3(0.03 * (i % 5), 0.032 * (i / 5) + 0.02, 0.004 * (i % 3));
+						var field = new double3(0.004 + 0.002 * (i % 4), -0.003 * (i % 3), 0.002 * ((i + 1) % 3));
+						if (i == 1) field *= 200; // exercise saturation branch too
+						var body = new UnifiedMultipoles.Body { Id = i + 1, Radius = r, Position = p, Field = field };
+						opt.Add(body);
+						naive[i] = body;
+					}
+					UnifiedIron.Dipoles(ref opt);
+					// Independent HEAD reference
+					for (var i = 0; i < count; i++) {
+						naive[i].Moment = RefInduced(naive[i].Field, naive[i].Radius);
+						naive[i].Force = 0;
+					}
+					for (var pass = 0; pass < 3; pass++) {
+						for (var i = 0; i < count; i++) {
+							var fld = naive[i].Field;
+							for (var j = 0; j < count; j++) {
+								if (i == j) continue;
+								var d = naive[i].Position - naive[j].Position;
+								var inv = 1 / math.max(naive[i].Radius + naive[j].Radius, math.length(d));
+								var n = d * inv;
+								fld += (3 * math.dot(naive[j].Moment, n) * n - naive[j].Moment) * (1e-7 * inv * inv * inv);
+							}
+							naive[i].Moment = RefInduced(fld, naive[i].Radius);
+						}
+					}
+					for (var i = 0; i < count; i++) {
+						for (var j = i + 1; j < count; j++) {
+							var d = naive[j].Position - naive[i].Position;
+							var len = math.length(d);
+							if (len < 1e-9) continue;
+							var n = d / len;
+							var r = math.max(naive[i].Radius + naive[j].Radius, len);
+							var x = math.dot(naive[i].Moment, n);
+							var y = math.dot(naive[j].Moment, n);
+							var f = (3e-7 / (r * r * r * r)) * (x * naive[j].Moment + y * naive[i].Moment
+								+ (math.dot(naive[i].Moment, naive[j].Moment) - 5 * x * y) * n);
+							naive[i].Force -= f;
+							naive[j].Force += f;
+						}
+					}
+					double3 netForce = 0;
+					for (var i = 0; i < count; i++) {
+						netForce += opt[i].Force;
+						Assert.That(math.distance(opt[i].Moment, naive[i].Moment),
+							Is.LessThan(1e-12 * (1 + math.length(naive[i].Moment))), $"count={count} ball {i} moment");
+						Assert.That(math.distance(opt[i].Force, naive[i].Force),
+							Is.LessThan(1e-12 * (1 + math.length(naive[i].Force))), $"count={count} ball {i} force");
+					}
+					Assert.That(math.length(netForce), Is.LessThan(1e-12), $"count={count} momentum conservation");
+				} finally {
+					opt.Dispose();
+				}
+			}
+		}
 	}
 }

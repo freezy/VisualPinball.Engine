@@ -357,12 +357,13 @@ namespace VisualPinball.Unity
 			hessian = default;
 			if (source.Iron) g = SteelGradient(in source, radius, delta, jacobian, out hessian);
 			if (source.Air) {
+				var mid = source.Position + 0.5 * delta;
 				for (var i = 0; i < Coils.Length; i++) {
-					g -= Coils[i].Pull(in AirGrid, source.Position + 0.5 * delta, radius, jacobian, out var slope, out _);
-					hessian -= slope;
+					g -= Coils[i].Pull(in AirGrid, mid, radius, jacobian, out var slope, out _);
+					if (jacobian) hessian -= slope;
 				}
 			}
-			hessian *= source.Scale;
+			if (jacobian) hessian *= source.Scale;
 			return g * source.Scale;
 		}
 
