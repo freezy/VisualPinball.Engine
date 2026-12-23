@@ -69,5 +69,38 @@ namespace VisualPinball.Unity.Test
 				if (fixture == 3) Assert.That(graph.Gradient(i + 1).z, Is.EqualTo(-0.1278438764).Within(1e-8));
 			} finally { graph.Dispose(); }
 		}
+
+		[Test]
+		public void ClearRejectsBackwardTangentCrossingOwnVertical()
+		{
+			// Regression: skipping the vertical-side check on endpoint circles
+			// allowed a backward doubling-back tangent where no valid path exists.
+			var graph = new UnifiedCordGraph(Allocator.Temp);
+			try {
+				graph.Begin(0.18, new double2(0.010795), default, 0, 0);
+				graph.Ball(0, new double2(0.0957976, 0.0159578), 0.0134152, 0, -1);
+				graph.Ball(1, new double2(0.1036349, -0.0138700), 0.0134152, 0, 1);
+				graph.Ball(2, new double2(0.0096027, 0.0275003), 0.0167323, 0, 1);
+				Assert.That(graph.Solve(out _), Is.False);
+			} finally { graph.Dispose(); }
+		}
+
+		[Test]
+		public void ContainedBallAndArcBisectorRemainValid()
+		{
+			// Exercises OverlapMask containment (small circle inside large) and
+			// the arc bisector path in UnifiedCordGraph.Arc.
+			var graph = new UnifiedCordGraph(Allocator.Temp);
+			try {
+				graph.Begin(0.18, new double2(0.01), default, 0, 0);
+				graph.Ball(0, new double2(0.09, -0.03), 0.018, 0, 1);
+				graph.Ball(1, new double2(0.09, -0.03), 0.008, 0, 1);
+				Assert.That(graph.Solve(out var ext), Is.True);
+				Assert.That(ext, Is.GreaterThan(0.01));
+				// Outer ball carries the cord; inner contained ball has zero gradient.
+				Assert.That(math.length(graph.Gradient(graph.First)), Is.GreaterThan(0.5));
+				Assert.That(math.length(graph.Gradient(graph.First + 1)), Is.LessThan(1e-12));
+			} finally { graph.Dispose(); }
+		}
 	}
 }

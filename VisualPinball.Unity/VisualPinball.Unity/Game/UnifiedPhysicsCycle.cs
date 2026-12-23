@@ -147,6 +147,8 @@ namespace VisualPinball.Unity
 		private static readonly ProfilerMarker PerfMarkerUnifiedNewton = new("Unified.Newton.Solve");
 		private static readonly ProfilerMarker PerfMarkerUnifiedFlipperAdvance = new("Unified.Flipper.Advance");
 		private static readonly ProfilerMarker PerfMarkerUnifiedPlungerDrive = new("Unified.Plunger.Drive");
+		private static readonly ProfilerMarker PerfMarkerUnifiedBandRoute = new("Unified.Band.Route");
+		private static readonly ProfilerMarker PerfMarkerUnifiedBandSample = new("Unified.Band.Sample");
 		private static readonly ProfilerMarker PerfMarkerUnifiedPublish = new("Unified.PublishContacts");
 
 		private UnifiedWorkspace _unified;
@@ -650,8 +652,12 @@ namespace VisualPinball.Unity
 			var requested = dt;
 			var recovering = false;
 			ref var solver = ref _unified.Newton;
-			if (solver.Bands.Length > 0) solver.RouteBands(ref _unified.Balls, ref _unified.Current, ref _unified.PreviousBands,
-				ref _unified.Slings, ref _unified.BandSegments);
+			if (solver.Bands.Length > 0) {
+				using (PerfMarkerUnifiedBandRoute.Auto()) {
+					solver.RouteBands(ref _unified.Balls, ref _unified.Current, ref _unified.PreviousBands,
+						ref _unified.Slings, ref _unified.BandSegments);
+				}
+			}
 			if (solver.Iron.Active) solver.Iron.Prepare(ref state, ref _unified.Balls, dt * 0.01);
 			while (true) {
 				PrepareDrives(ref state, dt * 0.01);
@@ -956,7 +962,11 @@ namespace VisualPinball.Unity
 							break;
 						}
 					}
-					if (!guide.Sample(ref _unified.BandSegments, in ball, previous, ref sample, out band)) continue;
+					bool sampled;
+					using (PerfMarkerUnifiedBandSample.Auto()) {
+						sampled = guide.Sample(ref _unified.BandSegments, in ball, previous, ref sample, out band);
+					}
+					if (!sampled) continue;
 				} else {
 					if (colliders.IsKinematic && !header.IsTransformed) cache.KinematicDirty = true;
 					ref var inverses = ref (colliders.IsKinematic ? ref cache.KinematicInverses : ref cache.StaticInverses);

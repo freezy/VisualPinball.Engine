@@ -16,6 +16,7 @@
 
 using System;
 using Unity.Collections;
+using Unity.Collections.LowLevel.Unsafe;
 using Unity.Mathematics;
 using VisualPinball.Unity.Collections;
 
@@ -24,31 +25,33 @@ namespace VisualPinball.Unity
 	// bandpd::Path. A state is an arriving tangent, not just a circle.
 	// The arrival determines which exit angles can follow without crossing
 	// an obstacle. Only spans with competing constraints enter the search.
-	internal struct UnifiedCordGraph : IDisposable
+	internal unsafe struct UnifiedCordGraph : IDisposable
 	{
 		private enum Kind : byte { Notch, Post, Solid, Corner, Ball, Crossing }
 		private struct Node
 		{
 			internal Kind Type;
 			internal int Ball, Host, Index;
+			internal uint OverlapMask;
 			internal double2 P, Normal;
-			internal double Radius, Sign, Z;
+			internal double Radius, InteriorSq, Sign, Z;
 			internal double3 Gradient;
 		}
 
 		private struct Run
 		{
-			internal double Angle, Length, Cost;
+			internal double Angle, Length, Cost, Priority, Heuristic;
+			internal double2 Dir;
 			internal int Parent;
-			internal byte Status;
 		}
 
 		private NativeList<Node> _nodes;
 		private NativeList<Run> _runs;
+		private NativeList<byte> _status;
 		private NativeList<int> _open;
 		private NativeList<double2> _angles;
 		private double2 _corners;
-		private double _lift, _edge, _span;
+		private double _lift, _edge, _edgeInteriorSq, _span;
 		private int _first, _end;
 		internal double LiftSlope;
 
@@ -57,6 +60,7 @@ namespace VisualPinball.Unity
 			this = default;
 			_nodes = new NativeList<Node>(16, allocator);
 			_runs = new NativeList<Run>(64, allocator);
+			_status = new NativeList<byte>(64, allocator);
 			_open = new NativeList<int>(16, allocator);
 			_angles = new NativeList<double2>(16, allocator);
 		}
@@ -65,6 +69,7 @@ namespace VisualPinball.Unity
 		{
 			if (_nodes.IsCreated) _nodes.Dispose();
 			if (_runs.IsCreated) _runs.Dispose();
+			if (_status.IsCreated) _status.Dispose();
 			if (_open.IsCreated) _open.Dispose();
 			if (_angles.IsCreated) _angles.Dispose();
 		}
@@ -73,6 +78,7 @@ namespace VisualPinball.Unity
 		{
 			_span = span;
 			_edge = edge;
+			_edgeInteriorSq = Interior(edge);
 			_lift = lift;
 			_corners = corners;
 			_nodes.Clear();
@@ -80,11 +86,12 @@ namespace VisualPinball.Unity
 				var p = new double2(k * span, 0);
 				_nodes.Add(new Node { Type = Kind.Notch, P = p, Sign = 1 });
 				p.y = -posts[k];
-				_nodes.Add(new Node { Type = Kind.Post, P = p, Radius = posts[k], Sign = 1 });
+				_nodes.Add(new Node { Type = Kind.Post, P = p, Radius = posts[k], InteriorSq = Interior(posts[k]), Sign = 1 });
 			}
 			if (edge > 0) {
 				for (var k = 0; k < 2; k++) _nodes.Add(new Node {
-					Type = Kind.Corner, Index = k, P = new double2(corners[k], lift - edge), Radius = edge, Sign = 1
+					Type = Kind.Corner, Index = k, P = new double2(corners[k], lift - edge),
+					Radius = edge, InteriorSq = _edgeInteriorSq, Sign = 1
 				});
 			}
 			_first = _nodes.Length;
@@ -92,13 +99,15 @@ namespace VisualPinball.Unity
 
 		internal void Stop(double2 p, double radius)
 		{
-			_nodes.Add(new Node { Type = Kind.Solid, P = p, Radius = radius, Sign = -math.sign(p.y) });
+			_nodes.Add(new Node { Type = Kind.Solid, P = p, Radius = radius, InteriorSq = Interior(radius), Sign = -math.sign(p.y) });
 			_first++;
 		}
 
 		internal void Ball(int index, double2 p, double radius, double z, double side)
 		{
-			if (radius > 1e-12) _nodes.Add(new Node { Type = Kind.Ball, Index = index, P = p, Radius = radius, Z = z, Sign = -side });
+			if (radius > 1e-12) _nodes.Add(new Node {
+				Type = Kind.Ball, Index = index, P = p, Radius = radius, InteriorSq = Interior(radius), Z = z, Sign = -side
+			});
 		}
 
 		internal int First => _first;
@@ -108,32 +117,31 @@ namespace VisualPinball.Unity
 
 		private static double2 Perp(double2 d) => new double2(-d.y, d.x);
 		private static double Cross(double2 a, double2 b) => a.x * b.y - a.y * b.x;
-		private static double2 Direction(double a)
-		{
-			math.sincos(a, out var s, out var c);
-			return new double2(c, s);
-		}
 
 		private double2 PlatePoint(double2 p) => new double2(math.clamp(p.x, _corners.x, _corners.y), _lift - _edge);
 
 		private void Crossing(int ball, int host, double2 p, double2 normal)
 		{
+			var nodes = _nodes.GetUnsafePtr();
 			for (var i = 0; i < _end; i++) {
 				if (i == ball || i == host) continue;
-				var n = _nodes[i];
-				if (math.distancesq(n.P, p) < Interior(n.Radius)) return;
+				if (math.distancesq(nodes[i].P, p) < nodes[i].InteriorSq) return;
 			}
-			if (_edge > 0 && math.distancesq(p, PlatePoint(p)) < Interior(_edge)) return;
-			var sign = host >= 0 && host < 4 ? _nodes[ball].Sign : 1;
+			if (_edge > 0 && math.distancesq(p, PlatePoint(p)) < _edgeInteriorSq) return;
+			var sign = host >= 0 && host < 4 ? nodes[ball].Sign : 1;
 			_nodes.Add(new Node { Type = Kind.Crossing, Ball = ball, Host = host, P = p, Sign = sign, Normal = normal });
 		}
 
 		private void Intersections()
 		{
 			_end = _nodes.Length;
-			_angles.ResizeUninitialized(_end * (_end - _first));
+			var count = _end * (_end - _first);
+			_angles.ResizeUninitialized(count);
+			var angles = _angles.GetUnsafePtr();
+			for (var s = 0; s < count; s++) angles[s] = new double2(10);
 			for (var j = _first; j < _end; j++) {
 				var b = _nodes[j];
+				var ballBit = j - _first < 32 ? (1u << (j - _first)) : ~0u;
 				if (_edge > 0 && math.abs(_lift - b.P.y) < b.Radius) {
 					var y = _lift - b.P.y;
 					var width = math.sqrt(b.Radius * b.Radius - y * y);
@@ -143,24 +151,41 @@ namespace VisualPinball.Unity
 							Crossing(j, -1, new double2(x, _lift), new double2(0, 1));
 					}
 				}
+				var rowBase = (j - _first) * _end;
 				for (var i = 0; i < _end; i++) {
-					var slot = (j - _first) * _end + i;
-					_angles[slot] = new double2(10);
 					var a = _nodes[i];
 					if (i == j || a.Radius == 0) continue;
+					// Ball-ball pairs are symmetric; process once for i < j and mirror.
+					if (i >= _first && i > j) continue;
 					var d = b.P - a.P;
 					var l2 = math.lengthsq(d);
 					var sum = a.Radius + b.Radius;
+					if (l2 >= sum * sum) continue;
+					_nodes.GetElementAsRef(i).OverlapMask |= ballBit;
+					if (i >= _first) {
+						var iBit = i - _first < 32 ? (1u << (i - _first)) : ~0u;
+						_nodes.GetElementAsRef(j).OverlapMask |= iBit;
+					}
 					var diff = a.Radius - b.Radius;
-					if (l2 >= sum * sum || l2 <= diff * diff) continue;
+					if (l2 <= diff * diff) continue;
 					var l = math.sqrt(l2);
-					var x = (l * l + a.Radius * a.Radius - b.Radius * b.Radius) / (2 * l);
+					var invL = 1.0 / l;
+					var x = (l2 + a.Radius * a.Radius - b.Radius * b.Radius) * (0.5 * invL);
 					var y = math.sqrt(math.max(0, a.Radius * a.Radius - x * x));
+					var perpD = Perp(d);
+					var slotJI = rowBase + i;
+					var slotIJ = (i - _first) * _end + j;
+					var invAR = 1.0 / a.Radius;
 					for (var k = -1; k <= 1; k += 2) {
-						var offset = (d * x + k * y * Perp(d)) / l;
+						var offset = (d * x + k * y * perpD) * invL;
 						var p = offset * a.Sign;
-						_angles.GetElementAsRef(slot)[k > 0 ? 1 : 0] = math.atan2(-p.x, p.y);
-						if (i < _first) Crossing(j, i, a.P + offset, offset / a.Radius);
+						angles[slotJI][k > 0 ? 1 : 0] = math.atan2(-p.x, p.y);
+						if (i < _first) {
+							Crossing(j, i, a.P + offset, offset * invAR);
+						} else {
+							var offsetB = (offset - d) * b.Sign;
+							angles[slotIJ][k > 0 ? 1 : 0] = math.atan2(-offsetB.x, offsetB.y);
+						}
 					}
 				}
 			}
@@ -172,46 +197,63 @@ namespace VisualPinball.Unity
 			return r * r;
 		}
 
-		private static double DistanceSquared(double2 p, double2 a, double2 b)
+		private bool Clear(double2 a, double2 b, int aIdx, int bIdx, Node* nodes)
 		{
 			var d = b - a;
-			return math.lengthsq(p - a - d * math.saturate(math.dot(p - a, d) / math.max(1e-30, math.lengthsq(d))));
-		}
-
-		private bool Clear(double2 a, double2 b)
-		{
+			var lenSq = math.lengthsq(d);
+			var invLenSq = 1.0 / math.max(1e-30, lenSq);
+			var dx = b.x - a.x;
 			for (var i = 0; i < _end; i++) {
-				var n = _nodes[i];
+				ref var n = ref nodes[i];
 				if (n.Radius <= 0) continue;
-				if (DistanceSquared(n.P, a, b) < Interior(n.Radius)) return false;
+				if (i != aIdx && i != bIdx) {
+					var ap = n.P - a;
+					var t = math.saturate(math.dot(ap, d) * invLenSq);
+					if (math.lengthsq(ap - d * t) < n.InteriorSq) return false;
+				}
 				if (i < 4 || (a.x - n.P.x) * (b.x - n.P.x) >= 0) continue;
-				var y = math.lerp(a.y, b.y, (n.P.x - a.x) / (b.x - a.x));
+				var y = math.lerp(a.y, b.y, (n.P.x - a.x) / dx);
 				if (n.Sign * (y - n.P.y) < -n.Radius) return false;
 			}
 			if (_edge <= 0) return true;
-			if (math.distancesq(a, PlatePoint(a)) < Interior(_edge) || math.distancesq(b, PlatePoint(b)) < Interior(_edge)) return false;
+			if (math.distancesq(a, PlatePoint(a)) < _edgeInteriorSq || math.distancesq(b, PlatePoint(b)) < _edgeInteriorSq) return false;
 			var h = _lift - _edge;
 			if ((a.y - h) * (b.y - h) >= 0) return true;
 			var x = math.lerp(a.x, b.x, (h - a.y) / (b.y - a.y));
 			return x < _corners.x || x > _corners.y;
 		}
 
-		private bool Tangent(in Node a, in Node b, ref Run run)
+		private bool Tangent(int aIdx, int bIdx, Node* nodes, double2 goal, ref Run run)
 		{
+			ref var a = ref nodes[aIdx];
+			ref var b = ref nodes[bIdx];
 			var d = b.P - a.P;
-			var l = math.length(d);
+			var l2 = math.lengthsq(d);
+			if (l2 < 1e-28) return false;
 			var diff = b.Sign * b.Radius - a.Sign * a.Radius;
-			if (l < 1e-14 || l < math.abs(diff) - 1e-12) return false;
-			if ((a.Radius == 0 || b.Radius == 0) && math.abs(l - math.abs(diff)) < 1e-12) {
+			var absDiff = math.abs(diff);
+			var l = math.sqrt(l2);
+			if (l < absDiff - 1e-12) return false;
+			if ((a.Radius == 0 || b.Radius == 0) && math.abs(l - absDiff) < 1e-12) {
 				var n = -d / diff;
+				run.Dir = new double2(n.y, -n.x);
+				var endPt = b.Radius == 0 ? b.P : a.P;
+				run.Heuristic = math.distance(endPt, goal) * (1.0 - 1e-12);
+				run.Length = 0;
 				run.Angle = math.atan2(-n.x, n.y);
 				return true;
 			}
-			var length = math.sqrt(math.max(0, l * l - diff * diff));
-			var dir = (d * length + Perp(d) * diff) / (l * l);
-			run.Angle = math.atan2(dir.y, dir.x);
+			var length = math.sqrt(math.max(0, l2 - diff * diff));
+			var dir = (d * length + Perp(d) * diff) / l2;
+			var perpDir = Perp(dir);
+			var pA = a.P + perpDir * (a.Sign * a.Radius);
+			var pB = b.P + perpDir * (b.Sign * b.Radius);
+			if (!Clear(pA, pB, aIdx, bIdx, nodes)) return false;
+			run.Dir = dir;
+			run.Heuristic = math.distance(pB, goal) * (1.0 - 1e-12);
 			run.Length = length;
-			return Clear(a.P + Perp(dir) * (a.Sign * a.Radius), b.P + Perp(dir) * (b.Sign * b.Radius));
+			run.Angle = math.atan2(dir.y, dir.x);
+			return true;
 		}
 
 		private static double Turn(double sign, double a, double b)
@@ -220,90 +262,129 @@ namespace VisualPinball.Unity
 			return angle < -1e-9 ? angle + 2 * math.PI_DBL : math.max(0, angle);
 		}
 
-		private bool Arc(int i, double start, double end, out double length)
+		private bool Arc(int i, double start, double2 startDir, double end, double2 endDir, Node* nodes, double2* angles,
+			out double length)
 		{
-			var c = _nodes[i];
+			ref var c = ref nodes[i];
 			var arc = Turn(c.Sign, start, end);
 			length = arc * c.Radius;
 			if (i < 4 && c.Radius == 0) return true;
 			if (arc > math.PI_DBL) return false;
 			if (i < 4 || arc == 0) return true;
+			// Crossing nodes have zero radius and were already verified clear of all circles.
+			if (i >= _end) return true;
 			if (c.Type == Kind.Corner && (c.Index == 0 ? start - arc < -1e-9 : start > 1e-9 || start - arc < -math.PI_DBL - 1e-9)) return false;
-			var mid = c.P + (c.Sign * c.Radius) * Perp(Direction(start - 0.5 * c.Sign * arc));
+			var mask = c.OverlapMask;
+			if (mask == 0) return true;
+			// Unit bisector of startDir and endDir equals Direction(start - 0.5 * c.Sign * arc) for arc in (0, PI].
+			var sum = startDir + endDir;
+			var sumSq = math.lengthsq(sum);
+			var midDir = sumSq > 1e-12
+				? sum / math.sqrt(sumSq)
+				: new double2(c.Sign * startDir.y, -c.Sign * startDir.x);
+			var mid = c.P + (c.Sign * c.Radius) * Perp(midDir);
 			for (var j = _first; j < _end; j++) {
 				if (j == i) continue;
-				var b = _nodes[j];
-				if (math.distancesq(mid, b.P) < Interior(b.Radius)) return false;
-				if (i >= _end) continue;
-				var angles = _angles[(j - _first) * _end + i];
-				if (angles.x > math.PI_DBL) continue;
+				if (j - _first < 32 && (mask & (1u << (j - _first))) == 0) continue;
+				ref var b = ref nodes[j];
+				if (math.distancesq(mid, b.P) < b.InteriorSq) return false;
+				var ang = angles[(j - _first) * _end + i];
+				if (ang.x > math.PI_DBL) continue;
 				for (var k = 0; k < 2; k++) {
-					var t = Turn(c.Sign, start, angles[k]);
+					var t = Turn(c.Sign, start, ang[k]);
 					if (t > 1e-9 && t < arc - 1e-9) return false;
 				}
 			}
 			return true;
 		}
 
-		private void Relax(int slot, double cost, int parent)
+		private void Relax(int slot, double cost, double priority, int parent, Run* runs, byte* status)
 		{
-			ref var run = ref _runs.GetElementAsRef(slot);
-			if (run.Status == 3 || run.Status == 4 && cost >= run.Cost) return;
-			if (run.Status != 4) _open.Add(slot);
-			run.Cost = cost;
-			run.Parent = parent;
-			run.Status = 4;
+			var st = status[slot];
+			if (st == 3 || st == 4 && cost >= runs[slot].Cost) return;
+			if (st != 4) _open.Add(slot);
+			runs[slot].Cost = cost;
+			runs[slot].Priority = priority;
+			runs[slot].Parent = parent;
+			status[slot] = 4;
 		}
 
-		// A small open set is typical even for 3+ pinches. Cache each
-		// visibility test, including failed tangents, for the whole search.
+		// A* with Euclidean distance heuristic h(p) = |p - (span, 0)| * (1 - 1e-12).
+		// Every transition follows an arc plus tangent run of length >= |pB - pA|
+		// (up to Turn's 1e-9 rad wrap tolerance, ~1e-11 m), matching Dijkstra
+		// while prioritizing forward progress toward the right post.
 		internal bool Solve(out double extension)
 		{
 			Intersections();
 			var n = _nodes.Length;
 			var begin = n * n;
 			var sink = begin + 2;
-			_runs.Clear();
-			_runs.Resize(sink + 1, NativeArrayOptions.ClearMemory);
+			_runs.ResizeUninitialized(sink + 1);
+			_status.ResizeUninitialized(sink + 1);
+			var runs = _runs.GetUnsafePtr();
+			var status = _status.GetUnsafePtr();
+			var nodes = _nodes.GetUnsafePtr();
+			var angles = _angles.GetUnsafePtr();
+			UnsafeUtility.MemClear(status, sink + 1);
 			_open.Clear();
-			Relax(begin, 0, -1);
-			Relax(begin + 1, 0, -1);
+			var goal = new double2(_span, 0);
+			var startDir = new double2(1, 0);
+			runs[begin] = new Run { Dir = startDir, Parent = -1 };
+			Relax(begin, 0, _span * (1.0 - 1e-12), -1, runs, status);
+			if (nodes[1].Radius > 0) {
+				runs[begin + 1] = new Run { Dir = startDir, Parent = -1 };
+				Relax(begin + 1, 0, _span * (1.0 - 1e-12), -1, runs, status);
+			}
+			runs[sink] = new Run { Dir = startDir };
+			var skipRightPost = nodes[3].Radius == 0;
 			extension = LiftSlope = 0;
 			while (_open.Length > 0) {
+				var openPtr = _open.GetUnsafePtr();
 				var best = 0;
+				var bestPrio = runs[openPtr[0]].Priority;
 				for (var k = 1; k < _open.Length; k++) {
-					if (_runs[_open[k]].Cost < _runs[_open[best]].Cost) best = k;
+					var prio = runs[openPtr[k]].Priority;
+					if (prio < bestPrio) {
+						bestPrio = prio;
+						best = k;
+					}
 				}
-				var slot = _open[best];
+				var slot = openPtr[best];
 				_open.RemoveAtSwapBack(best);
-				var arrival = _runs[slot];
-				_runs.GetElementAsRef(slot).Status = 3;
+				var arrival = runs[slot];
+				status[slot] = 3;
 				if (slot == sink) {
 					extension = math.max(0, arrival.Cost - _span);
-					for (var step = arrival.Parent; step < begin; step = _runs[step].Parent) {
+					for (var step = arrival.Parent; step < begin; step = runs[step].Parent) {
 						var i = step % n;
-						if (i >= 4) Accumulate(i, _runs[step].Angle, _runs[slot].Angle);
+						if (i >= 4) Accumulate(i, runs[step].Angle, runs[step].Dir, runs[slot].Angle, runs[slot].Dir, nodes);
 						slot = step;
 					}
 					return true;
 				}
 				var current = slot >= begin ? slot - begin : slot % n;
 				if (current == 2 || current == 3) {
-					if (Arc(current, arrival.Angle, 0, out var arc)) Relax(sink, arrival.Cost + arc, slot);
+					if (Arc(current, arrival.Angle, arrival.Dir, 0, startDir, nodes, angles, out var arc)) {
+						var c = arrival.Cost + arc;
+						Relax(sink, c, c, slot, runs, status);
+					}
 					continue;
 				}
+				var rowBase = current * n;
 				for (var next = 2; next < n; next++) {
-					if (next == current) continue;
-					var edge = current * n + next;
-					ref var run = ref _runs.GetElementAsRef(edge);
-					if (run.Status == 0) {
-						var a = _nodes[current];
-						var b = _nodes[next];
-						run.Status = Tangent(in a, in b, ref run) ? (byte)1 : (byte)2;
+					if (next == current || (skipRightPost && next == 3)) continue;
+					var edge = rowBase + next;
+					var st = status[edge];
+					if (st == 0) {
+						st = Tangent(current, next, nodes, goal, ref runs[edge]) ? (byte)1 : (byte)2;
+						status[edge] = st;
 					}
-					if (run.Status == 2 || run.Status == 3) continue;
-					if (Arc(current, arrival.Angle, run.Angle, out var length))
-						Relax(edge, arrival.Cost + length + run.Length, slot);
+					if (st == 2 || st == 3) continue;
+					ref var run = ref runs[edge];
+					if (Arc(current, arrival.Angle, arrival.Dir, run.Angle, run.Dir, nodes, angles, out var length)) {
+						var cost = arrival.Cost + length + run.Length;
+						Relax(edge, cost, cost + run.Heuristic, slot, runs, status);
+					}
 				}
 			}
 			return false;
@@ -312,21 +393,21 @@ namespace VisualPinball.Unity
 		// Envelope theorem at regular tangencies. At a crossing the vertex
 		// is constrained to both surfaces. Resolve its length derivative
 		// along the two constraint normals before assigning it to each owner.
-		private void Accumulate(int i, double a, double b)
+		private void Accumulate(int i, double a, double2 aDir, double b, double2 bDir, Node* nodes)
 		{
-			var node = _nodes[i];
-			var g = Direction(a) - Direction(b);
+			ref var node = ref nodes[i];
+			var g = aDir - bDir;
 			if (node.Type == Kind.Corner) LiftSlope += g.y;
 			if (node.Type == Kind.Ball) {
-				_nodes.GetElementAsRef(i).Gradient += new double3(g, -node.Z * Turn(node.Sign, a, b) / node.Radius);
+				node.Gradient += new double3(g, -node.Z * Turn(node.Sign, a, b) / node.Radius);
 			} else if (node.Type == Kind.Crossing) {
-				ref var ball = ref _nodes.GetElementAsRef(node.Ball);
+				ref var ball = ref nodes[node.Ball];
 				var n = (node.P - ball.P) / ball.Radius;
 				var det = Cross(n, node.Normal);
 				if (math.abs(det) < 1e-12) return;
 				var scale = Cross(g, node.Normal) / det;
 				ball.Gradient += scale * new double3(n, -ball.Z / ball.Radius);
-				if (node.Host < 0 || _nodes[node.Host].Type == Kind.Corner)
+				if (node.Host < 0 || nodes[node.Host].Type == Kind.Corner)
 					LiftSlope += node.Normal.y * Cross(n, g) / det;
 			}
 		}

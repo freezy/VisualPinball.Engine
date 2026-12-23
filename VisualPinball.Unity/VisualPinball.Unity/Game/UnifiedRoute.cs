@@ -17,6 +17,7 @@
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
 using Unity.Mathematics;
+using Unity.Profiling;
 using VisualPinball.Unity.Collections;
 
 namespace VisualPinball.Unity
@@ -26,6 +27,8 @@ namespace VisualPinball.Unity
 	// its extension, tension and dissipation, but keep separate shear history.
 	internal unsafe partial struct UnifiedNewton
 	{
+		private static readonly ProfilerMarker PerfMarkerBandEvaluateRoute = new("Unified.Band.EvaluateRoute");
+		private static readonly ProfilerMarker PerfMarkerBandGraph = new("Unified.Band.Graph");
 		private NativeList<RouteEntry> _routes;
 		private NativeList<PathNode> _nodes;
 		private UnifiedCordGraph _graph;
@@ -349,7 +352,32 @@ namespace VisualPinball.Unity
 			RouteEntry* entries, double fraction, bool moving, double lift)
 		{
 			var next = entries[root].Next;
-			if (next >= 0 && entries[next].Next >= 0) return true;
+			if (next >= 0 && entries[next].Next >= 0) {
+				// 3+ balls on the same side with no stops, no moving plate,
+				// strictly x-separated from each other and clear of both end
+				// posts have zero crossings and use the O(N) monotone hull
+				// in Trace (which uses run-length curvature for the Newton slope).
+				const int maxBypassBalls = 8;
+				if (moving || entries[root].Stops != null) return true;
+				var posts = bands[root].Posts;
+				var span = bands[root].Span;
+				var slices = stackalloc double3[maxBypassBalls];
+				var count = 0;
+				for (var i = root; i >= 0; i = entries[i].Next) {
+					if (entries[i].Side < 0 || count >= maxBypassBalls) return true;
+					var s = SliceAt(i, contacts, bands, entries, fraction, out _);
+					if (s.x <= s.z || s.x >= span - s.z) return true;
+					var lp = s.z + posts.x;
+					var rp = s.z + posts.y;
+					if (math.lengthsq(s.xy + new double2(0, posts.x)) <= lp * lp
+						|| math.lengthsq(s.xy - new double2(span, -posts.y)) <= rp * rp) return true;
+					for (var k = 0; k < count; k++) {
+						if (math.abs(s.x - slices[k].x) <= s.z + slices[k].z) return true;
+					}
+					slices[count++] = s;
+				}
+				return false;
+			}
 			if (next >= 0 && moving) {
 				if (entries[next].Side < 0 || entries[root].Stops != null) return true;
 				var a = SliceAt(root, contacts, bands, entries, fraction, out _);
@@ -405,7 +433,11 @@ namespace VisualPinball.Unity
 				_graph.Ball(i, new double2(slice.x, sign * slice.y), slice.z, z, sign);
 			}
 			plateGradient = 0;
-			if (!_graph.Solve(out extension)) return false;
+			bool solvedGraph;
+			using (PerfMarkerBandGraph.Auto()) {
+				solvedGraph = _graph.Solve(out extension);
+			}
+			if (!solvedGraph) return false;
 			for (var i = root; i >= 0; i = entries[i].Next) {
 				if (fraction == 1) entries[i].Loaded = false;
 				else {
@@ -575,6 +607,7 @@ namespace VisualPinball.Unity
 		private void EvaluateRoute(ref SystemRows rows, UnifiedBall* balls, UnifiedContact* contacts, int first,
 			UnifiedBand* bands, RouteEntry* entries, PathNode* nodes, UnifiedDrive* drives, double h)
 		{
+			using var marker = PerfMarkerBandEvaluateRoute.Auto();
 			var root = contacts[first].BandIndex - 1;
 			var norm = 0.0;
 			for (var j = root; j >= 0; j = entries[j].Next) {
@@ -594,15 +627,17 @@ namespace VisualPinball.Unity
 			var work = gp * dq;
 			for (var j = root; j >= 0; j = entries[j].Next) work += math.dot(entries[j].Gradient, entries[j].Move);
 			var k = bands[root].Stiffness;
+			var invH = 1.0 / h;
 			var tension = bands[root].Tension + k * mid;
 			var chord = bands[root].Tension + 0.5 * k * (start + end);
-			var damping = k * 0.05 / (2 * math.PI * 20 * h);
+			var damping = k * UnifiedBand.DampingCoeff * invH;
 			var dl = end - start;
 			var viscous = damping * dl;
 			// Correct the midpoint force along the whole group's move, so
 			// the sum of contact work equals the span's energy change.
 			var correction = norm > 1e-24 ? ((chord + viscous) * dl - (tension + viscous) * work) / norm : 0;
 			if (index >= 0) rows.Step[drives[index].Offset] -= h * ((tension + viscous) * gp + correction * metric * dq);
+			var loss = UnifiedBand.LossCoeff * invH;
 			for (var j = root; j >= 0; j = entries[j].Next) {
 				ref var e = ref entries[j];
 				ref var band = ref bands[j];
@@ -613,7 +648,6 @@ namespace VisualPinball.Unity
 				var dd = math.lengthsq(d);
 				if (dd > 1e-24) grad += d * ((dent - math.dot(grad, d)) / dd);
 				var normal = tension * math.max(0, -e.Gradient.x);
-				var loss = 1.5 * 0.09 / h;
 				var drag = math.max(-1, loss * dent);
 				e.Pull = -(tension + viscous) * e.Gradient - correction * d - normal * drag * grad;
 				e.Limit = 0.8 * tension * math.length(e.Gradient);
