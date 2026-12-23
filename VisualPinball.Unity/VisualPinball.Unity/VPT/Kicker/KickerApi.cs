@@ -275,6 +275,9 @@ namespace VisualPinball.Unity
 
 				// update ball data
 				ref var ballData = ref state.Balls.GetValueByRef(ballId);
+				var useArm = kickerState.Cup.Active && !state.DisabledCollisionItems.Contains(kickerId);
+				// An enable and a scripted kick can arrive in the same tick.
+				if (kickerState.Cup.Active && ballData.IsFrozen) kickerState.Cup.Park(ref ballData, useArm);
 				ballData.Position = new float3(
 					ballData.Position.x + x,
 					ballData.Position.y + y,
@@ -287,7 +290,7 @@ namespace VisualPinball.Unity
 
 				ballData.IsFrozen = false;
 				ballData.AngularMomentum = float3.zero;
-				if (kickerState.Cup.Active && !state.DisabledCollisionItems.Contains(kickerId)) {
+				if (useArm) {
 					kickerState.Cup.Kick(ref ballData, ballData.Velocity);
 				}
 

@@ -148,7 +148,8 @@ namespace VisualPinball.Unity.Editor
 				}
 			}
 			var usesPhysicalResponse = isThreeDimensional || _forceProfileProperty.enumValueIndex == (int)MagnetForceProfile.Physical;
-			var fixedField = !isThreeDimensional && usesPhysicalResponse && !_isKinematicProperty.boolValue
+			// Live edits can leave an unprepared magnet on the fallback path.
+			var fixedField = !Application.isPlaying && !isThreeDimensional && usesPhysicalResponse && !_isKinematicProperty.boolValue
 				&& (!_grabBallProperty.boolValue || _grabRadiusProperty.floatValue <= 0) && _strengthProperty.floatValue > 0
 				&& ((MagnetComponent)target).GetComponentInParent<PhysicsEngine>(true) is { UseUnifiedPhysics: true };
 			if (fixedField) {
