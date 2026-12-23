@@ -25,7 +25,7 @@ namespace VisualPinball.Unity
 	// down and waiting phases are non-solid. All times here are in VPE units.
 	internal static class UnifiedDrop
 	{
-		internal static void Begin(ref PhysicsState state, ref NativeList<int> moving, uint timeMsec)
+		internal static void Begin(ref PhysicsState state, ref NativeList<int2> moving, uint timeMsec)
 		{
 			moving.Clear();
 			if (state.DropTargetStates.IsEmpty) return;
@@ -34,17 +34,26 @@ namespace VisualPinball.Unity
 				ref var target = ref it.Current.Value;
 				ref var a = ref target.Animation;
 				a.TimeMsec = timeMsec;
-				if (a.HitEvent) Hit(ref a, it.Current.Key, ref moving);
-				else if (a.MoveAnimation && !Waiting(in target)) moving.Add(it.Current.Key);
+				if (a.HitEvent) {
+					var id = it.Current.Key;
+					if (state.DropTargetStates.TryGetEntryIndex(id, out var entry)) {
+						Hit(ref a, id, entry, ref moving);
+					}
+				} else if (a.MoveAnimation && !Waiting(in target)) {
+					var id = it.Current.Key;
+					if (state.DropTargetStates.TryGetEntryIndex(id, out var entry)) {
+						moving.Add(new int2(id, entry));
+					}
+				}
 			}
 		}
 
-		internal static void Hit(ref DropTargetAnimationState a, int id, ref NativeList<int> moving)
+		internal static void Hit(ref DropTargetAnimationState a, int id, int entry, ref NativeList<int2> moving)
 		{
 			a.HitEvent = false;
 			if (!a.MoveAnimation) {
 				if (a.IsDropped) return;
-				moving.Add(id);
+				moving.Add(new int2(id, entry));
 			}
 			a.MoveDown = a.MoveAnimation = true;
 		}
@@ -62,20 +71,20 @@ namespace VisualPinball.Unity
 			return true;
 		}
 
-		internal static void Limit(ref PhysicsState state, ref NativeList<int> moving, ref float dt)
+		internal static void Limit(ref PhysicsState state, ref NativeList<int2> moving, ref float dt)
 		{
 			for (var i = 0; i < moving.Length; i++) {
-				ref var t = ref state.DropTargetStates.GetValueByRef(moving[i]);
+				ref var t = ref state.DropTargetStates.GetValueByEntryIndex(moving[i].y);
 				var left = t.Animation.MoveDown ? t.Animation.DropDistance + t.Animation.ZOffset : -t.Animation.ZOffset;
 				if (t.Static.Speed > 0 && left > 0) dt = math.min(dt, left / (10 * t.Static.Speed));
 			}
 		}
 
-		internal static void Advance(ref PhysicsState state, ref NativeList<int> moving, float dt)
+		internal static void Advance(ref PhysicsState state, ref NativeList<int2> moving, float dt)
 		{
 			for (var i = moving.Length - 1; i >= 0; i--) {
-				var id = moving[i];
-				ref var t = ref state.DropTargetStates.GetValueByRef(id);
+				var m = moving[i];
+				ref var t = ref state.DropTargetStates.GetValueByEntryIndex(m.y);
 				ref var a = ref t.Animation;
 				var down = a.MoveDown;
 				a.ZOffset += (down ? -10 : 10) * math.max(0, t.Static.Speed) * dt;
@@ -86,7 +95,7 @@ namespace VisualPinball.Unity
 				a.TimeStamp = 0;
 				moving.RemoveAtSwapBack(i);
 				if (t.Static.UseHitEvent) {
-					state.EventQueue.Enqueue(new EventData(down ? EventId.TargetEventsDropped : EventId.TargetEventsRaised, id));
+					state.EventQueue.Enqueue(new EventData(down ? EventId.TargetEventsDropped : EventId.TargetEventsRaised, m.x));
 				}
 			}
 		}

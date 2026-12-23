@@ -30,6 +30,8 @@ namespace VisualPinball.Unity
 		{
 			internal int Id;
 			internal float3 Position;
+			// Positive: absolute-frame lower bound checked by Far().
+			// Negative: target-relative lower bound for drop targets (ignored by Far()).
 			internal float Gap;
 
 			// A static distance can decrease by at most the displacement.
