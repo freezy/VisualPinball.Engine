@@ -319,7 +319,7 @@ namespace VisualPinball.Unity
 				}
 				ClampToMechanismStop(ref dt, stop);
 				dt = math.min(remaining, dt);
-				if (dt > 0) StepGroup(ref state, ref dt, releasing, ref devices, ref overlaps, in kinematicOctree);
+				if (dt > 0) StepGroup(ref state, ref dt, releasing, ref devices, ref staticCounts, ref overlaps, in kinematicOctree);
 				if (devices) {
 					PruneContactsAfterHitTime(ref _contacts, dt);
 					// Only the swept device candidates remain in CollisionEvent.
@@ -386,7 +386,33 @@ namespace VisualPinball.Unity
 			}
 		}
 
-		private void StepGroup(ref PhysicsState state, ref float dt, bool releasing, ref bool devices,
+		private float SweepRecovery(ref PhysicsState state, float dt, ref bool devices, ref float staticCounts,
+			ref NativeParallelHashSet<int> overlaps, in NativeOctree<int> kinematicOctree)
+		{
+			var earliest = dt;
+			for (var i = 0; i < _unified.Balls.Length; i++) {
+				ref var body = ref _unified.Balls.GetElementAsRef(i);
+				if (!body.NeedsProjection || body.InvMass == 0) continue;
+				ref var ball = ref state.Balls.GetValueByEntryIndex(body.Entry);
+				for (var j = _contacts.Length - 1; j >= 0; j--) {
+					if (_contacts[j].BallId == ball.Id) _contacts.RemoveAt(j);
+				}
+				var trial = ball;
+				trial.Position += (float3)(_unified.ProjectionShifts[i] / Length);
+				trial.Velocity = (float3)(body.Velocity / Speed);
+				trial.CollisionEvent.ClearCollider(dt);
+				var horizon = dt;
+				devices |= CollectSurfaces(ref state, ref state.Colliders, in state.Octree, ref overlaps, ref trial, i, dt, ref horizon, true);
+				if (state.KinematicColliders.Length != 0)
+					devices |= CollectSurfaces(ref state, ref state.KinematicColliders, in kinematicOctree, ref overlaps, ref trial, i, dt, ref horizon, true);
+				ball.CollisionEvent = trial.CollisionEvent;
+				ApplyStaticTime(ref horizon, ref staticCounts, in trial);
+				earliest = math.min(earliest, horizon);
+			}
+			return earliest;
+		}
+
+		private void StepGroup(ref PhysicsState state, ref float dt, bool releasing, ref bool devices, ref float staticCounts,
 			ref NativeParallelHashSet<int> overlaps, in NativeOctree<int> kinematicOctree)
 		{
 			var requested = dt;
@@ -397,7 +423,19 @@ namespace VisualPinball.Unity
 			if (solver.Iron.Active) solver.Iron.Prepare(ref state, ref _unified.Balls, dt * 0.01);
 			while (true) {
 				PrepareDrives(ref state, dt * 0.01);
-				if (solver.Solve(ref _unified.Balls, ref _unified.Current, dt * 0.01)) break;
+				if (solver.Solve(ref _unified.Balls, ref _unified.Current, dt * 0.01)) {
+					if (!recovering) break;
+					ProjectContacts(ref state, dt, true);
+					// A projected centre may now reach a device earlier. Retry all
+					// independent groups before committing any ball or drive motion.
+					var hit = SweepRecovery(ref state, dt, ref devices, ref staticCounts, ref overlaps, in kinematicOctree);
+					if (hit >= dt) break;
+					requested = dt = hit;
+					if (dt > 0) continue;
+					// Resolve immediate hits without applying a full step of gravity.
+					ProjectContacts(ref state, 0, true);
+					break;
+				}
 				if (dt <= 1e-7f) {
 					// The contact graph stays fixed during retries. Exclude only the
 					// rejected group and let all others choose a safe common step.
@@ -412,23 +450,8 @@ namespace VisualPinball.Unity
 				dt = math.max(1e-7f, dt * 0.5f);
 			}
 			if (recovering) {
-				ProjectContacts(ref state, dt);
-				// The push-out is not travel. Restart zone chords and device
-				// sweeps at the projected positions, before integrating motion.
-				_unified.Zones.Begin(ref state, ref _unified.Balls);
-				for (var i = 0; i < _unified.Balls.Length; i++) {
-					ref var body = ref _unified.Balls.GetElementAsRef(i);
-					if (!body.NeedsProjection || body.InvMass == 0) continue;
-					ref var ball = ref state.Balls.GetValueByEntryIndex(body.Entry);
-					for (var j = _contacts.Length - 1; j >= 0; j--) {
-						if (_contacts[j].BallId == ball.Id) _contacts.RemoveAt(j);
-					}
-					ball.CollisionEvent.ClearCollider(dt);
-					var horizon = dt;
-					devices |= CollectSurfaces(ref state, ref state.Colliders, in state.Octree, ref overlaps, ref ball, i, dt, ref horizon, true);
-					if (state.KinematicColliders.Length != 0)
-						devices |= CollectSurfaces(ref state, ref state.KinematicColliders, in kinematicOctree, ref overlaps, ref ball, i, dt, ref horizon, true);
-				}
+				CommitRecovery(ref state);
+				if (dt == 0) return;
 				// Skipped groups have no solved drive rows. Only those drives
 				// advance unloaded. No contact uses its row after projection.
 				for (var i = solver.Drives.Length - 1; i >= 0; i--) {
