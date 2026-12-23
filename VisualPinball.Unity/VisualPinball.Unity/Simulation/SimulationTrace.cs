@@ -570,6 +570,8 @@ namespace VisualPinball.Unity.Simulation
 			Interlocked.MemoryBarrier();
 			s.Ticks[slot] = Tick;
 			Volatile.Write(ref s.TickSeq[slot], Committed(index));
+			s.PeakPhysics.Observe(Tick.ExecuteUsec, in Tick);
+			s.PeakOutputs.Observe(Tick.OutputsUsec, in Tick);
 			Volatile.Write(ref s.TickCount, index + 1);
 		}
 
@@ -830,8 +832,6 @@ namespace VisualPinball.Unity.Simulation
 				last = t;
 				b.Total[n] = t.TotalUsec;
 				b.Execute[n] = t.ExecuteUsec;
-				if (t.ExecuteUsec > s.PeakPhysics.ExecuteUsec) s.PeakPhysics = t;
-				if (t.OutputsUsec > s.PeakOutputs.OutputsUsec) s.PeakOutputs = t;
 				b.LockWait[n] = t.LockWaitUsec;
 				b.SnapshotLock[n] = t.SnapshotLockUsec;
 				b.Late[n] = (int)(t.StartUsec - t.TargetUsec);
@@ -860,14 +860,14 @@ namespace VisualPinball.Unity.Simulation
 				return w.ToString();
 			}
 
-			ref var outputs = ref s.PeakOutputs;
+			var outputs = s.PeakOutputs.Read();
 			if (outputs.OutputsUsec > 0) {
 				w.Append("session peak outputs: ").AppendInt(outputs.OutputsUsec).Append(" us at +")
 					.AppendInt((outputs.StartUsec - s.BeginUsec) / 1000).Append(" ms, dispatch=")
 					.AppendInt(outputs.CoilDispatchUsec).Append(" us, coils=").AppendInt(outputs.CoilDispatchCount)
 					.Append(" start_us=").AppendInt(outputs.StartUsec).AppendLine();
 			}
-			ref var peak = ref s.PeakPhysics;
+			var peak = s.PeakPhysics.Read();
 			if (peak.ExecuteUsec > 0) {
 				ref var stats = ref peak.Counters;
 				w.Append("session peak physics: ").AppendInt(peak.ExecuteUsec).Append(" us at +").AppendInt((peak.StartUsec - s.BeginUsec) / 1000)
@@ -1065,6 +1065,33 @@ namespace VisualPinball.Unity.Simulation
 
 		#region Session
 
+		// The ring can wrap between summaries. The single tick writer publishes each new
+		// peak in the other slot without waiting for readers, even during a long scan.
+		private sealed class TickPeak
+		{
+			private readonly TickRecord[] _records = new TickRecord[2];
+			private int _maximum, _version;
+
+			public void Observe(int duration, in TickRecord tick)
+			{
+				if (duration <= _maximum) return;
+				_maximum = duration;
+				_records[(_version + 1) & 1] = tick;
+				Interlocked.Increment(ref _version);
+			}
+
+			public TickRecord Read()
+			{
+				while (true) {
+					var version = Volatile.Read(ref _version);
+					var record = _records[version & 1];
+					Interlocked.MemoryBarrier();
+					// If the writer lapped us, the copy may contain parts of two ticks.
+					if (Volatile.Read(ref _version) == version) return record;
+				}
+			}
+		}
+
 		/// <summary>
 		/// The rings of one simulation run. Freed by whoever ends the run, never while a summary
 		/// reads them (<see cref="ReaderLock"/>).
@@ -1079,10 +1106,8 @@ namespace VisualPinball.Unity.Simulation
 			public readonly long* TickSeq, FrameSeq, LockSeq;
 			public long TickCount, FrameCount, LockCount;
 			public readonly object ReaderLock = new();
-			// Only the summary reader touches this, under ReaderLock. Keep the
-			// worst observed solve when a later refresh rolls the tick ring.
-			public TickRecord PeakPhysics;
-			public TickRecord PeakOutputs;
+			public readonly TickPeak PeakPhysics = new();
+			public readonly TickPeak PeakOutputs = new();
 			public bool Freed;
 			public volatile bool Ended;
 			public bool FinalPublished;

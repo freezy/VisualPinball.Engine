@@ -25,8 +25,9 @@ namespace VisualPinball.Unity
 		private readonly float[] _busLevels = { 1, 1, 1, 1, 1, 1, 1 };
 		private readonly float[] _meters = new float[12];
 		private readonly float[] _profileStream = new float[6];
-		private float _nextAudioReport, _lastUnderruns, _lastOverruns, _lastDeviceGlitches, _lastDiscontinuities, _lastDrops;
-		private bool _reportedAudio;
+		private float _nextAudioReport, _lastUnderruns, _lastOverruns, _lastDiscontinuities, _lastDrops;
+		private bool _reportedAudio, _deviceMetricsAvailable;
+		private ProfileOutput _lastOutput;
 		private readonly float[] _processingMeters = new float[16];
 		private readonly float[] _outputMetrics = new float[NativePcmSession.OutputMetricCount];
 		private readonly System.Collections.Generic.List<PcmAudioStream> _streams = new();
@@ -120,8 +121,8 @@ namespace VisualPinball.Unity
 		/// <summary>The mode actually playing: the requested one or what it fell back to.</summary>
 		public PcmOutputMode ActiveOutputMode { get; private set; }
 		/// <summary>Audio queued in the device stream after the last write, or 0 on Unity's callback.</summary>
-		public float DeviceOutputQueuedMs => DeviceOutput ? _outputMetrics[4] : 0;
-		public float DeviceOutputUnderruns => DeviceOutput ? _outputMetrics[6] : 0;
+		public float DeviceOutputQueuedMs => _deviceMetricsAvailable && DeviceOutput ? _outputMetrics[4] : 0;
+		public float DeviceOutputUnderruns => _deviceMetricsAvailable && DeviceOutput ? _outputMetrics[6] : 0;
 		public float EqResponseDb(int route, float hz) => _session?.EqResponse(route, hz) ?? 0;
 		public float CompressorReductionDb(int route) => route >= 0 && route < 8 ? _processingMeters[route] : 0;
 		public static PcmAudioRenderer Current { get { foreach (var renderer in Active) if (renderer && renderer.IsReady) return renderer; return null; } }
@@ -284,6 +285,7 @@ namespace VisualPinball.Unity
 		private bool StartDeviceOutput(bool paused)
 		{
 			ActiveOutputMode = PcmOutputMode.Shared;
+			_deviceMetricsAvailable = false;
 			_deviceReconnecting = false;
 			_session.StopTapOutputs();
 			RoutingStatus = string.Empty; _extraDevices = 0; _plan = null;
@@ -559,7 +561,7 @@ namespace VisualPinball.Unity
 			_session.SetDeviceOutputPaused(paused);
 			if (_callback) Volatile.Write(ref _callback.Paused, paused ? 1 : 0);
 			if (_output && !_output.isPlaying) _output.Play(); // AudioSettings.Reset can stop the carrier; it ignores the listener's pause, the graph pauses game voices itself
-			_session.DeviceOutputMetrics(_outputMetrics);
+			_deviceMetricsAvailable = _session.DeviceOutputMetrics(_outputMetrics);
 			var liveState = _session.DeviceOutputModeState;
 			if (ActiveOutputMode != PcmOutputMode.Asio && liveState >= 0) {
 				if (liveState == 2) {
@@ -600,20 +602,44 @@ namespace VisualPinball.Unity
 
 		// Read the mixer's counters on the main thread. Empty reads by a polling
 		// emulator pump don't necessarily mean the output actually ran dry.
+		internal readonly struct ProfileOutput
+		{
+			public readonly string Name;
+			public readonly float? Glitches;
+			private readonly float _maxWakeGapMs;
+
+			public ProfileOutput(PcmOutputMode? mode, bool reconnecting, bool available, float[] metrics)
+			{
+				Name = !mode.HasValue ? "Unity" : reconnecting ? "Reconnecting" : mode.Value switch {
+					PcmOutputMode.Exclusive => "Exclusive",
+					PcmOutputMode.Asio => "Asio",
+					_ => "Shared"
+				};
+				var measured = mode.HasValue && !reconnecting && available;
+				Glitches = measured ? metrics[6] : (float?)null;
+				_maxWakeGapMs = measured ? metrics[12] : 0;
+			}
+
+			public override string ToString() => Glitches.HasValue
+				? $"output={Name} glitches={Glitches} maxWakeGapMs={_maxWakeGapMs:F2}"
+				: $"output={Name} glitches=n/a maxWakeGapMs=n/a";
+		}
+
 		private void ReportAudio()
 		{
 			_nextAudioReport = Time.unscaledTime + .25f;
 			if (!_session.StreamMetrics(0, _profileStream)) return;
+			var output = new ProfileOutput(DeviceOutput ? ActiveOutputMode : (PcmOutputMode?)null, _deviceReconnecting, _deviceMetricsAvailable, _outputMetrics);
 			if (_reportedAudio && _lastUnderruns == _profileStream[2] && _lastOverruns == _profileStream[3]
 				&& _lastDiscontinuities == _profileStream[4] && _lastDrops == _profileStream[5]
-				&& _lastDeviceGlitches == DeviceOutputUnderruns) return;
+				&& _lastOutput.Name == output.Name && _lastOutput.Glitches == output.Glitches) return;
 			_reportedAudio = true;
 			_lastUnderruns = _profileStream[2];
 			_lastOverruns = _profileStream[3];
 			_lastDiscontinuities = _profileStream[4];
 			_lastDrops = _profileStream[5];
-			_lastDeviceGlitches = DeviceOutputUnderruns;
-			Logger.Info($"PCM profile: ROM queued={_profileStream[0]} target={_profileStream[1]} frames, underruns={_lastUnderruns} overruns={_lastOverruns} discontinuities={_lastDiscontinuities} drops={_lastDrops}, output={ActiveOutputMode} glitches={_lastDeviceGlitches} maxWakeGapMs={_outputMetrics[12]:F2}");
+			_lastOutput = output;
+			Logger.Info($"PCM profile: ROM queued={_profileStream[0]} target={_profileStream[1]} frames, underruns={_lastUnderruns} overruns={_lastOverruns} discontinuities={_lastDiscontinuities} drops={_lastDrops}, {output}");
 		}
 		internal bool TryClip(AudioSource source, out int clip, bool listener = false)
 		{

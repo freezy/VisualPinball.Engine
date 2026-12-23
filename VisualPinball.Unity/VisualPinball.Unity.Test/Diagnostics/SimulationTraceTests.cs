@@ -176,7 +176,7 @@ namespace VisualPinball.Unity.Test
 				StartUsec = 1000, TotalUsec = 490000, OutputsUsec = 489883, CoilDispatchUsec = 23, CoilDispatchCount = 2
 			};
 			SimulationTrace.CommitTick();
-			SimulationTrace.SummarizeNow().Should().NotBeNull();
+			// Wrap the ring before the first summary has a chance to see the peak.
 			CommitTicks(SimulationTrace.SessionTickCapacity + 1);
 			SimulationTrace.SummarizeNow().Should().Contain("peak outputs: 489883 us")
 				.And.Contain("dispatch=23 us, coils=2");
@@ -192,7 +192,7 @@ namespace VisualPinball.Unity.Test
 				Counters = new PhysicsCounters { MaxMeshFaces = 32, MaxMeshItemId = 712, MaxMeshColliderId = 913 }
 			};
 			SimulationTrace.CommitTick();
-			SimulationTrace.SummarizeNow().Should().NotBeNull();
+			// Wrap the ring before the first summary has a chance to see the peak.
 			CommitTicks(SimulationTrace.SessionTickCapacity + 1);
 			SimulationTrace.SummarizeNow().Should().Contain("peak physics: 236194 us")
 				.And.Contain("mesh faces=32 item=712 collider=913");
