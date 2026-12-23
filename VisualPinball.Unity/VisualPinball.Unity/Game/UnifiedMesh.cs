@@ -163,9 +163,10 @@ namespace VisualPinball.Unity
 				switch (colliders.GetHeader(id).Type) {
 					case ColliderType.Triangle:
 						ref var tri = ref colliders.Triangle(id);
-						if (!SameEdge(b, a, tri.Rgv0, tri.Rgv1) && !SameEdge(b, a, tri.Rgv1, tri.Rgv2)
-							&& !SameEdge(b, a, tri.Rgv2, tri.Rgv0)) break;
-						if (math.lengthsq(other.Normal - face.Normal) < 1e-10) internalEdge = true;
+						if (!internalEdge && id != face.ColliderId && math.lengthsq(other.Normal - face.Normal) < 1e-10) {
+							internalEdge = OppositeEdge(a, b, t, tri.Rgv0, tri.Rgv1)
+								|| OppositeEdge(a, b, t, tri.Rgv1, tri.Rgv2) || OppositeEdge(a, b, t, tri.Rgv2, tri.Rgv0);
+						}
 						break;
 					case ColliderType.Point:
 						var p = colliders.Point(id).P;
@@ -181,15 +182,21 @@ namespace VisualPinball.Unity
 		}
 
 		internal static bool SharesEdge(float3 a, float3 b, in TriangleCollider t)
-			=> OverlapsEdge(a, b, t.Rgv0, t.Rgv1) || OverlapsEdge(a, b, t.Rgv1, t.Rgv2) || OverlapsEdge(a, b, t.Rgv2, t.Rgv0);
+			=> OppositeEdge(a, b, -1, t.Rgv0, t.Rgv1) || OppositeEdge(a, b, -1, t.Rgv1, t.Rgv2) || OppositeEdge(a, b, -1, t.Rgv2, t.Rgv0);
 
-		private static bool OverlapsEdge(float3 a, float3 b, float3 c, float3 d)
+		// A triangulated playfield can have T-junctions. Clipping a
+		// coplanar patch at both sides of such a seam erases its support.
+		// Require positive overlap at the closest point. Edges which
+		// merely share a vertex, or form a real gap, remain boundaries.
+		private static bool OppositeEdge(float3 a, float3 b, float t, float3 c, float3 d)
 		{
+			if (SameEdge(b, a, c, d)) return true;
 			var e = b - a;
 			var lengthSq = math.lengthsq(e);
 			var hi = math.dot(c - a, e);
 			var lo = math.dot(d - a, e);
-			return hi > lo && hi > 0 && lo < lengthSq && math.lengthsq(math.cross(c - a, e)) <= 1e-8f * lengthSq
+			if (hi <= lo || hi <= 0 || lo >= lengthSq || t >= 0 && (t * lengthSq < lo || t * lengthSq > hi)) return false;
+			return math.lengthsq(math.cross(c - a, e)) <= 1e-8f * lengthSq
 				&& math.lengthsq(math.cross(d - a, e)) <= 1e-8f * lengthSq;
 		}
 

@@ -278,6 +278,22 @@ namespace VisualPinball.Unity
 				if (!e.Inside) state.InsideOfs.SetOutsideOf(z.Item, e.Ball);
 				else if (!z.Kicker) state.InsideOfs.SetInsideOf(z.Item, e.Ball);
 				state.EventQueue.Enqueue(new EventData(e.Inside ? EventId.HitEventsHit : EventId.HitEventsUnhit, z.Item, e.Ball, true));
+				if (z.Kicker && e.Inside) ReconcileParkedTriggers(ref state, in ball);
+			}
+		}
+
+		private void ReconcileParkedTriggers(ref PhysicsState state, in BallState ball)
+		{
+			// Parking changes occupancy immediately, without sweeping the
+			// discarded flight or the snap to the centre of the kicker.
+			for (var i = 0; i < _zones.Length; i++) {
+				ref var zone = ref _zones.GetElementAsRef(i);
+				if (zone.Kicker || state.DisabledCollisionItems.Contains(zone.Item)) continue;
+				var inside = Inside(in zone, ball.Position);
+				if (inside == state.InsideOfs.IsInsideOf(zone.Item, ball.Id)) continue;
+				if (inside) state.InsideOfs.SetInsideOf(zone.Item, ball.Id);
+				else state.InsideOfs.SetOutsideOf(zone.Item, ball.Id);
+				state.EventQueue.Enqueue(new EventData(inside ? EventId.HitEventsHit : EventId.HitEventsUnhit, zone.Item, ball.Id, true));
 			}
 		}
 

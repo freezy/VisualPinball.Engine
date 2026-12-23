@@ -36,6 +36,10 @@ namespace VisualPinball.Unity
 			}
 			ref var balls = ref _pairs.Balls;
 			balls.Clear();
+			// The multipole coefficients are baked for 25-unit balls. Use
+			// the radius-aware dipole model for the whole interacting set
+			// if any participating ball has a different size.
+			var useDipoles = _airOn;
 			for (var i = 0; i < bodies.Length; i++) {
 				ref var body = ref bodies.GetElementAsRef(i);
 				if (body.InvMass == 0) continue;
@@ -54,15 +58,16 @@ namespace VisualPinball.Unity
 					}
 				}
 
+				if (ball.Radius != 25 && math.lengthsq(field) >= Gate * Gate) useDipoles = true;
 				balls.Add(new UnifiedMultipoles.Body { Id = body.Id, Index = i, Position = p, Radius = body.Radius, Field = field });
 			}
-			if (!_airOn) {
+			if (!useDipoles) {
 				var added = true;
 				while (added) {
 					added = false;
 					for (var i = 0; i < balls.Length; i++) {
 						ref var a = ref balls.GetElementAsRef(i);
-						if (math.lengthsq(a.Field) >= Gate * Gate) continue;
+						if (a.Radius != 25 * Length || math.lengthsq(a.Field) >= Gate * Gate) continue;
 						for (var j = 0; j < balls.Length; j++) {
 							var b = balls[j];
 							if (math.lengthsq(b.Field) < Gate * Gate || math.distance(a.Position, b.Position) > 2 * a.Radius + b.Radius) continue;
@@ -82,7 +87,7 @@ namespace VisualPinball.Unity
 				_pairs.Reset();
 				return;
 			}
-			if (_airOn) {
+			if (useDipoles) {
 				_pairs.Reset();
 				Dipoles(ref balls);
 			}

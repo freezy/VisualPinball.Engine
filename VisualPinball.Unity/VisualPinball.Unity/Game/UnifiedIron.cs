@@ -60,7 +60,7 @@ namespace VisualPinball.Unity
 						Coils = new NativeList<UnifiedAir>(magnets.Count(), Allocator.Persistent);
 						if (!_sources.IsCreated) _sources = new NativeList<Source>(8, Allocator.Persistent);
 					}
-					m.UnifiedIron = true;
+					m.PreparedProfile = m.Profile;
 					continue;
 				}
 				if (m.Profile != MagnetForceProfile.Physical || m.Strength <= 0) continue;
@@ -70,7 +70,7 @@ namespace VisualPinball.Unity
 					if (!_sources.IsCreated) _sources = new NativeList<Source>(8, Allocator.Persistent);
 					_poles = new NativeList<double4>(magnets.Count(), Allocator.Persistent);
 				}
-				m.UnifiedIron = true;
+				m.PreparedProfile = m.Profile;
 			}
 		}
 
@@ -113,7 +113,7 @@ namespace VisualPinball.Unity
 						Stop = m.Profile == MagnetForceProfile.AirCoreWithStop
 					});
 				} else if (m.EffectiveStrength != 0)
-					_poles.Add(new double4((double2)m.Position * Length, m.Height * Length, m.EffectiveStrength / 10.0));
+					_poles.Add(new double4((double2)m.Position * Length, m.Height * Length, math.abs(m.EffectiveStrength) / 10.0));
 			}
 		}
 
