@@ -464,7 +464,7 @@ Routing RenderBlock(Context& c, int frames, int rate, int paused) {
 			const auto available = written - read;
 			const auto prime = static_cast<std::uint64_t>(s.Prime());
 			if (available < std::max<std::uint64_t>(2, prime)) continue;
-			// Adaptive ROM playback starts immediately if the first block can fill a
+			// Adaptive ROM playback starts immediately if the initial queue can fill a
 			// device period, including the interpolator's lookahead. Otherwise fill
 			// the jitter buffer while data keeps arriving. A short isolated sound
 			// must still play if the producer stops before reaching the target.

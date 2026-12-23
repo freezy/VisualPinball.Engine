@@ -39,8 +39,8 @@ VPE_PCM_API void VpePcmStreamEnable(void* context, int stream, int enabled);
 // Input frames queued before playing after start, flush or underflow: 0 plays as soon as data arrives (the ROM stream's
 // default, which also leaves its queue uncontrolled), -1 (the default of opened streams) holds the producer's and the
 // renderer's largest recent blocks plus a quarter. Adaptive mode (-2) uses the same target. Before the first underflow
-// it starts immediately if the first block covers a render period plus lookahead. Otherwise it waits for the target
-// or a render period with no new writes. After an underflow it waits for the target like -1. Buffered streams are
+// it starts immediately if the initial queue covers a render period plus lookahead. A shorter queue waits for
+// the target or a render with no new writes. After an underflow it waits for the target like -1. Buffered streams are
 // steered to that size with up to 0.3% rate correction against clock drift and a jump back after a burst.
 VPE_PCM_API int VpePcmStreamSetBuffer(void* context, int stream, int frames);
 // Queued frames, buffer size steered to, underflows, overflows, discontinuities, catch-up drops.
