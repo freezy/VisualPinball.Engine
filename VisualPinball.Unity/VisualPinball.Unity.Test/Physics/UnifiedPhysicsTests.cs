@@ -43,7 +43,7 @@ namespace VisualPinball.Unity.Test
 				bool rod = false, bool? sling = null, bool guided = false, float slope = 0, int points = 0, bool curved = false, int fan = 0,
 				bool backstop = false, bool? spinner = null, bool? bumper = null, bool mesh = false, bool selfWired = true, int wire = 0,
 				int sensors = 0, bool kicker = false, bool fallIn = true, bool drop = false, bool blade = false, bool cup = false, bool fallThrough = false,
-				SupportFace support = SupportFace.None, bool sideWall = false, bool recoveryHinge = false)
+				SupportFace support = SupportFace.None, bool sideWall = false, bool recoveryHinge = false, float wallX = 30)
 			{
 				kicker |= cup;
 				_root.SetActive(false);
@@ -75,7 +75,7 @@ namespace VisualPinball.Unity.Test
 					if (sideWall) {
 						var wall = new ColliderInfo { ItemId = 45, ItemType = ItemType.Surface };
 						targetId = colliders.Lookups.Length;
-						colliders.Add(new LineCollider(new float2(30, -100), new float2(30, 100), 0, 50, wall), float4x4.identity);
+						colliders.Add(new LineCollider(new float2(wallX, -100), new float2(wallX, 100), 0, 50, wall), float4x4.identity);
 					}
 					if (target || drop || blade) {
 						var info = new ColliderInfo { ItemId = 4, ItemType = ItemType.HitTarget, FireEvents = true };
@@ -669,6 +669,20 @@ namespace VisualPinball.Unity.Test
 			Assert.That(rig.Context.PhysicsCycle.UnifiedFailures, Is.EqualTo(1));
 			while (rig.Context.EventQueue.Ref.TryDequeue(out var e))
 				Assert.That(e.ItemId, Is.Not.EqualTo(50), "A push-out should skip the switch at x=35");
+		}
+
+		[Test]
+		public void RecoveryStopsAtNewlyReachedWall()
+		{
+			using var rig = new Rig(gravity: 0, floor: false, bat: 1, sideWall: true, wallX: 60);
+			rig.Context.DisabledCollisionItems.Ref.Add(45);
+			rig.Put(new float3(45, 0, 25));
+			rig.Run(1);
+			rig.Context.DisabledCollisionItems.Ref.Remove(45);
+			rig.Put(new float3(30, 0, 25), new float3(-1, 0, 0));
+			rig.Advance(1);
+			Assert.That(rig.Context.PhysicsCycle.UnifiedFailures, Is.Positive);
+			Assert.That(rig.Ball().Position.x, Is.EqualTo(35).Within(0.001));
 		}
 
 		[Test]
