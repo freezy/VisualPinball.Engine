@@ -171,7 +171,7 @@ namespace VisualPinball.Unity
 		// its clipped chords by the divergence theorem. Only a chord's own
 		// displacement contributes to the first variation of its area.
 		private void Polygon(in Dent f, Scalar rho, bool geometry, out Scalar energy, out Scalar load, out Scalar volume,
-			out double3 m, out double3x3 dm)
+			out double3 m, out double3x3 dm, bool volumeOnly = false)
 		{
 			energy = load = volume = 0;
 			m = 0;
@@ -222,6 +222,16 @@ namespace VisualPinball.Unity
 						span = math.min(span, angle < 0 ? angle + twoPi : angle);
 					}
 					arc += span;
+				}
+				if (volumeOnly) {
+					// Fraction needs only the projected volume. Its chord kernel
+					// g(y) = 1 - x^2 - y^2 is quadratic, so its mean is exact.
+					var width = hi - lo;
+					var mean = 1 - x2 - (lo * lo + lo * hi + hi * hi) / 3;
+					var scale = width * invTwoPi;
+					volume.Value += scale * x * (1 + mean);
+					volume.Gradient += (4 * scale * mean) * q.Gradient;
+					continue;
 				}
 				// Gauss-Legendre on the smooth radial primitives. Factoring
 				// 1 - s^5 keeps the kernel regular at the disk centre.
@@ -310,6 +320,7 @@ namespace VisualPinball.Unity
 		{
 			if (a.Pieces == 0 && b.Pieces == 0 && a.Count == 1 && b.Count == 1 && math.dot(_cuts[a.First].Inward, _cuts[b.First].Inward) < 0) return a.Volume;
 			var other = a;
+			var rho = sqrt2R * a.Elastic.Root();
 			other.First = _cuts.Length;
 			other.Count = 0;
 			other.Pieces = b.Pieces;
@@ -324,12 +335,37 @@ namespace VisualPinball.Unity
 				if (math.dot(dir, t) < 0) dir = -dir;
 				var u = math.dot(_cuts[k].Origin, dir);
 				var offset = Offset(in a, dir, u, radius, sqrt2R);
+				// A convex cut excluding the whole disk makes the projected volume zero.
+				if (b.Pieces == 0 && offset.Value <= -rho.Value) {
+					_cuts.ResizeUninitialized(other.First);
+					return 1;
+				}
 				_cuts.Add(new Cut { Inward = dir, Offset = offset });
 				if (k < b.First + b.Count) other.Count++;
 			}
-			Measure(ref other, radius, sqrt2R, true);
+			var projected = ProjectedVolume(in other, rho);
 			_cuts.ResizeUninitialized(other.First);
-			return a.Volume / (a.Volume + other.Volume);
+			return a.Volume / (a.Volume + projected);
+		}
+
+		private Scalar ProjectedVolume(in Dent f, Scalar rho)
+		{
+			if (f.Pieces > 0) {
+				Scalar sum = 0;
+				var part = new Dent { Normal = f.Normal, First = f.First + f.Count, Count = 3 };
+				for (var i = 0; i < f.Pieces; i++, part.First += 3) {
+					Polygon(in part, rho, false, out _, out _, out var v, out _, out _, volumeOnly: true);
+					sum += v;
+				}
+				return sum;
+			}
+			if (f.Count == 0) return 1;
+			if (f.Count == 1) {
+				Segment(_cuts[f.First].Offset / rho, true, out _, out _, out var segment, out _);
+				return segment;
+			}
+			Polygon(in f, rho, false, out _, out _, out var volume, out _, out _, volumeOnly: true);
+			return volume;
 		}
 
 		private Scalar Coupling(in Dent a, in Dent b, double radius, double sqrt2R, double couplingScale)
@@ -434,9 +470,12 @@ namespace VisualPinball.Unity
 						ref var f = ref Faces.GetElementAsRef(i);
 						var e = f.Depth;
 						for (var j = 0; j < count; j++) {
-							if (i != j) e -= _coupling[i * count + j] * Faces[j].Load;
+							if (i != j) e -= _coupling.GetElementAsRef(i * count + j) * Faces.GetElementAsRef(j).Load;
 						}
-						change = math.max(change, Norm(e - f.Elastic));
+						// A converged face already holds the load for this exact displacement.
+						var delta = Norm(e - f.Elastic);
+						if (delta == 0) continue;
+						change = math.max(change, delta);
 						f.Elastic = e;
 						Measure(ref f, radius, sqrt2R, false);
 					}

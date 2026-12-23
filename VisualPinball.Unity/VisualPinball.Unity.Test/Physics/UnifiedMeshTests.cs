@@ -22,6 +22,38 @@ namespace VisualPinball.Unity.Test
 {
 	public class UnifiedMeshTests
 	{
+		[Test]
+		public void DenseFanPreservesCoupledForceAndOneContactRegion()
+		{
+			const double r = 0.0135, d = 0.0001;
+			const int count = 48;
+			var dents = new UnifiedDents(Allocator.Temp);
+			try {
+				// A shallow cone triangulated around its apex. Every wedge shares
+				// an edge with the next, but none shares its supporting plane.
+				var apex = new double3(0, 0, r - d);
+				for (var i = 0; i < count; i++) {
+					var a = i * 2 * math.PI_DBL / count;
+					var b = (i + 1) * 2 * math.PI_DBL / count;
+					var left = new double3(math.cos(a), math.sin(a), -0.003);
+					var right = new double3(math.cos(b), math.sin(b), -0.003);
+					var n = math.normalize(math.cross(left, right));
+					dents.Add(n, r - math.dot(apex, n), i);
+					dents.Clip(math.normalize(math.cross(n, left)), apex, r);
+					dents.Clip(math.normalize(math.cross(right, n)), apex, r);
+				}
+				Assert.That(dents.Solve(r), Is.True);
+				double3 gradient = 0;
+				for (var i = 0; i < count; i++) {
+					Assert.That(dents.Faces[i].Component, Is.EqualTo(dents.Faces[0].Component));
+					gradient += dents.Faces[i].Energy.Gradient;
+				}
+				Assert.That(math.length(gradient.xy), Is.LessThan(1e-12));
+				// Reference value from full eight-point quadrature of every projected wedge.
+				Assert.That(-gradient.z, Is.EqualTo(9.55019e-7).Within(1e-12));
+			} finally { dents.Dispose(); }
+		}
+
 		// DentSet::Solve, Share for two half planes at kH=1, in metres.
 		[TestCase(0, 0, 4.63820654995e-11, 4.49749532467e-08, -8.28251169634e-07)]
 		[TestCase(2, 0, 6.90060512311e-11, 8.83906099642e-08, -1.11833406323e-06)]
