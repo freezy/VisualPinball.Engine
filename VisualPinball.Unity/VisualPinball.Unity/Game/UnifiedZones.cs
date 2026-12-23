@@ -275,11 +275,25 @@ namespace VisualPinball.Unity
 						}
 					} else if (kicker.Collision.BallId == ball.Id || !state.InsideOfs.IsInsideOf(z.Item, ball.Id)) continue;
 				}
-				if (!e.Inside) state.InsideOfs.SetOutsideOf(z.Item, e.Ball);
-				else if (!z.Kicker) state.InsideOfs.SetInsideOf(z.Item, e.Ball);
+				if (!z.Kicker) SetTriggerMembership(ref state, z.Item, e.Ball, e.Inside);
+				else if (!e.Inside) state.InsideOfs.SetOutsideOf(z.Item, e.Ball);
 				state.EventQueue.Enqueue(new EventData(e.Inside ? EventId.HitEventsHit : EventId.HitEventsUnhit, z.Item, e.Ball, true));
 				if (z.Kicker && e.Inside) ReconcileParkedTriggers(ref state, in ball);
 			}
+		}
+
+		private static void SetTriggerMembership(ref PhysicsState state, int item, int ball, bool inside)
+		{
+			if (inside) state.InsideOfs.SetInsideOf(item, ball);
+			else state.InsideOfs.SetOutsideOf(item, ball);
+
+			// Polygon triggers include wires whose scale precludes a physical
+			// hinge. Animate on the first entry and the last exit only.
+			if (state.InsideOfs.GetInsideCount(item) != (inside ? 1 : 0)) return;
+			ref var trigger = ref state.TriggerStates.GetValueByRef(item);
+			if (trigger.Wire || trigger.Cap.Ready) return;
+			trigger.Animation.HitEvent = inside;
+			trigger.Animation.UnHitEvent = !inside;
 		}
 
 		private void ReconcileParkedTriggers(ref PhysicsState state, in BallState ball)
@@ -291,8 +305,7 @@ namespace VisualPinball.Unity
 				if (zone.Kicker || state.DisabledCollisionItems.Contains(zone.Item)) continue;
 				var inside = Inside(in zone, ball.Position);
 				if (inside == state.InsideOfs.IsInsideOf(zone.Item, ball.Id)) continue;
-				if (inside) state.InsideOfs.SetInsideOf(zone.Item, ball.Id);
-				else state.InsideOfs.SetOutsideOf(zone.Item, ball.Id);
+				SetTriggerMembership(ref state, zone.Item, ball.Id, inside);
 				state.EventQueue.Enqueue(new EventData(inside ? EventId.HitEventsHit : EventId.HitEventsUnhit, zone.Item, ball.Id, true));
 			}
 		}

@@ -53,7 +53,7 @@ namespace VisualPinball.Unity
 			internal Scalar Depth, Elastic, Volume, Energy, Load;
 			internal double3 Centre;
 			internal double3x3 Derivative;
-			internal int First, Count, Region, Component;
+			internal int First, Count, Region, Component, Pieces;
 		}
 
 		private struct Cut
@@ -108,6 +108,33 @@ namespace VisualPinball.Unity
 			}
 			_cuts.Add(new Cut { Inward = inward, Origin = offsetFromEdge, Offset = offset });
 			f.Count++;
+		}
+
+		internal bool Outside(double3 offsetFromVertex)
+		{
+			var f = Faces[Faces.Length - 1];
+			for (var i = f.First; i < f.First + f.Count; i++) {
+				var cut = _cuts[i];
+				if (math.dot(cut.Inward, cut.Origin - offsetFromVertex) < -1e-7) return true;
+			}
+			return false;
+		}
+
+		// Keep the exposed boundary for crease matching. Each piece
+		// appends three consecutive cuts after that boundary.
+		internal void AddPiece(double3 a, double3 b, double3 c, double radius)
+		{
+			ref var f = ref Faces.GetElementAsRef(Faces.Length - 1);
+			PieceEdge(in f, a, b, radius);
+			PieceEdge(in f, b, c, radius);
+			PieceEdge(in f, c, a, radius);
+			f.Pieces++;
+		}
+
+		private void PieceEdge(in Dent f, double3 a, double3 b, double radius)
+		{
+			var inward = math.normalizesafe(math.cross(a - b, f.Normal));
+			_cuts.Add(new Cut { Inward = inward, Origin = a, Offset = Offset(in f, inward, math.dot(inward, a), radius) });
 		}
 
 		// Exact integrals over a circular segment, normalised to the
@@ -225,7 +252,18 @@ namespace VisualPinball.Unity
 			Scalar energy = 1, load = 1, volume = 1;
 			double3 m = 0;
 			var dm = default(double3x3);
-			if (f.Count == 1) {
+			if (f.Pieces > 0) {
+				energy = load = volume = 0;
+				var part = new Dent { Normal = f.Normal, First = f.First + f.Count, Count = 3 };
+				for (var i = 0; i < f.Pieces; i++, part.First += 3) {
+					Polygon(in part, rho, geometry, out var pe, out var pl, out var pv, out var pm, out var pd);
+					energy += pe;
+					load += pl;
+					volume += pv;
+					m += pm;
+					dm += pd;
+				}
+			} else if (f.Count == 1) {
 				var cut = _cuts[f.First];
 				Segment(cut.Offset / rho, geometry, out energy, out load, out volume, out var moment);
 				if (geometry) {
@@ -251,20 +289,24 @@ namespace VisualPinball.Unity
 		// For a single common crease this is exactly the complement.
 		private Scalar Fraction(in Dent a, in Dent b, double radius)
 		{
-			if (a.Count == 1 && b.Count == 1 && math.dot(_cuts[a.First].Inward, _cuts[b.First].Inward) < 0) return a.Volume;
+			if (a.Pieces == 0 && b.Pieces == 0 && a.Count == 1 && b.Count == 1 && math.dot(_cuts[a.First].Inward, _cuts[b.First].Inward) < 0) return a.Volume;
 			var other = a;
 			other.First = _cuts.Length;
 			other.Count = 0;
-			for (var k = b.First; k < b.First + b.Count; k++) {
+			other.Pieces = b.Pieces;
+			for (var k = b.First; k < b.First + b.Count + 3 * b.Pieces; k++) {
 				var t = _cuts[k].Inward;
 				var edge = math.cross(b.Normal, t);
 				var dir = math.normalizesafe(math.cross(a.Normal, edge));
-				if (math.lengthsq(dir) == 0) continue;
+				if (math.lengthsq(dir) == 0) {
+					if (k >= b.First + b.Count) _cuts.Add(new Cut { Offset = 2 * radius });
+					continue;
+				}
 				if (math.dot(dir, t) < 0) dir = -dir;
 				var u = math.dot(_cuts[k].Origin, dir);
 				var offset = Offset(in a, dir, u, radius);
 				_cuts.Add(new Cut { Inward = dir, Offset = offset });
-				other.Count++;
+				if (k < b.First + b.Count) other.Count++;
 			}
 			Measure(ref other, radius, true);
 			_cuts.ResizeUninitialized(other.First);
