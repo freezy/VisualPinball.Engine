@@ -136,7 +136,11 @@ namespace VisualPinball.Unity
 
 				if (kickerState.UnifiedZone && !kickerState.Collision.HasBall) {
 					if (kickerState.Cup.Active) {
-						if (state.DisabledCollisionItems.Contains(kickerId)) return;
+						if (state.DisabledCollisionItems.Contains(kickerId)) {
+						UnifiedZones.Park(ref state, ref ball, ref kickerState.Collision, kickerId, kickerState.Cup.Center);
+						state.InsideOfs.SetOutsideOf(kickerId, ballId);
+						return;
+					}
 						ball.Position = kickerState.Cup.Center + new float3(0, 0, ball.Radius - UnifiedCup.Seat);
 						ball.IsFrozen = false;
 						ball.Velocity = ball.OldVelocity = ball.AngularMomentum = default;

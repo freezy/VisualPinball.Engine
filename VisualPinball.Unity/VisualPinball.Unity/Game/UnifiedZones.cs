@@ -232,6 +232,7 @@ namespace VisualPinball.Unity
 				ref var body = ref bodies.GetElementAsRef(i);
 				var a = _start[i];
 				var b = state.Balls.GetValueByEntryIndex(body.Entry).Position;
+				_start[i] = b;
 				var lo = math.min(a, b);
 				var hi = math.max(a, b);
 				// Teleports and externally changed kicker memberships can
@@ -255,6 +256,7 @@ namespace VisualPinball.Unity
 			}
 			for (var i = 0; i < _crossings.Length; i++) {
 				var e = _crossings[i];
+				if (e.Entry < 0) continue;
 				var z = _zones[e.Zone];
 				ref var ball = ref state.Balls.GetValueByEntryIndex(e.Entry);
 				if (z.Kicker) {
@@ -262,6 +264,15 @@ namespace VisualPinball.Unity
 					if (e.Inside) {
 						if (ball.IsFrozen || kicker.Collision.HasBall) continue;
 						Park(ref state, ref ball, ref kicker.Collision, z.Item, new float3(z.Centre, z.Low.z));
+						// A capture ends this trajectory. Other balls still own
+						// their later crossings, even within the same segment.
+						for (var j = i + 1; j < _crossings.Length; j++) {
+							ref var later = ref _crossings.GetElementAsRef(j);
+							if (later.Ball == ball.Id) later.Entry = -1;
+						}
+						for (var j = 0; j < bodies.Length; j++) {
+							if (bodies[j].Id == ball.Id) _start[j] = ball.Position;
+						}
 					} else if (kicker.Collision.BallId == ball.Id || !state.InsideOfs.IsInsideOf(z.Item, ball.Id)) continue;
 				}
 				if (!e.Inside) state.InsideOfs.SetOutsideOf(z.Item, e.Ball);

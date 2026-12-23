@@ -18,6 +18,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
+using Unity.Mathematics;
 using VisualPinball.Engine.VPT.HitTarget;
 using VisualPinball.Engine.VPT.Table;
 
@@ -157,11 +158,15 @@ namespace VisualPinball.Unity
 					MoveDirection = true,
 				} : default;
 
+			// The face points along local -Y in playfield coordinates.
+			var playfield = GetComponentInParent<PlayfieldComponent>();
+			var frame = Physics.GetLocalToPlayfieldMatrixInVpx(transform.localToWorldMatrix,
+				playfield ? (float4x4)playfield.transform.worldToLocalMatrix : float4x4.identity);
 			return new HitTargetState(
 				hitTargetAnimationComponent ? UnityObjectId.Get(hitTargetAnimationComponent.gameObject) : 0,
 				staticData,
 				animationData
-			) { Blade = new UnifiedBlade(Rotation) };
+			) { Blade = new UnifiedBlade { Axis = math.normalizesafe(-frame.c1.xyz) } };
 		}
 
 		#endregion

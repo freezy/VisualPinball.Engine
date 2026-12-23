@@ -77,11 +77,27 @@ namespace VisualPinball.Unity
 					}
 					var normal = math.normalize(face.Normal);
 					dents.Add(normal, face.Depth, j);
-					for (var k = j; k < mesh.Length; k++) {
+					// Grow one pressed region through shared edges. Opposite
+					// shores of a slot need independent clipping planes. Next
+					// is scratch until Newton assembles its contact lists.
+					face.Used = true;
+					face.Next = -1;
+					var tail = j;
+					for (var k = j; k >= 0; k = mesh.GetElementAsRef(k).Next) {
 						ref var tri = ref mesh.GetElementAsRef(k);
-						if (tri.Used || tri.ItemId != face.ItemId || colliders.GetHeader(tri.ColliderId).Type != ColliderType.Triangle
-							|| math.lengthsq(face.Normal - tri.Normal) > 1e-10 || math.abs(face.Depth - tri.Depth) > 1e-7) continue;
-						tri.Used = true;
+						ref var source = ref colliders.Triangle(tri.ColliderId);
+						for (var m = j + 1; m < mesh.Length; m++) {
+							ref var neighbour = ref mesh.GetElementAsRef(m);
+							if (neighbour.Used || neighbour.ItemId != face.ItemId || colliders.GetHeader(neighbour.ColliderId).Type != ColliderType.Triangle
+								|| math.lengthsq(face.Normal - neighbour.Normal) > 1e-10 || math.abs(face.Depth - neighbour.Depth) > 1e-7) continue;
+							ref var next = ref colliders.Triangle(neighbour.ColliderId);
+							if (!SharesEdge(source.Rgv0, source.Rgv1, in next) && !SharesEdge(source.Rgv1, source.Rgv2, in next)
+								&& !SharesEdge(source.Rgv2, source.Rgv0, in next)) continue;
+							mesh.GetElementAsRef(tail).Next = m;
+							neighbour.Next = -1;
+							neighbour.Used = true;
+							tail = m;
+						}
 						ref var f = ref colliders.Triangle(tri.ColliderId);
 						TrimMeshEdge(ref colliders, in ball, in face, f.Rgv0, f.Rgv1, normal, radius);
 						TrimMeshEdge(ref colliders, in ball, in face, f.Rgv1, f.Rgv2, normal, radius);
@@ -162,6 +178,19 @@ namespace VisualPinball.Unity
 				}
 			}
 			if (!internalEdge) _unified.Dents.Clip(math.normalizesafe(math.cross((double3)e, normal)), (double3)offset * Length, radius);
+		}
+
+		internal static bool SharesEdge(float3 a, float3 b, in TriangleCollider t)
+			=> OverlapsEdge(a, b, t.Rgv0, t.Rgv1) || OverlapsEdge(a, b, t.Rgv1, t.Rgv2) || OverlapsEdge(a, b, t.Rgv2, t.Rgv0);
+
+		private static bool OverlapsEdge(float3 a, float3 b, float3 c, float3 d)
+		{
+			var e = b - a;
+			var lengthSq = math.lengthsq(e);
+			var hi = math.dot(c - a, e);
+			var lo = math.dot(d - a, e);
+			return hi > lo && hi > 0 && lo < lengthSq && math.lengthsq(math.cross(c - a, e)) <= 1e-8f * lengthSq
+				&& math.lengthsq(math.cross(d - a, e)) <= 1e-8f * lengthSq;
 		}
 
 		private static bool SameEdge(float3 a, float3 b, float3 c, float3 d) => math.all(a == c) && math.all(b == d);

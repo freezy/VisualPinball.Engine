@@ -58,6 +58,8 @@ namespace VisualPinball.Unity
 		// Keep the reference's named peak separate from the rounded bends.
 		internal static bool Bake(ref ColliderReference colliders, ColliderInfo info, float4x4 frame, int shape)
 		{
+			// The centreline and wire gauge below are physical dimensions.
+			if (!UnifiedBandGeometry.SupportsFrame(in frame)) return false;
 			var wire = new UnifiedWire();
 			double centre;
 			double2 peak;
@@ -206,8 +208,10 @@ namespace VisualPinball.Unity
 			var closed = drop >= (_closed ? 0.0025 : 0.003);
 			if (closed == _closed) return;
 			_closed = closed;
-			if (closed) state.InsideOfs.SetInsideOf(id, Owner);
-			else if (state.Balls.ContainsKey(Owner)) state.InsideOfs.SetOutsideOf(id, Owner);
+			if (state.Balls.ContainsKey(Owner)) {
+				if (closed) state.InsideOfs.SetInsideOf(id, Owner);
+				else state.InsideOfs.SetOutsideOf(id, Owner);
+			}
 			state.EventQueue.Enqueue(new EventData(closed ? EventId.HitEventsHit : EventId.HitEventsUnhit, id, Owner, true));
 		}
 

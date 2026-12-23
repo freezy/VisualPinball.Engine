@@ -154,8 +154,10 @@ namespace VisualPinball.Unity
 			var closed = Sink >= Close;
 			if (closed == _closed) return;
 			_closed = closed;
-			if (closed) state.InsideOfs.SetInsideOf(id, _owner);
-			else if (state.Balls.ContainsKey(_owner)) state.InsideOfs.SetOutsideOf(id, _owner);
+			if (state.Balls.ContainsKey(_owner)) {
+				if (closed) state.InsideOfs.SetInsideOf(id, _owner);
+				else state.InsideOfs.SetOutsideOf(id, _owner);
+			}
 			state.EventQueue.Enqueue(new EventData(closed ? EventId.HitEventsHit : EventId.HitEventsUnhit, id, _owner, true));
 		}
 	}

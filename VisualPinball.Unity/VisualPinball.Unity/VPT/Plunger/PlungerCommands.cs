@@ -44,7 +44,10 @@ namespace VisualPinball.Unity
 		{
 			// Repeated coil edges during release must not reset the rod to
 			// the start of its stroke or cancel the momentum of its fork.
-			if (unified && UnifiedPlunger.Released(in rod)) return;
+			if (unified && UnifiedPlunger.Released(in rod)) {
+				rod.Velocity.PullForce = 0;
+				return;
+			}
 			Fire(startPos, ref rod.Velocity, ref rod.Movement, in rod.Static);
 		}
 

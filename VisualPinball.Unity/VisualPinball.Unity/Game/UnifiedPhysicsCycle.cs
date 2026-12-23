@@ -330,7 +330,6 @@ namespace VisualPinball.Unity
 				remaining -= dt;
 				if (remaining < 1e-8f) break;
 			}
-			_unified.Zones.Finish(ref state, ref bodies);
 			// Spin still changes at contact frequency. Only the visual basis
 			// needs updating once per tick, using the integrated angular motion.
 			// Last rates alone converge faster during full-tick rolling.
@@ -410,6 +409,9 @@ namespace VisualPinball.Unity
 			CommitDrives(ref state, dt * 0.01);
 			if (_unified.MovingJets.Length > 0) AdvanceBumpers(ref state, dt * 0.01);
 			AdvanceBalls(ref state, dt);
+			// Commit crossings along each accepted segment before endpoint
+			// switches. A rebound can put both tick endpoints outside.
+			_unified.Zones.Finish(ref state, ref _unified.Balls);
 			var cups = _unified.Zones.Cups;
 			for (var i = 0; i < cups.Length; i++) {
 				ref var k = ref state.KickerStates.GetValueByRef(cups[i]);
@@ -559,7 +561,9 @@ namespace VisualPinball.Unity
 				if (!colliders.IsKinematic && state.DisabledCollisionItems.Contains(header.ItemId)) continue;
 				var targetOffset = float3.zero;
 				var targetSpeed = float3.zero;
-				var drop = header.ItemType == ItemType.HitTarget && state.HasDropTargetState(id, ref colliders);
+				// The back mesh is a primitive so it follows the drop without scoring a hit.
+				var drop = (header.ItemType == ItemType.HitTarget || header.ItemType == ItemType.Primitive)
+					&& state.HasDropTargetState(id, ref colliders);
 				if (drop && !UnifiedDrop.Sample(in state.GetDropTargetState(id, ref colliders), out targetOffset.z, out targetSpeed.z)) continue;
 				var blade = default(UnifiedBlade);
 				if (!drop && !colliders.IsKinematic && header.ItemType == ItemType.HitTarget && state.HasHitTargetState(id, ref colliders)) {
@@ -741,7 +745,7 @@ namespace VisualPinball.Unity
 					_unified.Newton.Bands.Add(band);
 					contact.BandIndex = _unified.Newton.Bands.Length;
 				}
-				if (!colliders.IsKinematic && header.IsTransformed && header.ItemType != ItemType.HitTarget
+				if (!drop && !colliders.IsKinematic && header.IsTransformed && header.ItemType != ItemType.HitTarget
 					&& header.ItemType != ItemType.Rubber && !contact.Disc && (header.Type == ColliderType.Triangle
 						|| header.Type == ColliderType.Line3D || header.Type == ColliderType.Point)) {
 					_unified.Mesh.Add(contact);
@@ -1004,7 +1008,7 @@ namespace VisualPinball.Unity
 				ref var other = ref _unified.Current.GetElementAsRef(j);
 				if (other.A != c.A) break;
 				if (other.B == c.B && other.Plate == c.Plate && other.Ring == c.Ring && other.Skirt == c.Skirt && other.ItemId == c.ItemId && other.Kinematic == c.Kinematic && c.SlingIndex == other.SlingIndex
-					&& math.dot(c.Normal, other.Normal) > 0.9999 && math.abs(c.Depth - other.Depth) < 1e-5) return;
+					&& (c.MeshGradient == 0 || other.MeshGradient == 0) && math.dot(c.Normal, other.Normal) > 0.9999 && math.abs(c.Depth - other.Depth) < 1e-5) return;
 			}
 			var match = -1;
 			var alignment = 0.95;
