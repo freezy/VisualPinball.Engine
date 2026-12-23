@@ -16,6 +16,7 @@
 
 using System.Collections.Generic;
 using Unity.Collections;
+using Unity.Collections.LowLevel.Unsafe;
 using Unity.Mathematics;
 using VisualPinball.Unity.Collections;
 using static VisualPinball.Unity.UnifiedContactLaw;
@@ -41,8 +42,9 @@ namespace VisualPinball.Unity
 		private int _first, _pieces;
 		private int _firstStop, _stops;
 		private float _distance;
+		private double _spanMeters;
 		private float3 _up;
-		private double _tension, _ea;
+		private double _tension, _ea, _halfSqrtEAOverT;
 		internal int ElementIndex, Sling;
 
 		// ContactSurfaceHost::CordRing. Prefer the standard ring nearest
@@ -85,6 +87,7 @@ namespace VisualPinball.Unity
 				_x = math.normalize(matrix.c0.xyz), _y = math.normalize(matrix.c1.xyz), _radius = radius,
 				_ea = ea, _tension = Tension(loop, r, ea)
 			};
+			geometry._halfSqrtEAOverT = 0.5 * math.sqrt(ea / geometry._tension);
 			geometry._up = math.normalizesafe(math.cross(geometry._x, geometry._y));
 			for (var i = 0; i < path.Count; i++) {
 				var e = path[i];
@@ -112,6 +115,7 @@ namespace VisualPinball.Unity
 					}
 					geometry._pieces = colliders.BandSegments.Length - geometry._first;
 					if (geometry._pieces == 0) continue;
+					geometry._spanMeters = geometry._distance * Length;
 					var before = path[(i + path.Count - 1) % path.Count];
 					var after = path[(i + 1) % path.Count];
 					if (before.Type == RubberPathElementType.SupportedArc) geometry._posts.x = before.Radius;
@@ -179,7 +183,7 @@ namespace VisualPinball.Unity
 			return true;
 		}
 
-		internal bool Sample(ref NativeList<UnifiedBandSegment> segments, in BallState ball, float3 previous, ref UnifiedGeometry sample, out UnifiedBand band)
+		internal unsafe bool Sample(ref NativeList<UnifiedBandSegment> segments, in BallState ball, float3 previous, ref UnifiedGeometry sample, out UnifiedBand band)
 		{
 			band = default;
 			var d = ball.Position - _origin;
@@ -198,8 +202,9 @@ namespace VisualPinball.Unity
 				var distance = _distance;
 				var station = 0f;
 				var tangent = float2.zero;
+				var segPtr = segments.GetUnsafeReadOnlyPtr() + _first;
 				for (var i = 0; i < _pieces; i++) {
-					ref var piece = ref segments.GetElementAsRef(_first + i);
+					ref readonly var piece = ref segPtr[i];
 					var t = math.dot(p - piece.Start, piece.Direction);
 					var foot = piece.Start + piece.Direction * math.clamp(t, 0, piece.Length);
 					var sq = math.distancesq(p, foot);
@@ -210,10 +215,11 @@ namespace VisualPinball.Unity
 					tangent = piece.Direction;
 				}
 				if (distance == 0 || station < 0 || station >= distance) return false;
-				if (distance * Length >= 0.020) {
+				if (_spanMeters >= 0.020) {
 					band = new UnifiedBand {
-						Span = distance * Length, Station = station * Length, Radius = (ball.Radius + _radius) * Length,
-						Tension = _tension, EA = _ea, Tangent = _x * tangent.x + _y * tangent.y
+						Span = _spanMeters, Station = station * Length, Radius = (ball.Radius + _radius) * Length,
+						Tension = _tension, EA = _ea, HalfSqrtEAOverT = _halfSqrtEAOverT,
+						Tangent = _x * tangent.x + _y * tangent.y
 					};
 				}
 			}
@@ -237,7 +243,7 @@ namespace VisualPinball.Unity
 						band.StopCount = _stops;
 					}
 					sample.Normal = side;
-					sample.Gap = math.dot(delta, side) - (float)(band.StartSlice / Length);
+					sample.Gap = math.dot(delta, side) - (float)(band.StartSlice * (1.0 / Length));
 					sample.EffectiveRadius = ball.Radius * _radius / (ball.Radius + _radius);
 					return true;
 				}
@@ -258,7 +264,9 @@ namespace VisualPinball.Unity
 	// The taut path consists of the straight runs plus the wrap on the ball.
 	internal struct UnifiedBand
 	{
-		internal double Span, Station, Radius, Tension, EA;
+		internal const double DampingCoeff = 0.05 / (2 * math.PI * 20);
+		internal const double LossCoeff = 1.5 * 0.09;
+		internal double Span, Station, Radius, Tension, EA, HalfSqrtEAOverT;
 		internal int PreviousIndex, Sling;
 		internal int FirstStop, StopCount;
 		internal double3 Tangent, Up;
@@ -272,17 +280,36 @@ namespace VisualPinball.Unity
 		// BandPath: the tangent walks around each post under load. For a
 		// single outside ball this is the internal common tangent of two
 		// circles. The change of wrap at both ends is (R + post) * beta.
-		internal static double Side(double a, double y, double slice, double post, out double slope, out double curvature, out double along, out double beta)
+		private static double SideCore(double a, double y, double slice, double post,
+			out double slope, out double along, out double beta, out double s)
 		{
 			y += post;
 			var radius = slice + post;
 			var d2 = math.max(a * a + y * y, 1e-18);
-			var s = math.sqrt(math.max(0, d2 - radius * radius));
-			slope = (radius * a - s * y) / d2;
-			along = (s * a + radius * y) / d2;
+			var invD2 = 1.0 / d2;
+			s = math.sqrt(math.max(0, d2 - radius * radius));
+			slope = (radius * a - s * y) * invD2;
+			along = (s * a + radius * y) * invD2;
 			beta = math.atan2(slope, along);
-			curvature = s > 1e-9 ? along * along / s : 0;
 			return s + radius * beta;
+		}
+
+		internal static double Side(double a, double y, double slice, double post, out double slope, out double curvature, out double along, out double beta)
+		{
+			var result = SideCore(a, y, slice, post, out slope, out along, out beta, out var s);
+			curvature = s > 1e-9 ? along * along / s : 0;
+			return result;
+		}
+
+		private double ExtensionNoCurvature(double depth, double station, double slice, out double slope)
+		{
+			slope = 0;
+			if (depth <= 0 || slice <= 0) return 0;
+			var y = slice - depth;
+			var left = SideCore(station, y, slice, Posts.x, out var l, out _, out _, out _);
+			var right = SideCore(Span - station, y, slice, Posts.y, out var r, out _, out _, out _);
+			slope = l + r;
+			return math.max(0, left + right - Span);
 		}
 
 		private double Extension(double depth, double station, double z, double slice, out double slope, out double curvature, out double along, out double lift)
@@ -313,7 +340,7 @@ namespace VisualPinball.Unity
 			_grip = _damping = _stretch = default;
 			var patch = law.PatchStiffness(load);
 			if (patch <= 0) return;
-			var w = (Radius - ballRadius) * 0.5 * math.sqrt(EA / Tension);
+			var w = (Radius - ballRadius) * (HalfSqrtEAOverT > 0 ? HalfSqrtEAOverT : 0.5 * math.sqrt(EA / Tension));
 			var stiffness = (EA + Tension) * (1 / math.max(Station, w) + 1 / math.max(Span - Station, w));
 			var k = new double2(stiffness, stiffness / 6);
 			_grip = k * patch / (k + patch);
@@ -401,7 +428,7 @@ namespace VisualPinball.Unity
 			var slice = Slice(zm);
 			var mid = start + 0.5 * delta + slice - slice0;
 			var l0 = _length0;
-			var l1 = Extension(start + dent, x, z, slice1, out var g1, out _, out _, out _);
+			var l1 = ExtensionNoCurvature(start + dent, x, slice1, out var g1);
 			var lm = Extension(mid, 0.5 * (Station + x), zm, slice, out var g, out var dg, out var lateral, out var lift);
 			var dl = l1 - l0;
 			var move = new double3(-delta, x - Station, dz);
@@ -410,9 +437,10 @@ namespace VisualPinball.Unity
 			if (norm > 1e-20) gradient += move * ((dl - math.dot(gradient, move)) / norm);
 			var derivative = math.abs(delta) > 1e-9 && travel == 0 && dz == 0 ? (g1 + gradient.x) / delta : 0.5 * dg;
 			var k = Stiffness;
-			var damping = k * 0.05 / (2 * math.PI * 20 * h);
+			var invH = 1.0 / h;
+			var damping = k * DampingCoeff * invH;
 			var pull = Tension + 0.5 * k * (l0 + l1) + damping * dl;
-			var loss = 1.5 * 0.09 / h;
+			var loss = LossCoeff * invH;
 			var midPull = Tension + k * lm;
 			limit = 0.8 * midPull * math.sqrt(g * g + lateral * lateral + lift * lift);
 			var drag = math.max(-1, loss * dent);
