@@ -49,9 +49,13 @@ namespace VisualPinball.Unity
 			if (colliders.Bands.IsCreated && MainComponent.HasUsableGuidedPath) {
 				var offset = float4x4.Translate(new float3(0, 0, ColliderComponent.ZOffset));
 				var frame = math.mul(translateWithinPlayfieldMatrix, math.mul(offset, (float4x4)MainComponent.BakeFrameToLocal));
-				UnifiedBandGeometry.Bake(ref colliders, MainComponent.BakedPath, MainComponent.Thickness * 0.5f,
-					frame, GetColliderInfo());
-				return;
+				// A circular cord only represents a rigid transform. Preserve
+				// authored scale and shear through the regular mesh path.
+				if (UnifiedBandGeometry.SupportsFrame(frame)) {
+					UnifiedBandGeometry.Bake(ref colliders, MainComponent.BakedPath, MainComponent.Thickness * 0.5f,
+						frame, GetColliderInfo());
+					return;
+				}
 			}
 			var colliderGenerator = new RubberColliderGenerator(
 				this,

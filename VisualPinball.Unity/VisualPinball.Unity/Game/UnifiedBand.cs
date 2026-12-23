@@ -62,6 +62,17 @@ namespace VisualPinball.Unity
 			return result > 0 ? result : 0.001 * ea;
 		}
 
+		internal static bool SupportsFrame(in float4x4 frame)
+		{
+			var x = frame.c0.xyz;
+			var y = frame.c1.xyz;
+			var z = frame.c2.xyz;
+			const float tolerance = 1e-4f;
+			return math.abs(math.lengthsq(x) - 1) < tolerance && math.abs(math.lengthsq(y) - 1) < tolerance
+				&& math.abs(math.lengthsq(z) - 1) < tolerance && math.abs(math.dot(x, y)) < tolerance
+				&& math.abs(math.dot(x, z)) < tolerance && math.abs(math.dot(y, z)) < tolerance;
+		}
+
 		internal static void Bake(ref ColliderReference colliders, IReadOnlyList<RubberPathElement> path,
 			float radius, float4x4 matrix, ColliderInfo info)
 		{

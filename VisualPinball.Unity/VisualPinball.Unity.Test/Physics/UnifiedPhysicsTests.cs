@@ -245,6 +245,18 @@ namespace VisualPinball.Unity.Test
 			}
 		}
 
+		[Test]
+		public void GuidedRubberRequiresARigidFrame()
+		{
+			var frame = float4x4.RotateZ(0.7f);
+			frame.c3.xyz = new float3(70, -5, 20);
+			Assert.That(UnifiedBandGeometry.SupportsFrame(frame), Is.True);
+			Assert.That(UnifiedBandGeometry.SupportsFrame(float4x4.Scale(2)), Is.False);
+			Assert.That(UnifiedBandGeometry.SupportsFrame(float4x4.Scale(1, 1, 0.7f)), Is.False);
+			frame.c1 = frame.c0;
+			Assert.That(UnifiedBandGeometry.SupportsFrame(frame), Is.False);
+		}
+
 		private static RubberPathElement[] Capsule(bool curved)
 		{
 			RubberPathElement Span(float x, float y) => new RubberPathElement {
