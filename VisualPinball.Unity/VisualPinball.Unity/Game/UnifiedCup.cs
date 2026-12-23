@@ -87,6 +87,9 @@ namespace VisualPinball.Unity
 
 		internal void Kick(ref BallState ball, float3 launch)
 		{
+			// A scripted second kick uses its direct launch velocity while
+			// the arm is busy. The first ball still has to be released.
+			if (Carried != 0) return;
 			var speed = math.length(launch);
 			var horizontal = math.length(launch.xy);
 			if (horizontal < 1e-5f || speed < 1e-5f) return;
@@ -117,7 +120,10 @@ namespace VisualPinball.Unity
 					lifting.IsFrozen = lifting.OnCupArm = false;
 				}
 				Carried = 0;
-				collision.BallId = 0;
+				// Explicitly created balls may be parked for a later scripted
+				// kick even though the passive switch and hole are disabled.
+				if (!state.Balls.TryGetEntryIndex(collision.BallId, out var parked)
+					|| !state.Balls.GetValueByEntryIndex(parked).IsFrozen) collision.BallId = 0;
 			}
 			if (Carried != 0) {
 				if (!state.Balls.TryGetEntryIndex(Carried, out var entry)) {
@@ -148,7 +154,7 @@ namespace VisualPinball.Unity
 					collision.BallId = collision.LastCapturedBallId = ball.Id;
 				} else {
 					state.InsideOfs.SetOutsideOf(item, ball.Id);
-					if (collision.BallId == ball.Id) collision.BallId = 0;
+					if (collision.BallId == ball.Id && !ball.IsFrozen) collision.BallId = 0;
 				}
 				state.EventQueue.Enqueue(new EventData(now ? EventId.HitEventsHit : EventId.HitEventsUnhit, item, ball.Id, true));
 			}

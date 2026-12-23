@@ -983,6 +983,18 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void MeshRegionRequiresAnOverlappingEdge()
+		{
+			var a = new float3(0, -10, 0);
+			var b = new float3(0, 10, 0);
+			var pad = new TriangleCollider(b, new float3(0, 0, 0), new float3(10, 0, 0), new ColliderInfo { ItemId = 15, ItemType = ItemType.Primitive });
+			Assert.That(PhysicsCycle.SharesEdge(a, b, in pad), Is.True);
+			var slot = new float3(0.2f, 0, 0);
+			Assert.That(PhysicsCycle.SharesEdge(a - slot, b - slot, in pad), Is.False);
+			Assert.That(PhysicsCycle.SharesEdge(b, 2 * b, in pad), Is.False);
+		}
+
+		[Test]
 		public void DisabledCupRestoresFloorAndOpensItsSwitch()
 		{
 			using var rig = new Rig(cup: true);
@@ -1000,6 +1012,24 @@ namespace VisualPinball.Unity.Test
 			rig.Run(2);
 			Assert.That(rig.Context.KickerStates.Ref[10].Collision.HasBall, Is.False);
 			Assert.That(rig.Context.InsideOfs.IsInsideOf(10, 1), Is.False);
+		}
+
+		[Test]
+		public void SecondKickDoesNotStrandTheFirstBall()
+		{
+			using var rig = new Rig(cup: true, gravity: 0);
+			rig.Put(new float3(0, 0, 25 - UnifiedCup.Seat));
+			var first = rig.Ball();
+			var second = new BallState { Id = 2, Velocity = new float3(20, 0, 0) };
+			var k = rig.Context.KickerStates.Ref[10];
+			k.Cup.Kick(ref first, new float3(0, 20, 0));
+			k.Cup.Kick(ref second, second.Velocity);
+			Assert.That(second.IsFrozen, Is.False);
+			Assert.That(k.Cup.Carried, Is.EqualTo(first.Id));
+			rig.Context.KickerStates.Ref[10] = k;
+			rig.Context.BallStates.Ref[1] = first;
+			rig.Run(30);
+			Assert.That(rig.Ball().IsFrozen, Is.False);
 		}
 
 		[Test]
@@ -1103,6 +1133,18 @@ namespace VisualPinball.Unity.Test
 			Assert.That(rig.Context.EventQueue.Ref.TryDequeue(out var hit), Is.True);
 			Assert.That(hit.EventId, Is.EqualTo(EventId.HitEventsHit));
 			Assert.That(rig.Context.EventQueue.Ref.TryDequeue(out _), Is.False);
+		}
+
+		[Test]
+		public void CaptureCancelsOnlyTheCapturedBallsRemainingCrossings()
+		{
+			using var rig = new Rig(sensors: 2, kicker: true, gravity: 0, floor: false);
+			rig.Put(new float3(-11, 0, 25), new float3(250, 0, 0));
+			rig.Run(2);
+			Assert.That(rig.Ball().IsFrozen, Is.True);
+			while (rig.Context.EventQueue.Ref.TryDequeue(out var e)) {
+				Assert.That(e.ItemId, Is.Not.EqualTo(50), "Sensor at x=5 is beyond the parked ball");
+			}
 		}
 
 		[Test]
@@ -1680,7 +1722,9 @@ namespace VisualPinball.Unity.Test
 			rod = rig.Context.PlungerStates.Ref[5];
 			var before = rod.Movement;
 			Assert.That(before.Speed, Is.Not.Zero);
+			rod.Velocity.PullForce = 5;
 			PlungerCommands.Fire(1f, ref rod, true);
+			Assert.That(rod.Velocity.PullForce, Is.Zero);
 			Assert.That(rod.Movement.FireTimer, Is.EqualTo(before.FireTimer));
 			Assert.That(rod.Movement.Position, Is.EqualTo(before.Position));
 			Assert.That(rod.Movement.Speed, Is.EqualTo(before.Speed));

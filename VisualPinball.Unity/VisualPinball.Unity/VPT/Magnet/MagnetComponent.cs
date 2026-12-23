@@ -278,7 +278,7 @@ namespace VisualPinball.Unity
 				FallTime = CoilFallTime / MagnetPhysics.VpxMagnetUpdateMs,
 				PoleRadius = PoleRadius,
 				CoilAxis = axis,
-				GrabRadius = GrabBall && !airCore
+				GrabRadius = GrabBall && profile != MagnetForceProfile.AirCore && profile != MagnetForceProfile.AirCoreWithStop
 					? MagnetType == MagnetType.Cylindrical ? MagnetPhysics.CylindricalContactTolerance : GrabRadius
 					: 0f,
 				CylinderRadius = CylinderRadius,

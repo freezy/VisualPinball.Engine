@@ -137,7 +137,10 @@ namespace VisualPinball.Unity.Editor
 				}
 				if (_forceProfileProperty.enumValueIndex >= (int)MagnetForceProfile.AirCore) {
 					EditorGUILayout.HelpBox("Requires Unified Physics and a static magnet. Place the origin at the winding centre. Local Y points along the bore toward the optional stop. Strength 10 gives the rated 48 V drive. The 32 mm bore includes a liner on both sides.", MessageType.Info);
-					PropertyField(_isKinematicProperty);
+					PropertyField(_isEnabledOnStartProperty);
+					using (new EditorGUI.DisabledScope(Application.isPlaying)) {
+						PropertyField(_isKinematicProperty);
+					}
 					base.OnInspectorGUI();
 					EndEditing();
 					return;
