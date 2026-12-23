@@ -43,7 +43,8 @@ namespace VisualPinball.Unity.Test
 				bool rod = false, bool? sling = null, bool guided = false, float slope = 0, int points = 0, bool curved = false, int fan = 0,
 				bool backstop = false, bool? spinner = null, bool? bumper = null, bool mesh = false, bool selfWired = true, int wire = 0,
 				int sensors = 0, bool kicker = false, bool fallIn = true, bool drop = false, bool blade = false, bool cup = false, bool fallThrough = false,
-				SupportFace support = SupportFace.None, bool sideWall = false, bool recoveryHinge = false, float wallX = 30, bool angledWall = false)
+				SupportFace support = SupportFace.None, bool sideWall = false, bool recoveryHinge = false, float wallX = 30, bool angledWall = false,
+				float kickerX = 0, float targetX = 0)
 			{
 				kicker |= cup;
 				_root.SetActive(false);
@@ -79,8 +80,8 @@ namespace VisualPinball.Unity.Test
 					}
 					if (target || drop || blade) {
 						var info = new ColliderInfo { ItemId = 4, ItemType = ItemType.HitTarget, FireEvents = true };
-						targetId = colliders.Add(new TriangleCollider(new float3(0, -100, 0), new float3(0, 0, 100),
-							new float3(0, 100, 0), info), float4x4.identity);
+						targetId = colliders.Add(new TriangleCollider(new float3(targetX, targetX > 0 ? 100 : -100, 0), new float3(targetX, 0, 100),
+							new float3(targetX, targetX > 0 ? -100 : 100, 0), info), float4x4.identity);
 						if (drop) {
 							Context.DropTargetStates.Ref[4] = new DropTargetState(4,
 								new DropTargetStaticState { Speed = 5, RaiseDelay = 3, UseHitEvent = true },
@@ -144,7 +145,7 @@ namespace VisualPinball.Unity.Test
 					}
 					if (kicker) {
 						var info = new ColliderInfo { ItemId = 10, ItemType = ItemType.Kicker, FireEvents = true };
-						colliders.Add(new CircleCollider(default, 10, 0, 35, info, ColliderType.KickerCircle), float4x4.identity);
+						colliders.Add(new CircleCollider(new float2(kickerX, 0), 10, 0, 35, info, ColliderType.KickerCircle), float4x4.identity);
 						Context.KickerStates.Ref[10] = new KickerState(new KickerStaticState {
 								FallThrough = fallThrough, FallIn = fallIn, LegacyMode = true, PhysicalCup = cup
 							}, default,
@@ -722,6 +723,38 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void RecoveryKeepsTouchingPairApartAtWall()
+		{
+			using var rig = new Rig(gravity: 0, floor: false, bat: 1, sideWall: true, wallX: 110);
+			rig.Put(new float3(45, 0, 25));
+			rig.Run(1);
+			rig.Put(new float3(30, 0, 25));
+			rig.Put(new float3(80, 0, 25), id: 2);
+			rig.Advance(1);
+			Assert.That(rig.Context.PhysicsCycle.UnifiedFailures, Is.Positive);
+			Assert.That(rig.Ball(2).Position.x, Is.LessThanOrEqualTo(85.01));
+			Assert.That(rig.Ball(2).Position.x - rig.Ball().Position.x, Is.GreaterThan(49.95));
+		}
+
+		[Test]
+		public void RecoveryInsideVirtualKickerRequiresAnActualEntry()
+		{
+			using var rig = new Rig(gravity: 0, floor: false, bat: 1, kicker: true, kickerX: 45);
+			rig.Context.DisabledCollisionItems.Ref.Add(10);
+			rig.Put(new float3(45, 0, 25));
+			rig.Run(1);
+			rig.Context.DisabledCollisionItems.Ref.Remove(10);
+			rig.Put(new float3(30, 0, 25));
+			rig.Advance(2);
+			Assert.That(rig.Context.PhysicsCycle.UnifiedFailures, Is.Positive);
+			Assert.That(rig.Ball().IsFrozen, Is.False);
+			Assert.That(rig.Context.KickerStates.Ref[10].Collision.HasBall, Is.False);
+			rig.Put(new float3(56, 0, 25), new float3(-20, 0, 0));
+			rig.Advance(1);
+			Assert.That(rig.Ball().IsFrozen, Is.True);
+		}
+
+		[Test]
 		public void RecoveryCannotPushABallThroughAFrozenNeighbour()
 		{
 			using var rig = new Rig(gravity: 0, floor: false, bat: 1);
@@ -762,10 +795,11 @@ namespace VisualPinball.Unity.Test
 			Assert.That(rig.Ball(2).Position.x - rig.Ball().Position.x, Is.GreaterThan(49.95f));
 		}
 
-		[Test]
-		public void RecoverySplitsMotionAtNewWallImpact()
+		[TestCase(true)]
+		[TestCase(false)]
+		public void RecoverySplitsMotionAtNewSolidImpact(bool target)
 		{
-			using var rig = new Rig(gravity: 0, floor: false, bat: 1, sideWall: true, wallX: 70.2f);
+			using var rig = new Rig(gravity: 0, floor: false, bat: 1, sideWall: !target, wallX: 70.2f, target: target, targetX: 70.2f);
 			rig.Put(new float3(45, 0, 25));
 			rig.Run(1);
 			// The push-out ends at 45. The next 0.2 units of free travel
@@ -773,7 +807,7 @@ namespace VisualPinball.Unity.Test
 			rig.Put(new float3(30, 0, 25), new float3(40, 0, 0));
 			rig.Advance(1);
 			Assert.That(rig.Context.PhysicsCycle.UnifiedFailures, Is.Positive);
-			using var direct = new Rig(gravity: 0, floor: false, bat: 1, sideWall: true, wallX: 70.2f);
+			using var direct = new Rig(gravity: 0, floor: false, bat: 1, sideWall: !target, wallX: 70.2f, target: target, targetX: 70.2f);
 			direct.Put(new float3(45, 0, 25), new float3(40, 0, 0));
 			direct.Run(1);
 			Assert.That(rig.Ball().Position.x, Is.EqualTo(direct.Ball().Position.x).Within(0.001));
