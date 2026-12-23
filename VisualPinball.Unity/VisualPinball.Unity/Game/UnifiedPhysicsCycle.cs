@@ -1070,9 +1070,6 @@ namespace VisualPinball.Unity
 				if (!drop && !colliders.IsKinematic && header.IsTransformed && header.ItemType != ItemType.HitTarget
 					&& header.ItemType != ItemType.Rubber && !contact.Disc && (header.Type == ColliderType.Triangle
 						|| header.Type == ColliderType.Line3D || header.Type == ColliderType.Point)) {
-					contact.Law = UnifiedContactLaw.Create(type, sample.EffectiveRadius * Length,
-						math.max(0, header.Material.Friction), header.Type == ColliderType.Plane && sample.Normal.z < -0.9f,
-						header.Material.UseUnifiedFriction, _unified.Drives.FlipperRubberModulus, _unified.Drives.FlipperRubberDamping);
 					_unified.Mesh.Add(contact);
 					continue;
 				}
