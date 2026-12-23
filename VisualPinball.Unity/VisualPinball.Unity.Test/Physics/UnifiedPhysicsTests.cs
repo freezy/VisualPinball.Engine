@@ -3456,6 +3456,164 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void WireAdvanceAndProbeMatchReference()
+		{
+			// 1. Verify UnifiedHinge.Advance (SwitchWire=true fast sliding bound, 2D normalLoad,
+			// SinCosSinc, Halley Cbrt) against an independent reference using UnifiedPin.Evaluate directly.
+			const double wirePivot = 0.0005, wireMu = 0.3;
+			var axis = new float3(1, 0, 0);
+			var lane = new float3(0, 1, 0);
+			var zAxis = math.cross((double3)lane, (double3)axis);
+			var g = new double3(0.3, 1.15, -9.81);
+			var vpeG = (float3)(g / (UnifiedContactLaw.Speed / 0.01));
+			double mass = 0.0018, inertia = 3.8e-7;
+			var first = new double2(3.2e-5, 1.2e-5);
+			var peak = new double2(0.032, 0.025);
+			var full = 0.28;
+			math.sincos(full, out var fullSn, out var fullCs);
+			var gSlope = new double2(first.y * (fullCs - 1) - first.x * fullSn, first.x * (fullCs - 1) + first.y * fullSn) / full;
+			var preload = 0.02 * peak.x;
+			var spring0 = (0.03 * (peak.x * fullCs + peak.y * fullSn) - preload) / full;
+
+			var cases = new (float angle, float rate, float dt)[] {
+				(0.18f, -0.35f, 0.02f),  // fast return stroke (sliding bypass)
+				(0.10f, 0.12f, 0.02f),   // depressing stroke
+				(0.001f, -0.25f, 0.02f), // hitting Angle=0 stop & recovering impact speed
+				(0.278f, 0.25f, 0.02f),  // hitting Angle=Full stop
+				(0.05f, 0.0005f, 0.005f),// slow sticking regime
+				(0f, 0f, 0.02f),         // idle at rest early return
+			};
+
+			foreach (var (initAngle, initRate, dt) in cases) {
+				using var rigFast = new Rig(unified: true);
+				using var rigRef = new Rig(unified: true);
+				ref var stFast = ref rigFast.Context.UpdateState();
+				ref var stRef = ref rigRef.Context.UpdateState();
+				stFast.Env.Gravity = vpeG;
+				stRef.Env.Gravity = vpeG;
+
+				var fast = new UnifiedHinge();
+				fast.BuildWire(axis, lane, mass, first, inertia, peak, full);
+				float aFast = initAngle, rFast = initRate;
+				float aRef = initAngle, rRef = initRate;
+				var pinRef = default(UnifiedPin);
+				var gy = math.dot(g, (double3)lane);
+				var gz = math.dot(g, zAxis);
+
+				for (var step = 0; step < 8; step++) {
+					fast.Advance(ref stFast, 9, ref aFast, ref rFast, 0f, (float)full, dt, g);
+
+					var start = (double)rRef * 100;
+					var h = dt * 0.01;
+					var next = start;
+					if (!(start == 0 && aRef == 0)) {
+						for (var i = 0; i < 8; i++) {
+							var omega = 0.5 * (start + next);
+							var da = h * omega;
+							math.sincos(aRef + 0.5 * da, out var sin, out var cos);
+							var along = first.x * cos + first.y * sin;
+							var up = first.y * cos - first.x * sin;
+							var loadForce = mass * g + omega * omega * (along * (double3)lane + up * zAxis);
+							var normalLoad = math.length(math.cross(loadForce, axis));
+							var drag = pinRef.Evaluate(da, h, normalLoad, out var bearing, out var pinSlope, inertia, wirePivot, wireMu);
+							var spring = spring0 + gy * gSlope.x - gz * gSlope.y;
+							var blade = preload + gy * first.y - gz * first.x + spring * (aRef + 0.5 * da);
+							var slope = 0.5 * h * h * (0.5 * (spring + gy * along + gz * up) + pinSlope);
+							var res = inertia * (start - next) + h * (drag - blade + gy * up - gz * along);
+							if (math.abs(res) < 1e-13 || i == 7) {
+								pinRef = bearing;
+								break;
+							}
+							next += res / (inertia + slope);
+						}
+						var prevA = aRef;
+						aRef += (float)(0.5 * h * (start + next));
+						if (aRef < 0 || aRef > (float)full) {
+							var high = aRef > (float)full;
+							aRef = high ? (float)full : 0f;
+							if (high ? next > 0 : next < 0) {
+								if (!high) {
+									var acc = (next - start) / h;
+									next = -math.sqrt(math.max(0, start * start - 2 * prevA * acc));
+								}
+								var spd = math.abs(next) * 0.005;
+								var rest = UnifiedWire.Restitution(spd);
+								next = math.abs(next) < 0.1 || start == 0 ? 0 : -next * rest;
+								if (!high && 2 * next * inertia <= 0.0002 * preload) next = 0;
+								pinRef = default;
+							}
+						}
+						rRef = (float)(next * 0.01);
+					}
+
+					Assert.That(aFast, Is.EqualTo(aRef).Within(1e-6f));
+					Assert.That(rFast, Is.EqualTo(rRef).Within(1e-6f));
+					Assert.That(fast.Pin.Sliding, Is.EqualTo(pinRef.Sliding));
+					Assert.That(fast.Pin.Stiffness, Is.EqualTo(pinRef.Stiffness).Within(1e-6 * math.max(1, pinRef.Stiffness)));
+					Assert.That(fast.Pin.Stretch, Is.EqualTo(pinRef.Stretch).Within(1e-6 * math.max(1e-6, math.abs(pinRef.Stretch))));
+				}
+			}
+
+			// 2. Verify Drop(angle), Restitution(speed), and ProbeGeometry/FinishProbe across shapes A-D
+			var stopTable = new[] {
+				0.579223932028, 0.516391014608, 0.451613456432, 0.386926962126,
+				0.324478843821, 0.266258295333, 0.213845843782, 0.168246470822,
+				0.129841527416, 0.0984542318724, 0.0734911602585, 0.054110491328
+			};
+			foreach (var spd in new[] { 0.0, 0.001, 0.05, 0.5, 5.0 }) {
+				var u = math.clamp(math.log(math.max(1, spd * 1e4)) / math.log(3.0), 0, 11);
+				var idx = math.min((int)u, 10);
+				var expectedRest = math.lerp(stopTable[idx], stopTable[idx + 1], u - idx);
+				Assert.That(UnifiedWire.Restitution(spd), Is.EqualTo(expectedRest).Within(1e-12));
+			}
+
+			foreach (var shape in new[] { TriggerShape.TriggerWireA, TriggerShape.TriggerWireB, TriggerShape.TriggerWireC, TriggerShape.TriggerWireD }) {
+				using var rig = new Rig(unified: true, wire: shape);
+				var wire = rig.Context.PhysicsCycle.Wires[9];
+				Assert.That(wire.Drop(0), Is.EqualTo(0));
+				Assert.That(wire.Drop(0.15), Is.EqualTo(wire.Peak.y * (1 - math.cos(0.15)) + wire.Peak.x * math.sin(0.15)).Within(1e-15));
+
+				// Ball touching peak at Angle=0, blocked at Angle=Full, near-miss dt shortening, and far rejection
+				var ballTouch = new BallState { Id = 1, Position = new float3(0, 0, 25f), Velocity = new float3(0, 20f, 0), Radius = 25f };
+				var ballApproach = new BallState { Id = 2, Position = new float3(0, -40f, 25f), Velocity = new float3(0, 50f, 0), Radius = 25f };
+				var ballFar = new BallState { Id = 3, Position = new float3(0, 200f, 25f), Velocity = new float3(0, 0, 0), Radius = 25f };
+
+				wire.Angle = 0f;
+				var dtTouch = 0.02f;
+				Assert.That(wire.ProbeGeometry(in ballTouch, ref dtTouch, out var hit0), Is.True);
+				Assert.That(dtTouch, Is.EqualTo(0.005f));
+				var cSplit = new UnifiedContact { A = 0, B = -1, BallId = 1, ColliderId = 0, ItemId = 9 };
+				wire.FinishProbe(25 * UnifiedContactLaw.Length, in hit0, ref cSplit);
+				Assert.That(cSplit.Wire && cSplit.Hinge, Is.True);
+				Assert.That(cSplit.Depth, Is.GreaterThan(0));
+				Assert.That(cSplit.Law.Hertz, Is.GreaterThan(0));
+				Assert.That(cSplit.InverseDriveMass, Is.GreaterThan(0));
+				Assert.That(math.length(cSplit.Normal), Is.EqualTo(1.0).Within(1e-12));
+
+				// At Angle=Full with ball pushing downward (torque > 0), wire must be blocked (InverseDriveMass == 0)
+				wire.Angle = wire.Full;
+				wire.Rate = 0f;
+				var dtFull = 0.02f;
+				var ballOver = new BallState { Id = 1, Position = new float3(0, 0, 20f), Velocity = new float3(0, 0, -10f), Radius = 25f };
+				if (wire.ProbeGeometry(in ballOver, ref dtFull, out var hitFull)) {
+					var cFull = new UnifiedContact { A = 0, B = -1, BallId = 1, ColliderId = 0, ItemId = 9 };
+					wire.FinishProbe(25 * UnifiedContactLaw.Length, in hitFull, ref cFull);
+					Assert.That(cFull.InverseDriveMass, Is.EqualTo(0));
+				}
+
+				// Approaching ball outside contact gap shortens dt without returning a contact
+				wire.Angle = 0f;
+				var dtApproach = 1.0f;
+				Assert.That(wire.ProbeGeometry(in ballApproach, ref dtApproach, out _), Is.False);
+				Assert.That(dtApproach, Is.LessThan(1.0f));
+
+				var dtFar = 0.02f;
+				Assert.That(wire.ProbeGeometry(in ballFar, ref dtFar, out _), Is.False);
+				Assert.That(dtFar, Is.EqualTo(0.02f));
+			}
+		}
+
+		[Test]
 		public void BackedRubberEnergyMatchesForce()
 		{
 			var law = UnifiedContactLaw.Create(ItemType.Flipper, 25 * UnifiedContactLaw.Length);
