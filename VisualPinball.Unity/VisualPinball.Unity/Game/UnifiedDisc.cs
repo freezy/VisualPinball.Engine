@@ -27,14 +27,23 @@ namespace VisualPinball.Unity
 		private const double Friction = 0.02, Sliding = 0.85 * Friction;
 		private const double Shaft = 0.003175;
 		private const double Torsion = 79e9 * 0.5 * math.PI * Shaft * Shaft * Shaft * Shaft / 0.030;
-		private double _rated, _up, _down, _drag, _coast, _torque;
+		private const double InvTorsion = 1.0 / Torsion;
+		private double _rated, _up, _down, _drag, _coast, _torque, _shaftDrag;
 		private double _scale, _angle;
 		private UnifiedPin _shaft;
 		[MarshalAs(UnmanagedType.U1)]
 		private bool _freewheel;
 		internal double Rate, Inertia, Radius;
 		internal bool Ready => Inertia > 0;
+		internal UnifiedPin ShaftPin => _shaft;
 		internal double Drive, Damping;
+
+		internal struct ProbeHit
+		{
+			internal float3 Point, Normal;
+			internal double Depth, IncomingSpeed, EffectiveRadius;
+			internal bool RimBlend;
+		}
 
 		private void Derive(double radius, double rated, double up, double down)
 		{
@@ -45,6 +54,7 @@ namespace VisualPinball.Unity
 			var plate = 0.5 * 7850 * math.PI * 0.003175 * radius * radius * radius * radius;
 			var inferred = Sliding * down / (0.95 * rated);
 			Inertia = math.max(plate, inferred);
+			_shaftDrag = 0.4 * math.sqrt(Torsion * Inertia);
 			_drag = 3 * Inertia / up;
 			_torque = _drag * rated + Sliding;
 			_coast = 0;
@@ -89,7 +99,7 @@ namespace VisualPinball.Unity
 		internal static bool OnFace(in TurntableState table, float3 p) => table.Radius > 0
 			&& math.abs(p.z - table.Height) < 0.01f && math.distancesq(p.xy, table.Position) <= table.Radius * table.Radius;
 
-		internal static void Attach(in TurntableState table, int id, float3 point, double radius, ref UnifiedContact c)
+		internal static void Attach(in TurntableState table, int id, float3 point, in UnifiedContactLaw law, ref UnifiedContact c)
 		{
 			c.Disc = true;
 			c.ItemId = id;
@@ -98,33 +108,43 @@ namespace VisualPinball.Unity
 			c.Lever = new double3(-r.y, r.x, 0) * Length;
 			c.StartOmega = table.Disc.Rate;
 			c.InverseDriveMass = 1 / table.Disc.Inertia;
-			c.Law = UnifiedContactLaw.Turntable(radius);
+			c.Law = law;
 		}
 
-		internal static bool Probe(in TurntableState table, int id, in BallState ball, float dt, ref UnifiedContact c)
+		internal static bool ProbeGeometry(in TurntableState table, in BallState ball, float dt, out ProbeHit hit)
 		{
 			var delta = ball.Position.xy - table.Position;
+			var deltaSq = math.lengthsq(delta);
 			var outer = table.Radius + ball.Radius + dt * math.length(ball.Velocity.xy);
-			if (math.lengthsq(delta) > outer * outer) return false;
-			var r = math.length(delta);
-			var radial = math.normalizesafe(delta, new float2(1, 0));
+			if (deltaSq > outer * outer) {
+				hit = default;
+				return false;
+			}
+			var r = math.sqrt(deltaSq);
+			var radial = r > 1e-19f ? delta / r : new float2(1, 0);
 			var top = table.Height;
 			var bottom = top - (float)(Shaft / Length);
 			var z = ball.Position.z;
 			var point = new float3(table.Position + radial * math.min(r, table.Radius), math.clamp(z, bottom, top));
-			var distance = math.distance(ball.Position, point);
-			var n = math.normalizesafe(ball.Position - point, new float3(0, 0, 1));
-			var radius = ball.Radius * Length;
-			if (r > table.Radius && (z > top || z < bottom)) {
-				var angle = math.acos(math.min(1, math.max(math.abs(n.z), math.length(n.xy))));
-				var blend = math.saturate((math.degrees(angle) - 5) / 10);
-				radius /= math.sqrt(1 + blend * radius / 0.001);
-			}
-			c.Normal = n;
-			c.Depth = (ball.Radius - distance) * Length;
-			c.IncomingSpeed = -math.dot(ball.Velocity, n);
-			Attach(in table, id, point, radius, ref c);
+			var diff = ball.Position - point;
+			var distance = math.length(diff);
+			var n = distance > 1e-19f ? diff / distance : new float3(0, 0, 1);
+			hit = new ProbeHit {
+				Point = point,
+				Normal = n,
+				Depth = (ball.Radius - distance) * Length,
+				IncomingSpeed = -math.dot(ball.Velocity, n),
+				EffectiveRadius = ball.Radius * Length,
+				RimBlend = r > table.Radius && (z > top || z < bottom)
+			};
 			return true;
+		}
+
+		internal static double RimEffectiveRadius(double radius, float3 n)
+		{
+			var angle = math.acos(math.min(1, math.max(math.abs(n.z), math.length(n.xy))));
+			var blend = math.saturate((math.degrees(angle) - 5) / 10);
+			return radius / math.sqrt(1 + blend * radius / 0.001);
 		}
 
 		internal double Evaluate(double end, double h, out UnifiedPin pin, out double tangent)
@@ -135,25 +155,38 @@ namespace VisualPinball.Unity
 				return 0;
 			}
 			var move = 0.5 * h * (Rate + end);
-			var torque = _shaft.Spring(move, h, Torsion, Inertia, Friction, out pin, out var slope);
+			var start = _shaft.Stretch * math.min(1, _shaft.Stiffness * InvTorsion);
+			var limit = _shaft.Sliding ? Sliding : Friction;
+			var torque = UnifiedPin.SpringPrepared(move, 1.0 / h, Torsion, _shaftDrag, start, limit, out pin, out var slope);
 			tangent = 0.5 * h * (Damping + h * slope);
 			return h * (Drive + torque) - Damping * move;
 		}
 
+		// The free-step residual is piecewise-linear and strictly decreasing in end (constant
+		// Torsion, _shaftDrag, Inertia, Damping and Drive), so its root is exact in closed form.
 		internal static void Free(ref TurntableState table, double h)
 		{
 			ref var disc = ref table.Disc;
 			if (disc.Rate == 0 && disc.Drive == 0 && disc._shaft.Stretch == 0) return;
-			var end = disc.Rate;
-			for (var i = 0; i < 5; i++) {
-				var impulse = disc.Evaluate(end, h, out var pin, out var slope);
-				var residual = disc.Inertia * (disc.Rate - end) + impulse;
-				if (math.abs(residual) < 1e-14 || i == 4) {
-					Accept(ref table, end, in pin, h);
-					return;
-				}
-				end += residual / (disc.Inertia + slope);
+			var start = disc._shaft.Stretch * math.min(1, disc._shaft.Stiffness * InvTorsion);
+			var limit = disc._shaft.Sliding ? Sliding : Friction;
+			var slope = 0.5 * Torsion + disc._shaftDrag / h;
+			var halfHDamp = 0.5 * h * disc.Damping;
+			var halfHSlope = 0.5 * h * h * slope;
+			var aStick = disc.Inertia + halfHDamp + halfHSlope;
+			var end = ((disc.Inertia - halfHDamp - halfHSlope) * disc.Rate + h * (disc.Drive - Torsion * start)) / aStick;
+			var move = 0.5 * h * (disc.Rate + end);
+			var trial = -Torsion * start - slope * move;
+			UnifiedPin pin;
+			if (math.abs(trial) <= limit) {
+				pin = new UnifiedPin { Stiffness = Torsion, Sliding = false, Stretch = start + move };
+			} else {
+				var torque = trial > limit ? limit : -limit;
+				var aSlide = disc.Inertia + halfHDamp;
+				end = ((disc.Inertia - halfHDamp) * disc.Rate + h * (disc.Drive + torque)) / aSlide;
+				pin = new UnifiedPin { Stiffness = Torsion, Sliding = true, Stretch = start + (-torque - Torsion * start) / slope };
 			}
+			Accept(ref table, end, in pin, h);
 		}
 
 		internal static void Accept(ref TurntableState table, double end, in UnifiedPin pin, double h)

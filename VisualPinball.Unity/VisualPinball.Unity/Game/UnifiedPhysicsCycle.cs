@@ -62,12 +62,15 @@ namespace VisualPinball.Unity
 		internal NativeList<int> MovingCaps;
 		internal NativeList<int2> MovingJets;
 		internal NativeList<int2> Discs;
+		internal NativeList<int2> RaisedDiscs;
 		internal NativeList<int2> Gates;
 		internal NativeList<int2> Spinners;
 		internal NativeList<int2> ReleasingRods;
 		internal UnifiedPlunger.BoreCache PlungerBore;
 		internal float HingeLawRadius;
 		internal UnifiedContactLaw HingeLaw;
+		internal float TurntableLawRadius;
+		internal UnifiedContactLaw TurntableLaw;
 		internal NativeList<int> MovingDrops;
 		internal NativeList<int> LoadedBlades;
 		internal UnifiedZones Zones;
@@ -100,12 +103,15 @@ namespace VisualPinball.Unity
 			MovingWires = new NativeList<int>(4, allocator);
 			MovingJets = new NativeList<int2>(4, allocator);
 			Discs = new NativeList<int2>(2, allocator);
+			RaisedDiscs = new NativeList<int2>(2, allocator);
 			Gates = new NativeList<int2>(4, allocator);
 			Spinners = new NativeList<int2>(4, allocator);
 			ReleasingRods = new NativeList<int2>(2, allocator);
 			PlungerBore = default;
 			HingeLawRadius = 0;
 			HingeLaw = default;
+			TurntableLawRadius = 0;
+			TurntableLaw = default;
 			MovingCaps = new NativeList<int>(4, allocator);
 			MovingDrops = new NativeList<int>(4, allocator);
 			LoadedBlades = new NativeList<int>(4, allocator);
@@ -137,6 +143,7 @@ namespace VisualPinball.Unity
 			if (MovingWires.IsCreated) MovingWires.Dispose();
 			if (MovingJets.IsCreated) MovingJets.Dispose();
 			if (Discs.IsCreated) Discs.Dispose();
+			if (RaisedDiscs.IsCreated) RaisedDiscs.Dispose();
 			if (Gates.IsCreated) Gates.Dispose();
 			if (Spinners.IsCreated) Spinners.Dispose();
 			if (ReleasingRods.IsCreated) ReleasingRods.Dispose();
@@ -164,6 +171,8 @@ namespace VisualPinball.Unity
 		private static readonly ProfilerMarker PerfMarkerUnifiedBumperAdvance = new("Unified.Bumper.Advance");
 		private static readonly ProfilerMarker PerfMarkerUnifiedHingeCollect = new("Unified.Hinge.Collect");
 		private static readonly ProfilerMarker PerfMarkerUnifiedHingeAdvance = new("Unified.Hinge.Advance");
+		private static readonly ProfilerMarker PerfMarkerUnifiedDiscCollect = new("Unified.Disc.Collect");
+		private static readonly ProfilerMarker PerfMarkerUnifiedDiscFree = new("Unified.Disc.Free");
 		private static readonly ProfilerMarker PerfMarkerUnifiedPublish = new("Unified.PublishContacts");
 
 		private UnifiedWorkspace _unified;
@@ -232,12 +241,17 @@ namespace VisualPinball.Unity
 				}
 			}
 			_unified.Discs.Clear();
+			_unified.RaisedDiscs.Clear();
 			if (!state.TurntableStates.IsEmpty) {
 				using var discs = state.TurntableStates.GetEnumerator();
 				while (discs.MoveNext()) {
 					var id = discs.Current.Key;
-					if (discs.Current.Value.Radius > 0 && state.TurntableStates.TryGetEntryIndex(id, out var entry))
-						_unified.Discs.Add(new int2(id, entry));
+					ref var tt = ref discs.Current.Value;
+					if (tt.Radius > 0 && state.TurntableStates.TryGetEntryIndex(id, out var entry)) {
+						var pair = new int2(id, entry);
+						_unified.Discs.Add(pair);
+						if (tt.Height >= 0.01f) _unified.RaisedDiscs.Add(pair);
+					}
 				}
 			}
 			_unified.Gates.Clear();
@@ -360,7 +374,7 @@ namespace VisualPinball.Unity
 					var sweepDt = dt;
 					var hasCoils = _unified.Newton.Iron.Coils.IsCreated && _unified.Newton.Iron.Coils.Length > 0;
 					var hasKinematic = state.KinematicColliders.Length != 0;
-					var hasDiscs = _unified.Discs.Length > 0;
+					var hasDiscs = _unified.RaisedDiscs.Length > 0;
 					var hasCups = cups.Length > 0;
 					var ironActive = _unified.Newton.Iron.Active;
 					for (var i = 0; i < bodies.Length; i++) {
@@ -775,10 +789,15 @@ namespace VisualPinball.Unity
 					}
 				}
 			}
-			for (var j = 0; j < _unified.Discs.Length; j++) {
-				var disc = _unified.Discs[j];
-				ref var table = ref state.TurntableStates.GetValueByEntryIndex(disc.y);
-				if (!Predicted(disc.x, 0)) UnifiedDisc.Free(ref table, dt * 0.01);
+			if (_unified.Discs.Length > 0) {
+				using (PerfMarkerUnifiedDiscFree.Auto()) {
+					var hasDrivePredictions = _unified.Newton.Drives.Length > 0;
+					for (var j = 0; j < _unified.Discs.Length; j++) {
+						var disc = _unified.Discs[j];
+						ref var table = ref state.TurntableStates.GetValueByEntryIndex(disc.y);
+						if (!hasDrivePredictions || !Predicted(disc.x, 0)) UnifiedDisc.Free(ref table, dt * 0.01);
+					}
+				}
 			}
 			CommitDrives(ref state, dt * 0.01);
 			if (_unified.MovingJets.Length > 0) {
@@ -1141,7 +1160,11 @@ namespace VisualPinball.Unity
 						var disc = _unified.Discs[j];
 						ref var table = ref state.TurntableStates.GetValueByEntryIndex(disc.y);
 						if (!UnifiedDisc.OnFace(in table, face)) continue;
-						UnifiedDisc.Attach(in table, disc.x, face, ball.Radius * Length, ref contact);
+						if (_unified.TurntableLawRadius != ball.Radius) {
+							_unified.TurntableLawRadius = ball.Radius;
+							_unified.TurntableLaw = UnifiedContactLaw.Turntable(ball.Radius * Length);
+						}
+						UnifiedDisc.Attach(in table, disc.x, face, in _unified.TurntableLaw, ref contact);
 						break;
 					}
 				}
@@ -1209,10 +1232,10 @@ namespace VisualPinball.Unity
 
 		private void CollectRaisedDiscs(ref PhysicsState state, in BallState ball, int index, ref float dt)
 		{
-			for (var j = 0; j < _unified.Discs.Length; j++) {
-				var disc = _unified.Discs[j];
+			using var marker = PerfMarkerUnifiedDiscCollect.Auto();
+			for (var j = 0; j < _unified.RaisedDiscs.Length; j++) {
+				var disc = _unified.RaisedDiscs[j];
 				ref var table = ref state.TurntableStates.GetValueByEntryIndex(disc.y);
-				if (table.Height < 0.01f) continue;
 				var id = disc.x;
 				var onFace = false;
 				for (var i = _unified.Current.Length - 1; i >= 0; i--) {
@@ -1224,13 +1247,34 @@ namespace VisualPinball.Unity
 					}
 				}
 				if (onFace) continue;
-				var c = new UnifiedContact { A = index, B = -1, BallId = ball.Id, ColliderId = -1 };
-				if (!UnifiedDisc.Probe(in table, id, in ball, dt, ref c)) continue;
+				if (!UnifiedDisc.ProbeGeometry(in table, in ball, dt, out var hit)) continue;
+				var surfaceVelocity = double3.zero;
+				var incoming = hit.IncomingSpeed;
 				if (table.IsKinematic) {
-					c.SurfaceVelocity = (double3)state.GetKinematicVelocityAt(id, ball.Position) * Speed;
-					c.IncomingSpeed += math.dot(c.SurfaceVelocity, c.Normal) / Speed;
+					surfaceVelocity = (double3)state.GetKinematicVelocityAt(id, ball.Position) * Speed;
+					incoming += math.dot(surfaceVelocity, hit.Normal) / Speed;
 				}
-				if (Near(ref c, ItemType.Playfield, ref dt)) AddContact(ref c);
+				var gap = (float)(-hit.Depth / Length);
+				var speed = (float)incoming;
+				if (!Near(gap, speed, ref dt)) continue;
+				if (math.abs(speed) > 0.25f || gap < -0.03f) dt = math.min(dt, 0.0025f);
+				UnifiedContactLaw law;
+				if (hit.RimBlend) {
+					law = UnifiedContactLaw.Turntable(UnifiedDisc.RimEffectiveRadius(hit.EffectiveRadius, hit.Normal));
+				} else {
+					if (_unified.TurntableLawRadius != ball.Radius) {
+						_unified.TurntableLawRadius = ball.Radius;
+						_unified.TurntableLaw = UnifiedContactLaw.Turntable(ball.Radius * Length);
+					}
+					law = _unified.TurntableLaw;
+				}
+				var c = new UnifiedContact {
+					A = index, B = -1, BallId = ball.Id, ColliderId = -1,
+					Normal = hit.Normal, Depth = hit.Depth, IncomingSpeed = incoming,
+					SurfaceVelocity = surfaceVelocity
+				};
+				UnifiedDisc.Attach(in table, id, hit.Point, in law, ref c);
+				AddContact(ref c);
 			}
 		}
 
