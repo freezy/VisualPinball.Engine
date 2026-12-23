@@ -1206,6 +1206,47 @@ namespace VisualPinball.Unity.Test
 			Assert.That(math.abs(rest.AngleSpeed), Is.LessThan(0.0001));
 		}
 
+		[Test]
+		public void FlipperSettledFastPathsWakeAndRespectLowVoltage()
+		{
+			// Settle at EOS, then settle on rest pad, then re-energize and hit with ball.
+			using (var rig = new Rig(bat: 1)) {
+				Power(rig, true);
+				rig.Run(350);
+				var held = rig.Context.FlipperStates.Ref[3].Movement;
+				Assert.That(math.degrees(held.Angle), Is.EqualTo(41.5).Within(0.5));
+				Assert.That(math.abs(held.AngleSpeed), Is.LessThan(1e-3));
+
+				Power(rig, false);
+				rig.Run(500);
+				var settled = rig.Context.FlipperStates.Ref[3].Movement;
+				Assert.That(settled.Angle, Is.LessThan(0f));
+				Assert.That(math.abs(settled.AngleSpeed), Is.LessThan(1e-4));
+
+				// Re-energizing from settled rest pad must wake up and launch.
+				Power(rig, true);
+				rig.Run(25);
+				Assert.That(rig.Context.FlipperStates.Ref[3].Movement.Angle, Is.GreaterThan(0.5f));
+
+				// Drop back to settled rest, then strike the settled bat with a ball.
+				Power(rig, false);
+				rig.Run(500);
+				rig.Put(new float3(42, -95, 25), new float3(-40, 0, 0));
+				rig.Run(40);
+				Assert.That(rig.Ball().Velocity.x, Is.GreaterThan(0f));
+			}
+
+			// Low voltage too weak to hold EOS must fall back instead of pinning.
+			using (var rig = new Rig(bat: 1)) {
+				var settings = UnifiedDriveSettings.Default;
+				settings.FlipperVoltage = 5f;
+				rig.Context.PhysicsCycle.SetUnifiedDrives(settings);
+				Power(rig, true);
+				rig.Run(300);
+				Assert.That(math.degrees(rig.Context.FlipperStates.Ref[3].Movement.Angle), Is.LessThan(35.0));
+			}
+		}
+
 		[TestCase(1)]
 		[TestCase(-1)]
 		public void LinkageMatchesBatGroup(int side)

@@ -140,6 +140,7 @@ namespace VisualPinball.Unity
 		private static readonly ProfilerMarker PerfMarkerUnifiedCollect = new("Unified.CollectSurfaces");
 		private static readonly ProfilerMarker PerfMarkerUnifiedBroadPhase = new("Unified.BroadPhase");
 		private static readonly ProfilerMarker PerfMarkerUnifiedNewton = new("Unified.Newton.Solve");
+		private static readonly ProfilerMarker PerfMarkerUnifiedFlipperAdvance = new("Unified.Flipper.Advance");
 		private static readonly ProfilerMarker PerfMarkerUnifiedPublish = new("Unified.PublishContacts");
 
 		private UnifiedWorkspace _unified;
@@ -691,9 +692,13 @@ namespace VisualPinball.Unity
 			var slings = _unified.Slings;
 			// Only a bat near a ball can shorten the table step. Advance
 			// distant coils locally without repeating all broad-phase queries.
-			for (var i = 0; i < flippers.Length; i++) {
-				ref var drive = ref flippers.GetElementAsRef(i);
-				if (!Predicted(drive.Id, 0)) drive.Advance(ref state, dt * 0.01);
+			if (flippers.Length > 0) {
+				using (PerfMarkerUnifiedFlipperAdvance.Auto()) {
+					for (var i = 0; i < flippers.Length; i++) {
+						ref var drive = ref flippers.GetElementAsRef(i);
+						if (!Predicted(drive.Id, 0)) drive.Advance(ref state, dt * 0.01);
+					}
+				}
 			}
 			if (releasing) {
 				using var rods = state.PlungerStates.GetEnumerator();
@@ -1007,7 +1012,10 @@ namespace VisualPinball.Unity
 						dt = math.min(dt, 0.02f);
 						for (var j = 0; j < _unified.Flippers.Length; j++) {
 							ref var drive = ref _unified.Flippers.GetElementAsRef(j);
-							if (drive.Id == header.ItemId) contact.InverseDriveMass = drive.InverseInertia;
+							if (drive.Id == header.ItemId) {
+								contact.InverseDriveMass = drive.InverseInertia;
+								break;
+							}
 						}
 					}
 				}
