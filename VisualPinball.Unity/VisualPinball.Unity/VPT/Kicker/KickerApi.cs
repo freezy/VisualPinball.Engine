@@ -136,6 +136,7 @@ namespace VisualPinball.Unity
 
 				if (kickerState.UnifiedZone && !kickerState.Collision.HasBall) {
 					if (kickerState.Cup.Active) {
+						if (state.DisabledCollisionItems.Contains(kickerId)) return;
 						ball.Position = kickerState.Cup.Center + new float3(0, 0, ball.Radius - UnifiedCup.Seat);
 						ball.IsFrozen = false;
 						ball.Velocity = ball.OldVelocity = ball.AngularMomentum = default;
@@ -282,7 +283,9 @@ namespace VisualPinball.Unity
 
 				ballData.IsFrozen = false;
 				ballData.AngularMomentum = float3.zero;
-				if (kickerState.Cup.Active) kickerState.Cup.Kick(ref ballData, ballData.Velocity);
+				if (kickerState.Cup.Active && !state.DisabledCollisionItems.Contains(kickerId)) {
+					kickerState.Cup.Kick(ref ballData, ballData.Velocity);
+				}
 
 				// update collision event
 				ref var collEvent = ref ballData.CollisionEvent;
@@ -385,8 +388,9 @@ namespace VisualPinball.Unity
 				Hit?.Invoke(this, new HitEventArgs(ballId));
 				Switch?.Invoke(this, new SwitchEventArgs(true, ballId));
 				OnSwitch(true);
-				// check if ball is destroyed
-				if (PhysicsEngine.TryGetEventBallState(ballId, out var ballState)) {
+				// A physical cup closes its switch while the ball still rolls.
+				// Only parked balls move into the kicker's local frame.
+				if (PhysicsEngine.TryGetEventBallState(ballId, out var ballState) && ballState.HasFixedTransform) {
 					ballComponent.Move(ballState); // do the last update, since frozen balls don't get updated
 					ballTransform.SetParent(MainComponent.transform, true);
 					_capturedBallTransform = ballTransform;

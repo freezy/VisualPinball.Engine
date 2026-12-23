@@ -27,7 +27,7 @@ namespace VisualPinball.Unity
 			using var enumerator = state.Balls.GetEnumerator();
 			while (enumerator.MoveNext()) {
 				ref var ball = ref enumerator.Current.Value;
-				if (ball.IsFrozen) {
+				if (ball.HasFixedTransform) {
 					continue;
 				}
 				ballComponents[ball.Id].Move(ball);
