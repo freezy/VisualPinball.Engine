@@ -41,6 +41,11 @@ namespace VisualPinball.Unity
 		public int Contacts;
 		/// <summary>Octree objects visited (bounds tests) by the static and kinematic broad phases.</summary>
 		public int BroadPhaseVisits;
+		/// <summary>Largest set of pressed regions on one mesh in a single contact solve.</summary>
+		public int MaxMeshFaces;
+		public int MaxMeshItemId;
+		public int MaxMeshColliderId;
+		public float3 MaxMeshBallPosition;
 		/// <summary>Most collider hit tests one ball needed in one iteration.</summary>
 		public int MaxBallHitTests;
 		public int MaxBallId;

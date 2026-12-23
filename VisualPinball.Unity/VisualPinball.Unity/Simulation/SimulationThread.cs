@@ -45,8 +45,8 @@ namespace VisualPinball.Unity.Simulation
 		/// of physics at 4-5x). Dropping only shortens the timetable; the simulation
 		/// clock itself is not advanced, so dropping never pushes it ahead of Unity's
 		/// scaled clock. If Unity time got ahead during the stall, the regular main-thread
-		/// clock sync in <see cref="SimulationTick"/> brings the simulation clock up
-		/// and physics steps to it, bounded by <c>PhysicsConstants.MaxSubSteps</c>.
+		/// clock sync in <see cref="SimulationTick"/> catches up in short batches
+		/// with inputs, outputs and snapshots serviced between them.
 		/// The bound is generous enough to absorb frame hitches and sleep jitter
 		/// unnoticed, and short enough that a skip reads as a brief hitch.
 		/// </summary>
@@ -93,6 +93,7 @@ namespace VisualPinball.Unity.Simulation
 		private long _simulationTimeUsec;
 		private long _droppedBacklogUsec;
 		private bool _rebaseTimetable;
+		private bool _catchingUp;
 		private long _lastTimeFenceUsec = long.MinValue;
 		private long _lastTimeFenceIntervalUsec;
 		private long _lastSimulationTickDurationUsec;
@@ -696,11 +697,11 @@ namespace VisualPinball.Unity.Simulation
 
 					if (_rebaseTimetable)
 					{
-						// The tick synchronized the simulation clock to Unity time, which
-						// already accounts for whatever stalled us; replaying the timetable
-						// debt on top would count that interval twice.
+						// The main clock already accounts for the stall. Don't also
+						// replay the timetable debt. While behind, start the next
+						// batch immediately so catch-up isn't paced at one per ms.
 						_rebaseTimetable = false;
-						_lastTickTicks = Stopwatch.GetTimestamp();
+						_lastTickTicks = _catchingUp ? iterationStartTicks - _tickIntervalTicks : iterationStartTicks;
 					}
 					else
 					{
@@ -766,10 +767,13 @@ namespace VisualPinball.Unity.Simulation
 			if (_hasMainThreadClockSync) {
 				var syncedClockUsec = Interlocked.Read(ref _latestMainThreadClockUsec);
 				if (syncedClockUsec > _simulationTimeUsec) {
+					var ahead = syncedClockUsec - _simulationTimeUsec;
+					var correction = ClockCorrectionUsec(ahead);
 					if (tracing) {
-						SimulationTrace.Tick.ClockJumpUsec = (int)(syncedClockUsec - _simulationTimeUsec);
+						SimulationTrace.Tick.ClockJumpUsec = (int)correction;
 					}
-					_simulationTimeUsec = syncedClockUsec;
+					_simulationTimeUsec += correction;
+					_catchingUp = ahead > correction && ahead - correction >= ScaledTickIntervalUsec();
 					_rebaseTimetable = true;
 				}
 			}
@@ -1507,6 +1511,11 @@ namespace VisualPinball.Unity.Simulation
 		}
 
 		private static long GetTimestampUsec() => VpeClock.NowUsec;
+
+		// PhysicsUpdate steps all the way to the requested clock under PhysicsLock.
+		// A wholesale jump after an expensive contact multiplies the same work
+		// before inputs, the emulation fence or a new snapshot get another turn.
+		internal static long ClockCorrectionUsec(long aheadUsec) => math.min(aheadUsec, PhysicsConstants.PhysicsStepTime);
 
 		private long ScaledTickIntervalUsec()
 		{

@@ -23,6 +23,22 @@ namespace VisualPinball.Unity.Test
 		private SimulationTraceMode _mode;
 		private string _summaryPath;
 
+		[TestCase(18_000)]
+		[TestCase(233_222)]
+		public void ClockCatchUpPollsInputsBetweenShortPhysicsBatches(long target)
+		{
+			// The simulation clock already includes the regular 1 ms increment.
+			long published = 0;
+			while (published + 1000 < target) {
+				var next = published + 1000;
+				var correction = SimulationThread.ClockCorrectionUsec(target - next);
+				Assert.That(correction, Is.InRange(1L, 1000L));
+				published = next + correction;
+				Assert.That(published, Is.LessThanOrEqualTo(target));
+			}
+			Assert.That(target - published, Is.InRange(0L, 1000L));
+		}
+
 		[SetUp]
 		public void SetUp()
 		{
@@ -149,6 +165,22 @@ namespace VisualPinball.Unity.Test
 				writer.Join();
 			}
 			Interlocked.Read(ref written).Should().BeGreaterThan(0);
+		}
+
+		[Test]
+		public void PhysicsPeakSurvivesTheRollingWindow()
+		{
+			SimulationTrace.Mode = SimulationTraceMode.Summary;
+			SimulationTrace.Begin();
+			SimulationTrace.Tick = new SimulationTrace.TickRecord {
+				StartUsec = 1000, TotalUsec = 236249, ExecuteUsec = 236194, PhysicsAdvanceUsec = 18000,
+				Counters = new PhysicsCounters { MaxMeshFaces = 32, MaxMeshItemId = 712, MaxMeshColliderId = 913 }
+			};
+			SimulationTrace.CommitTick();
+			SimulationTrace.SummarizeNow().Should().NotBeNull();
+			CommitTicks(SimulationTrace.SessionTickCapacity + 1);
+			SimulationTrace.SummarizeNow().Should().Contain("peak physics: 236194 us")
+				.And.Contain("mesh faces=32 item=712 collider=913");
 		}
 
 		[Test]
