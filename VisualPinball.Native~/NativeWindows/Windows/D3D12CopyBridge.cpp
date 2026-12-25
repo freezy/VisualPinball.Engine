@@ -745,7 +745,11 @@ namespace vpnw
 	{
 		if (!batch) return;
 		// Only reap batches whose pending items all have concrete fence markers.
-		// Unsignaled submissions wait for a later queue->Signal() on the original queue or device removal.
+		// Unity's IUnityGraphicsD3D12v7 contract forbids accessing the command queue outside the
+		// configured PresentEventId callback, so an unsignaled submission cannot be re-signaled
+		// during Shutdown() or from a background reaper. If no subsequent same-queue PresentEventId
+		// recovers it before unload, retaining the batch until device removal or process exit is
+		// intentional so GPU-referenced resources are never released prematurely.
 		UINT64 targetPresent = 0, targetUnity = 0;
 		{
 			std::lock_guard<std::mutex> lock(_retiredMutex);
