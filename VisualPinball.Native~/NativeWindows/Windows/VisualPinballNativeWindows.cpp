@@ -212,15 +212,12 @@ namespace vpnw
 		std::atomic<HWND> window{nullptr};
 		ComPtr<ID3D11Texture2D> source;
 		std::shared_ptr<D3D12CopySource> source12;
+		std::shared_ptr<D3D12SurfacePresentation> presentation12;
 		ComPtr<ID3D11Texture2D> resolved;
 		ComPtr<ID3D11ShaderResourceView> sourceView;
 		bool copyStoredValues = false;
 		ComPtr<IDXGISwapChain1> swapChain;
 		ComPtr<ID3D11RenderTargetView> targetView;
-		std::array<ComPtr<ID3D11RenderTargetView>, 2> targetViews12;
-		std::array<ComPtr<ID3D11Resource>, 2> targetResources12;
-		ID3D11Resource* acquiredTarget12 = nullptr;
-		UINT64 lastFence12 = 0;
 		ComPtr<IDCompositionDevice> composition;
 		ComPtr<IDCompositionTarget> compositionTarget;
 		ComPtr<IDCompositionVisual> visual;
@@ -234,13 +231,15 @@ namespace vpnw
 
 		void ReleasePresentation()
 		{
+			if (presentation12) {
+				presentation12->Release();
+				presentation12.reset();
+			}
 			if (compositionTarget) compositionTarget->SetRoot(nullptr);
 			if (visual) visual->SetContent(nullptr);
 			if (composition) composition->Commit();
 			visual.Reset(); compositionTarget.Reset(); composition.Reset();
 			targetView.Reset();
-			for (auto& view : targetViews12) view.Reset();
-			for (auto& resource : targetResources12) resource.Reset();
 			swapChain.Reset();
 			width = height = 0;
 		}
@@ -249,8 +248,6 @@ namespace vpnw
 	std::mutex RegistryMutex;
 	std::unordered_map<int, std::shared_ptr<Surface>> Surfaces;
 	std::uint64_t NextId = 1;
-	std::mutex RetiredSurfaceMutex;
-	std::vector<std::shared_ptr<Surface>> RetiredSurfaces;
 	std::mutex WindowServiceMutex;
 	std::shared_ptr<WindowThread> WindowService;
 
@@ -288,29 +285,12 @@ namespace vpnw
 	ComPtr<ID3D11DepthStencilState> Depth;
 	ComPtr<ID3D11Buffer> Parameters;
 
-	constexpr char ShaderSource[] = R"(
-cbuffer Parameters : register(b0) { float flipY; float3 padding; };
-struct Vertex { float4 position : SV_Position; float2 uv : TEXCOORD0; };
-Vertex VertexMain(uint id : SV_VertexID) {
-	Vertex result;
-	result.uv = float2((id << 1) & 2, id & 2);
-	result.position = float4(result.uv * float2(2, -2) + float2(-1, 1), 0, 1);
-	return result;
-}
-Texture2D scene : register(t0);
-SamplerState sceneSampler : register(s0);
-float4 PixelMain(Vertex input) : SV_Target {
-	float2 uv = input.uv;
-	if (flipY != 0) uv.y = 1 - uv.y;
-	return scene.Sample(sceneSampler, uv);
-})";
-
 	void CreatePipeline()
 	{
 		ComPtr<ID3DBlob> vertex, pixel, errors;
-		Check(D3DCompile(ShaderSource, sizeof(ShaderSource) - 1, "VisualPinballNativeWindow", nullptr, nullptr,
+		Check(D3DCompile(PresentationShaderSource, sizeof(PresentationShaderSource) - 1, "VisualPinballNativeWindow", nullptr, nullptr,
 			"VertexMain", "vs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &vertex, &errors), "Compile native vertex shader");
-		Check(D3DCompile(ShaderSource, sizeof(ShaderSource) - 1, "VisualPinballNativeWindow", nullptr, nullptr,
+		Check(D3DCompile(PresentationShaderSource, sizeof(PresentationShaderSource) - 1, "VisualPinballNativeWindow", nullptr, nullptr,
 			"PixelMain", "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &pixel, &errors), "Compile native pixel shader");
 		Check(Device->CreateVertexShader(vertex->GetBufferPointer(), vertex->GetBufferSize(), nullptr, &VertexShader), "CreateVertexShader");
 		Check(Device->CreatePixelShader(pixel->GetBufferPointer(), pixel->GetBufferSize(), nullptr, &PixelShader), "CreatePixelShader");
@@ -404,7 +384,7 @@ float4 PixelMain(Vertex input) : SV_Target {
 			description.BufferCount = 2; description.Scaling = DXGI_SCALING_STRETCH;
 			description.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
 			description.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
-			Check(factory->CreateSwapChainForComposition(Renderer.load() == kUnityGfxRendererD3D12 ? CopyBridge.Queue() : Device.Get(), &description, nullptr, &surface.swapChain), "Create composition swapchain");
+			Check(factory->CreateSwapChainForComposition(Device.Get(), &description, nullptr, &surface.swapChain), "Create composition swapchain");
 			Check(DCompositionCreateDevice(dxgiDevice.Get(), IID_PPV_ARGS(&surface.composition)), "Create DirectComposition device");
 			Check(surface.composition->CreateTargetForHwnd(surface.window.load(), TRUE, &surface.compositionTarget), "Create composition window target");
 			Check(surface.composition->CreateVisual(&surface.visual), "Create composition visual");
@@ -413,27 +393,10 @@ float4 PixelMain(Vertex input) : SV_Target {
 			Check(surface.composition->Commit(), "Commit window composition");
 		}
 		else if (surface.width != width || surface.height != height) {
-			if (Renderer.load() == kUnityGfxRendererD3D12 && !CopyBridge.Completed(surface.lastFence12)) return false;
 			surface.targetView.Reset();
-			for (auto& view : surface.targetViews12) view.Reset();
-			for (auto& resource : surface.targetResources12) resource.Reset();
 			Check(surface.swapChain->ResizeBuffers(2, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, 0), "Resize composition swapchain");
 		}
-		if (Renderer.load() == kUnityGfxRendererD3D12) {
-			for (UINT index = 0; index < 2; index++) if (!surface.targetViews12[index]) {
-				ComPtr<ID3D12Resource> buffer;
-				Check(surface.swapChain->GetBuffer(index, IID_PPV_ARGS(&buffer)), "Get D3D12 composition backbuffer");
-				surface.targetResources12[index] = CopyBridge.WrapTarget(buffer.Get());
-				Check(Device->CreateRenderTargetView(surface.targetResources12[index].Get(), nullptr,
-					&surface.targetViews12[index]), "Create wrapped composition render target");
-			}
-			ComPtr<IDXGISwapChain3> swap3; Check(surface.swapChain.As(&swap3), "Query composition buffer index");
-			UINT index = swap3->GetCurrentBackBufferIndex();
-			surface.targetView = surface.targetViews12[index];
-			surface.acquiredTarget12 = surface.targetResources12[index].Get();
-			CopyBridge.AcquireTarget(surface.acquiredTarget12);
-		}
-		else if (!surface.targetView) {
+		if (!surface.targetView) {
 			ComPtr<ID3D11Texture2D> buffer;
 			Check(surface.swapChain->GetBuffer(0, IID_PPV_ARGS(&buffer)), "Get composition backbuffer");
 			Check(Device->CreateRenderTargetView(buffer.Get(), nullptr, &surface.targetView), "Create composition render target");
@@ -447,23 +410,31 @@ float4 PixelMain(Vertex input) : SV_Target {
 		std::lock_guard<std::mutex> lock(surface->mutex);
 		HWND window = surface->window.load();
 		if (!surface->alive.load() || !window || (!surface->source && !surface->source12) || !IsWindowVisible(window)) return;
+		const auto previousDpi = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 		RECT client{};
-		if (!GetClientRect(window, &client) || client.right < 1 || client.bottom < 1) return;
-		bool acquiredSource = false;
-		try {
-			if (surface->source12) {
-				auto wrapped = CopyBridge.Acquire(*surface->source12);
-				if (!wrapped) return;
-				acquiredSource = true;
-				ComPtr<ID3D11Texture2D> texture; Check(wrapped->QueryInterface(IID_PPV_ARGS(&texture)), "Query wrapped source texture");
-				if (surface->source.Get() != texture.Get()) {
-					surface->source = texture; surface->sourceView.Reset(); surface->resolved.Reset();
-				}
+		const bool readClient = GetClientRect(window, &client) != FALSE;
+		if (previousDpi) SetThreadDpiAwarenessContext(previousDpi);
+		if (!readClient || client.right < 1 || client.bottom < 1) return;
+		if (Renderer.load() == kUnityGfxRendererD3D12) {
+			if (!surface->source12) return;
+			try {
+				const auto outcome = CopyBridge.Render(surface->presentation12, window, *surface->source12,
+					static_cast<UINT>(client.right), static_cast<UINT>(client.bottom), surface->flipY, present, surface->lastResult);
+				if (outcome == D3D12PresentOutcome::Presented) surface->presented++;
+				else if (outcome == D3D12PresentOutcome::Skipped) surface->skipped++;
 			}
+			catch (const std::exception& error) {
+				surface->skipped++;
+				if (SUCCEEDED(surface->lastResult)) surface->lastResult = E_FAIL;
+				CopyBridge.RetirePresentation(std::move(surface->presentation12));
+				RecordError(error.what());
+			}
+			return;
+		}
+		try {
 			EnsureSourceView(*surface);
 			if (!EnsurePresentation(*surface, static_cast<UINT>(client.right), static_cast<UINT>(client.bottom))) {
 				surface->skipped++;
-				if (acquiredSource) CopyBridge.Release(*surface->source12);
 				return;
 			}
 			if (surface->resolved) {
@@ -491,14 +462,6 @@ float4 PixelMain(Vertex input) : SV_Target {
 			Context->OMSetRenderTargets(1, &noTarget, nullptr);
 			ID3D11ShaderResourceView* noSource = nullptr;
 			Context->PSSetShaderResources(0, 1, &noSource);
-			if (surface->acquiredTarget12) {
-				CopyBridge.ReleaseTarget(surface->acquiredTarget12); surface->acquiredTarget12 = nullptr;
-			}
-			if (acquiredSource) { CopyBridge.Release(*surface->source12); acquiredSource = false; }
-			if (Renderer.load() == kUnityGfxRendererD3D12) {
-				Context->Flush(); // Same queue, after Unity's configured flush/submission event.
-				surface->lastFence12 = CopyBridge.FrameFenceValue();
-			}
 			// A fixture can inspect the rendered buffer before a flip discards its contents.
 			if (!present) return;
 			// Never stall Unity's render thread waiting for a desktop display's refresh rate.
@@ -507,10 +470,6 @@ float4 PixelMain(Vertex input) : SV_Target {
 			else { Check(surface->lastResult, "Present composition swapchain"); surface->presented++; }
 		}
 		catch (const std::exception& error) {
-			if (surface->acquiredTarget12) {
-				CopyBridge.ReleaseTarget(surface->acquiredTarget12); surface->acquiredTarget12 = nullptr;
-			}
-			if (acquiredSource) CopyBridge.Release(*surface->source12);
 			surface->skipped++;
 			if (SUCCEEDED(surface->lastResult)) surface->lastResult = E_FAIL;
 			surface->ReleasePresentation();
@@ -520,13 +479,18 @@ float4 PixelMain(Vertex input) : SV_Target {
 
 	void ReleaseDevice()
 	{
-		std::lock_guard<std::mutex> registry(RegistryMutex);
-		for (auto& entry : Surfaces) {
-			std::lock_guard<std::mutex> surface(entry.second->mutex);
-			entry.second->ReleasePresentation();
-			entry.second->sourceView.Reset(); entry.second->resolved.Reset(); entry.second->source.Reset(); entry.second->source12.reset();
+		{
+			std::lock_guard<std::mutex> registry(RegistryMutex);
+			for (auto& entry : Surfaces) {
+				std::lock_guard<std::mutex> surface(entry.second->mutex);
+				// Retire D3D12 objects into CopyBridge so Shutdown() waits for both GPU fences
+				// before releasing any backbuffer, snapshot, descriptor heap, or command allocator.
+				if (entry.second->presentation12) CopyBridge.RetirePresentation(std::move(entry.second->presentation12));
+				if (entry.second->source12) CopyBridge.Retire(std::move(entry.second->source12));
+				entry.second->ReleasePresentation();
+				entry.second->sourceView.Reset(); entry.second->resolved.Reset(); entry.second->source.Reset();
+			}
 		}
-		{ std::lock_guard<std::mutex> retired(RetiredSurfaceMutex); RetiredSurfaces.clear(); }
 		CopyBridge.Shutdown();
 		Parameters.Reset(); Depth.Reset(); Blend.Reset(); Rasterizer.Reset(); Sampler.Reset();
 		PixelShader.Reset(); VertexShader.Reset(); PluginContextState.Reset(); Context1.Reset(); Context.Reset(); Device.Reset();
@@ -570,6 +534,7 @@ float4 PixelMain(Vertex input) : SV_Target {
 			}
 			else if (event == kUnityGfxDeviceEventInitialize || event == kUnityGfxDeviceEventAfterReset) {
 				Renderer.store(UnityGraphics ? UnityGraphics->GetRenderer() : -1);
+				CopyBridge.SetUnity(UnityInterfaces && Renderer.load() == kUnityGfxRendererD3D12 ? UnityInterfaces->Get<IUnityGraphicsD3D12v7>() : nullptr);
 				InitializeReflex(0);
 				InitializeDevice();
 			}
@@ -586,13 +551,7 @@ float4 PixelMain(Vertex input) : SV_Target {
 			surfaces.clear();
 			{ std::lock_guard<std::mutex> registry(RegistryMutex); for (auto& entry : Surfaces) surfaces.push_back(entry.second); }
 			if (Renderer.load() == kUnityGfxRendererD3D12) {
-				CopyBridge.Collect();
-				{ std::lock_guard<std::mutex> retired(RetiredSurfaceMutex);
-					for (auto item = RetiredSurfaces.begin(); item != RetiredSurfaces.end();) {
-						if (CopyBridge.Completed((*item)->lastFence12)) { (*item)->ReleasePresentation(); item = RetiredSurfaces.erase(item); }
-						else ++item;
-					}
-				}
+				CopyBridge.Collect(id == PresentEventId);
 				if (id == DrawEventId) {
 					for (auto& surface : surfaces) {
 						std::lock_guard<std::mutex> state(surface->mutex);
@@ -601,9 +560,8 @@ float4 PixelMain(Vertex input) : SV_Target {
 					}
 				}
 				else if (id == PresentEventId) {
-					if (!Device) { CopyBridge.InitializePresentation(&Device, &Context); CreatePipeline(); }
+					CopyBridge.InitializePresentation();
 					for (auto& surface : surfaces) RenderSurface(surface);
-					Context->Flush();
 				}
 			}
 			else if (Device && id != PresentEventId) {
@@ -626,8 +584,12 @@ VPNW_API int VPNW_CALL VPNW_CreateWindow(int x, int y, int width, int height)
 {
 	return Guard([=] {
 		ValidateRectangle(x, y, width, height);
-		if (Renderer.load() != kUnityGfxRendererD3D11 && (Renderer.load() != kUnityGfxRendererD3D12 || !CopyBridge.Supported()))
-			throw std::runtime_error("Native windows require Unity Direct3D11 or Direct3D12 with the v7 native graphics interface.");
+		{
+			std::lock_guard<std::mutex> device(DeviceMutex);
+			const int renderer = Renderer.load();
+			if (renderer != kUnityGfxRendererD3D11 && (renderer != kUnityGfxRendererD3D12 || !CopyBridge.Supported()))
+				throw std::runtime_error("Native windows require Unity Direct3D11 or Direct3D12 with the v7 native graphics interface.");
+		}
 		auto surface = std::make_shared<Surface>();
 		int id;
 		{ std::lock_guard<std::mutex> lock(RegistryMutex);
@@ -739,24 +701,22 @@ VPNW_API int VPNW_CALL VPNW_SetTexture(int id, void* texture, int flipY)
 VPNW_API int VPNW_CALL VPNW_DestroyWindow(int id)
 {
 	return Guard([=] {
-		std::shared_ptr<Surface> surface;
-		{ std::lock_guard<std::mutex> lock(RegistryMutex);
-			auto item = Surfaces.find(id);
-			if (item == Surfaces.end()) return 1; // Idempotent cleanup, including after Unity device shutdown.
-			surface = item->second; Surfaces.erase(item);
-		}
-		HWND window;
-		{ std::lock_guard<std::mutex> lock(surface->mutex);
+		HWND window = nullptr;
+		{
+			std::lock_guard<std::mutex> device(DeviceMutex);
+			std::shared_ptr<Surface> surface;
+			{
+				std::lock_guard<std::mutex> lock(RegistryMutex);
+				auto item = Surfaces.find(id);
+				if (item == Surfaces.end()) return 1; // Idempotent cleanup, including after Unity device shutdown.
+				surface = item->second; Surfaces.erase(item);
+			}
+			std::lock_guard<std::mutex> lock(surface->mutex);
 			surface->alive.store(false); window = surface->window.exchange(nullptr);
 			if (Renderer.load() == kUnityGfxRendererD3D12) {
-				if (surface->source12) {
-					surface->lastFence12 = (std::max)(surface->lastFence12, surface->source12->lastFence);
-					CopyBridge.Retire(std::move(surface->source12));
-				}
+				if (surface->source12) CopyBridge.Retire(std::move(surface->source12));
 				// Detaching the source does not imply that submitted backbuffer work has completed.
-				if (surface->compositionTarget) surface->compositionTarget->SetRoot(nullptr);
-				if (surface->composition) surface->composition->Commit();
-				std::lock_guard<std::mutex> retired(RetiredSurfaceMutex); RetiredSurfaces.push_back(surface);
+				if (surface->presentation12) CopyBridge.RetirePresentation(std::move(surface->presentation12));
 			}
 			else surface->ReleasePresentation();
 			surface->sourceView.Reset(); surface->resolved.Reset(); surface->source.Reset();
@@ -787,9 +747,7 @@ VPNW_API int VPNW_CALL VPNW_GetPresentEventId() { return PresentEventId; }
 VPNW_API int VPNW_CALL VPNW_GetPendingResourceCount()
 {
 	std::lock_guard<std::mutex> device(DeviceMutex);
-	const int sources = CopyBridge.PendingResourceCount();
-	std::lock_guard<std::mutex> retired(RetiredSurfaceMutex);
-	return sources + static_cast<int>(RetiredSurfaces.size());
+	return CopyBridge.PendingResourceCount();
 }
 
 VPNW_API int VPNW_CALL VPNW_GetDiagnostics(int id, VPNW_Diagnostics* diagnostics)
@@ -801,7 +759,8 @@ VPNW_API int VPNW_CALL VPNW_GetDiagnostics(int id, VPNW_Diagnostics* diagnostics
 		std::lock_guard<std::mutex> lock(surface->mutex);
 		HWND window = surface->window.load();
 		VPNW_Diagnostics result{};
-		result.structBytes = sizeof(result); result.graphicsRenderer = Renderer.load(); result.deviceReady = Device ? 1 : 0;
+		result.structBytes = sizeof(result); result.graphicsRenderer = Renderer.load();
+		result.deviceReady = (Renderer.load() == kUnityGfxRendererD3D12 ? CopyBridge.PresentationReady() : (Device != nullptr)) ? 1 : 0;
 		result.alive = surface->alive.load() ? 1 : 0; result.visible = IsWindowVisible(window) ? 1 : 0;
 		result.topmost = (GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0 ? 1 : 0;
 		// The HWND thread can be inside Windows' modal drag/resize loop. Read geometry
@@ -855,12 +814,13 @@ extern "C" void UNITY_INTERFACE_EXPORT UNITY_INTERFACE_API UnityPluginLoad(IUnit
 	UnityInterfaces = interfaces;
 	UnityGraphics = interfaces ? interfaces->Get<IUnityGraphics>() : nullptr;
 	if (UnityGraphics) {
+		std::lock_guard<std::mutex> device(DeviceMutex);
 		Renderer.store(UnityGraphics->GetRenderer());
 		UnityGraphics->RegisterDeviceEventCallback(GraphicsEvent);
 		DrawEventId = UnityGraphics->ReserveEventIDRange(2); PresentEventId = DrawEventId + 1;
-		auto graphics12 = interfaces->Get<IUnityGraphicsD3D12v7>();
+		auto graphics12 = Renderer.load() == kUnityGfxRendererD3D12 ? interfaces->Get<IUnityGraphicsD3D12v7>() : nullptr;
 		CopyBridge.SetUnity(graphics12);
-		if (graphics12 && Renderer.load() == kUnityGfxRendererD3D12) {
+		if (graphics12) {
 			UnityD3D12PluginEventConfig draw{};
 			draw.graphicsQueueAccess = kUnityD3D12GraphicsQueueAccess_DontCare;
 			draw.flags = kUnityD3D12EventConfigFlag_SyncWorkerThreads;
@@ -879,7 +839,7 @@ extern "C" void UNITY_INTERFACE_EXPORT UNITY_INTERFACE_API UnityPluginUnload()
 	if (UnityGraphics) UnityGraphics->UnregisterDeviceEventCallback(GraphicsEvent);
 	reflex::SetDevice(nullptr);
 	VPNW_DestroyAll();
-	{ std::lock_guard<std::mutex> device(DeviceMutex); ReleaseDevice(); }
+	{ std::lock_guard<std::mutex> device(DeviceMutex); ReleaseDevice(); CopyBridge.SetUnity(nullptr); }
 	{ std::lock_guard<std::mutex> windows(WindowServiceMutex); WindowService.reset(); }
 	UnityGraphics = nullptr; UnityInterfaces = nullptr; Renderer.store(-1);
 }
