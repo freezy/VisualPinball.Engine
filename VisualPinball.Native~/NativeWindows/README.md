@@ -16,7 +16,7 @@ All platforms export the same C API (`VisualPinballNativeWindows.h`, prefix `VPN
 | --- | --- |
 | `VisualPinballNativeWindows.h` | Public C API shared by all platforms. |
 | `Windows/VisualPinballNativeWindows.cpp` | Dedicated Win32 message thread, registry IDs, DirectComposition windows, GPU scaling and flip, Direct3D11 state isolation. |
-| `Windows/D3D12CopyBridge.cpp` | Unity resource-state declarations, private GPU snapshots, same-queue D3D11On12 presentation and frame-fence retirement. |
+| `Windows/D3D12CopyBridge.cpp` | Unity resource-state declarations, private GPU snapshots, native D3D12 DirectComposition presentation and fence-tracked retirement. |
 | `Windows/NativeWindowTests.cpp` | Standalone real-device fixture with a minimal Unity graphics-interface host. |
 | `Desktop/WindowRegistry.cpp` | Shared macOS/Linux registry, Unity plugin entry points and render events. |
 | `Desktop/Mac/MetalWindows.mm` | Metal presentation; `MacCoordinates.h` and `DesktopLayout.h` map physical pixels to Cocoa points on mixed-DPI desktops. |
@@ -27,7 +27,7 @@ All platforms export the same C API (`VisualPinballNativeWindows.h`, prefix `VPN
 
 Unity calls `UnityPluginLoad`, where the plugin reserves two event IDs: a draw event and a present event. Both operate on all registered windows, so a host submits one pair per frame after its GPU work, not one pair per window. Window handles are registry IDs that are never reused while the plugin is loaded, so queued render events can outlive a destroyed window safely.
 
-On Windows the D3D11 path swaps the entire immediate-context state through `ID3D11DeviceContext1` and restores Unity's state afterwards. Typeless resources use typed views; typed sRGB resources get a cached compatible UNORM GPU copy, which avoids an illegal view and preserves the stored SDR values. The D3D12 path submits a snapshot copy through `IUnityGraphicsD3D12v7.ExecuteCommandList`, so Unity owns the source's barriers and ordering. The present event runs on Unity's submission thread after worker flushes and draws the snapshot into DirectComposition swapchain buffers through D3D11On12 on Unity's own queue. Retired snapshots and destroyed presentation resources stay alive until their frame fence completes; `PendingResourceCount` reports them, and the host keeps issuing event pairs until it is zero.
+On Windows the D3D11 path swaps the entire immediate-context state through `ID3D11DeviceContext1` and restores Unity's state afterwards. Typeless resources use typed views; typed sRGB resources get a cached compatible UNORM GPU copy, which avoids an illegal view and preserves the stored SDR values. The D3D12 path submits a snapshot copy through `IUnityGraphicsD3D12v7.ExecuteCommandList`, so Unity owns the source's barriers and ordering. The present event runs on Unity's submission thread after worker flushes and draws the snapshot directly into DirectComposition swapchain buffers with native D3D12 on Unity's queue, tracked by a dedicated presentation fence. Retired snapshots and destroyed presentation resources stay alive until their fences complete; `PendingResourceCount` reports them, and the host keeps issuing event pairs until it is zero.
 
 The HWNDs live on a plugin-owned message thread with per-monitor DPI awareness; Unity's process DPI mode is not changed. On macOS, window operations are dispatched to the main thread. On Linux, X11 events (placement drags) are processed by `VPNW_Pump`, which the host calls once per frame on the main thread. The Vulkan backend intercepts Unity's instance creation to add the Xlib surface extensions and keeps XWayland presentation when Unity itself runs on Wayland.
 
@@ -102,7 +102,7 @@ On Linux install `cmake g++ libvulkan-dev libx11-dev libxrender-dev`. The fixtur
 
 ## Limits
 
-Windows requires Windows 10 or later and Direct3D feature level 11.0; Direct3D12 also requires Unity's v7 native graphics interface and D3D11On12. macOS requires Unity Metal; Linux requires Unity Vulkan and an X11 or XWayland display, since Wayland toplevel placement is compositor controlled. Texture arrays, XR surfaces and arbitrary MSAA sources are not covered. Output is SDR 8-bit BGRA without tone mapping or color management. A desktop compositor or another topmost application can still affect visible stacking.
+Windows requires Windows 10 or later and Direct3D feature level 11.0; Direct3D12 also requires Unity's v7 native graphics interface. macOS requires Unity Metal; Linux requires Unity Vulkan and an X11 or XWayland display, since Wayland toplevel placement is compositor controlled. Texture arrays, XR surfaces and arbitrary MSAA sources are not covered. Output is SDR 8-bit BGRA without tone mapping or color management. A desktop compositor or another topmost application can still affect visible stacking.
 
 ## References
 
