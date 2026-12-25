@@ -370,11 +370,18 @@ namespace Test
 		UnityPluginLoad(&interfaces);
 		auto first = Texture12(DXGI_FORMAT_R8G8B8A8_TYPELESS, false);
 		auto second = Texture12(DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, true);
-		// Verify unsupported/non-sampleable formats (including packed video AYUV) are rejected,
-		// while filterable typed formats (like R8G8B8A8_SNORM) remain accepted.
+		// Verify unsupported/non-sampleable formats (including optional packed video AYUV when
+		// supported by the adapter) are rejected, while filterable typed formats (like
+		// R8G8B8A8_SNORM) remain accepted.
 		{
 			D3D12_HEAP_PROPERTIES heap{}; heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+			int probedUnsupported = 0;
 			for (DXGI_FORMAT badFormat : { DXGI_FORMAT_R8G8B8A8_UINT, DXGI_FORMAT_R24G8_TYPELESS, DXGI_FORMAT_AYUV }) {
+				D3D12_FEATURE_DATA_FORMAT_SUPPORT support{ badFormat, D3D12_FORMAT_SUPPORT1_NONE, D3D12_FORMAT_SUPPORT2_NONE };
+				if (FAILED(device12->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof(support))) ||
+					(support.Support1 & D3D12_FORMAT_SUPPORT1_TEXTURE2D) == 0) {
+					continue;
+				}
 				D3D12_RESOURCE_DESC badDesc{};
 				badDesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
 				badDesc.Width = badDesc.Height = 2;
@@ -387,7 +394,9 @@ namespace Test
 				const int probe = VPNW_CreateWindow(20, 20, 32, 32);
 				Assert(probe != 0 && VPNW_SetTexture(probe, badTexture.Get(), 0) == 0, "Reject non-sampleable D3D12 format");
 				Assert(VPNW_DestroyWindow(probe) != 0, "Destroy probe window");
+				++probedUnsupported;
 			}
+			Assert(probedUnsupported >= 2, "Adapter exercised mandatory non-sampleable format rejection probes");
 			D3D12_RESOURCE_DESC snormDesc{};
 			snormDesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
 			snormDesc.Width = snormDesc.Height = 2;
