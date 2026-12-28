@@ -1581,6 +1581,17 @@ namespace VisualPinball.Unity
 							sling.name, sling.SlingshotWall.name);
 					}
 				}
+			} else {
+				foreach (var sling in GetComponentsInChildren<RubberSlingshotComponent>()) {
+					if (!sling.isActiveAndEnabled || !sling.SlingshotWall || !sling.AngleCorrection.Enabled
+						|| !sling.TryResolveSpan(out _, out _)) {
+						continue;
+					}
+					var wallId = UnityObjectId.Get(sling.SlingshotWall.gameObject);
+					if (_ctx.SurfaceStates.Ref.ContainsKey(wallId)) {
+						_ctx.SurfaceStates.Ref.GetValueByRef(wallId).Slingshot.AngleCorrection = sling.AngleCorrection;
+					}
+				}
 			}
 
 			// get balls

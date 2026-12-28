@@ -105,6 +105,7 @@ namespace VisualPinball.Unity.Editor
 			var component = (RubberSlingshotComponent)target;
 			WallGUI(component);
 			serializedObject.Update();
+			EditorGUILayout.PropertyField(serializedObject.FindProperty(nameof(RubberSlingshotComponent.AngleCorrection)), true);
 
 			EditorGUILayout.Space();
 			EditorGUILayout.LabelField("Wire", EditorStyles.boldLabel);

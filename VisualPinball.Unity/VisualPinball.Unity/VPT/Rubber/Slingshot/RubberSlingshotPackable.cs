@@ -19,6 +19,7 @@ namespace VisualPinball.Unity
 		public float ArmTipTravel;
 		public bool SelfWired;
 		public float SelfWirePulseMs;
+		public SlingshotAngleCorrection AngleCorrection;
 
 		public static byte[] Pack(RubberSlingshotComponent component)
 		{
@@ -33,6 +34,7 @@ namespace VisualPinball.Unity
 				ArmTipTravel = component.ArmTipTravel,
 				SelfWired = component.SelfWired,
 				SelfWirePulseMs = component.SelfWirePulseMs,
+				AngleCorrection = component.AngleCorrection,
 			});
 		}
 
@@ -47,6 +49,7 @@ namespace VisualPinball.Unity
 			component.ArmTipTravel = data.ArmTipTravel;
 			component.SelfWired = data.SelfWired;
 			component.SelfWirePulseMs = data.SelfWirePulseMs;
+			component.AngleCorrection = data.AngleCorrection;
 		}
 	}
 

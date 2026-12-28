@@ -8,6 +8,8 @@ Built with Unity 6.5
 
 ### Added
 
+- Guided slingshots now correct the outgoing kick angle by default in standard physics. Tune the angles and positions on each Rubber Slingshot. Re-export tables for items schema 12.
+
 - Motion controllers expose a Moving event for motor sound loops. Wire rails, magnets and spring hinges can now emit collision sounds.
 
 - Table authors can tune flipper linkage play, stiffness and damping, lower stop stiffness and damping, and rubber modulus and damping in Unified Drives. Re-export tables with this version before playing.

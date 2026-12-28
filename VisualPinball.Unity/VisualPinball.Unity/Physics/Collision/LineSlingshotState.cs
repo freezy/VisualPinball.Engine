@@ -14,11 +14,66 @@
 // You should have received a copy of the GNU General Public License
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
 
+using Unity.Mathematics;
+using UnityEngine;
+
 namespace VisualPinball.Unity
 {
+	/// <summary>Symmetric, piecewise-linear kick angles in VPX playfield coordinates.</summary>
+	[System.Serializable]
+	public struct SlingshotAngleCorrection
+	{
+		public bool Enabled;
+		[Tooltip("Angle magnitudes in degrees at the ends, shoulders and peaks of the span.")]
+		[Range(0, 90)] public float EndAngle;
+		[Range(0, 90)] public float ShoulderAngle;
+		[Range(0, 90)] public float PeakAngle;
+		[Tooltip("Distance from either end as a fraction of the whole span.")]
+		[Range(0.001f, 0.498f)] public float ShoulderPosition;
+		[Range(0.002f, 0.499f)] public float PeakPosition;
+
+		public static SlingshotAngleCorrection Default => new() {
+			Enabled = true, EndAngle = 3, ShoulderAngle = 5, PeakAngle = 30,
+			ShoulderPosition = 0.3f, PeakPosition = 0.4f,
+		};
+
+		internal readonly float Angle(float2 ball, float2 a, float2 b)
+		{
+			if (!Enabled || math.lengthsq(b - a) < 1e-10f) {
+				return 0;
+			}
+
+			// VPX orders the endpoints left to right and samples the ball center
+			// on the dominant axis. Break vertical ties by Y, independent of winding.
+			if (a.x > b.x || (a.x == b.x && a.y > b.y)) {
+				(a, b) = (b, a);
+			}
+			var delta = b - a;
+			var t = math.abs(delta.x) > math.abs(delta.y)
+				? (ball.x - a.x) / delta.x
+				: (ball.y - a.y) / delta.y;
+			var x = math.max(0f, math.min(t, 1f - t));
+			var shoulder = math.clamp(ShoulderPosition, 0.001f, 0.498f);
+			var peak = math.clamp(PeakPosition, shoulder + 0.001f, 0.499f);
+			var angle = x < shoulder ? math.lerp(EndAngle, ShoulderAngle, x / shoulder)
+				: x < peak ? math.lerp(ShoulderAngle, PeakAngle, (x - shoulder) / (peak - shoulder))
+				: math.lerp(PeakAngle, 0f, (x - peak) / (0.5f - peak));
+			return t < 0.5f ? -angle : angle;
+		}
+
+		internal readonly void Apply(ref BallState ball, float2 a, float2 b)
+		{
+			var angle = Angle(ball.Position.xy, a, b);
+			if (angle != 0f && math.isfinite(angle)) {
+				ball.Velocity.xy = math.mul(float2x2.Rotate(math.radians(angle)), ball.Velocity.xy);
+			}
+		}
+	}
+
 	internal struct LineSlingshotState
 	{
 		public bool IsDisabled;
 		public float Threshold;
+		public SlingshotAngleCorrection AngleCorrection;
 	}
 }

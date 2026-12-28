@@ -227,6 +227,42 @@ namespace VisualPinball.Unity.Test
 			}
 		}
 
+		[TestCase(-0.1f, -3f)]
+		[TestCase(0.3f, -5f)]
+		[TestCase(0.35f, -17.5f)]
+		[TestCase(0.4f, -30f)]
+		[TestCase(0.5f, 0f)]
+		[TestCase(0.6f, 30f)]
+		[TestCase(0.7f, 5f)]
+		[TestCase(1.1f, 3f)]
+		public void ShouldSampleKickFromLeftOnEitherSlope(float t, float angle)
+		{
+			var correction = SlingshotAngleCorrection.Default;
+			foreach (var y in new[] { -100f, 100f }) {
+				var a = new float2(10, 30);
+				var b = a + new float2(40, y);
+				var center = new float2(22, a.y + t * y);
+				Assert.That(correction.Angle(center, a, b), Is.EqualTo(angle).Within(0.0001f));
+				Assert.That(correction.Angle(center, b, a), Is.EqualTo(angle).Within(0.0001f));
+			}
+		}
+
+		[Test]
+		public void ShouldRotateOnlyPlanarVelocityAndIgnoreDisabledOrDegenerateCorrection()
+		{
+			var ball = new BallState { Position = new float3(60, 50, 0), Velocity = new float3(10, 0, -2) };
+			var end = new float2(100, 10);
+			var correction = SlingshotAngleCorrection.Default;
+			correction.Apply(ref ball, float2.zero, end);
+			Assert.That(ball.Velocity.y, Is.EqualTo(5f).Within(0.0001f));
+			Assert.That(math.length(ball.Velocity.xy), Is.EqualTo(10f).Within(0.0001f));
+			Assert.That(ball.Velocity.z, Is.EqualTo(-2f));
+			var velocity = ball.Velocity;
+			correction.Apply(ref ball, end, end);
+			default(SlingshotAngleCorrection).Apply(ref ball, float2.zero, end);
+			Assert.That(ball.Velocity, Is.EqualTo(velocity));
+		}
+
 		[Test]
 		public void ShouldRoundTripEverySlingshotScalarField()
 		{
@@ -245,6 +281,10 @@ namespace VisualPinball.Unity.Test
 				source.ArmTipTravel = 19f;
 				source.SelfWired = false;
 				source.SelfWirePulseMs = 23f;
+				Assert.That(source.AngleCorrection.Enabled, Is.True);
+				source.AngleCorrection.Enabled = false;
+				source.AngleCorrection.PeakAngle = 23f;
+				source.AngleCorrection.ShoulderPosition = 0.2f;
 
 				target.Unpack(source.Pack());
 
@@ -255,6 +295,7 @@ namespace VisualPinball.Unity.Test
 				Assert.That(target.ArmTipTravel, Is.EqualTo(19f));
 				Assert.That(target.SelfWired, Is.False);
 				Assert.That(target.SelfWirePulseMs, Is.EqualTo(23f));
+				Assert.That(target.AngleCorrection, Is.EqualTo(source.AngleCorrection));
 			} finally {
 				UnityEngine.Object.DestroyImmediate(sourceObject);
 				UnityEngine.Object.DestroyImmediate(targetObject);
