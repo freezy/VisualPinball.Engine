@@ -291,6 +291,7 @@ namespace VisualPinball.Unity.Test
 
 		[TestCase(9f, 1f)]
 		[TestCase(0f, 2f)]
+		[TestCase(0f, -2f)]
 		public void ShouldCorrectKinematicCollisionsInPlayfieldSpace(float wallSpeed, float scale)
 		{
 			using var harness = new PhysicsStateHarness();
@@ -311,7 +312,7 @@ namespace VisualPinball.Unity.Test
 				var sling = new LineSlingshotState { AngleCorrection = SlingshotAngleCorrection.Default };
 				line.Collide(ref ball, ref state.EventQueue, sling, hit, ref state);
 				var world = math.rotate(matrix, ball.Velocity);
-				Assert.That(world.x, Is.EqualTo(wallSpeed > 0 ? 0f : -0.25f).Within(0.001f));
+				Assert.That(world.x, Is.EqualTo(wallSpeed > 0 ? 0f : -0.25f * math.sign(scale)).Within(0.001f));
 				Assert.That(math.length(world), Is.EqualTo(wallSpeed + 0.05f * (10f + wallSpeed)).Within(0.001f));
 			} finally {
 				references.Dispose();

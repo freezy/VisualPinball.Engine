@@ -64,6 +64,11 @@ namespace VisualPinball.Unity
 			if (angle != 0f && math.isfinite(angle)) {
 				// Kinematic colliders resolve in local space. Rotate in the playfield
 				// so non-uniform scale cannot change speed or vertical motion.
+				// A reflection reverses the handedness of the local edge and its
+				// normal in XY. A Z-only reflection does not change kick direction.
+				if (math.cross(toPlayfield.c0, toPlayfield.c1).z < 0f) {
+					angle = -angle;
+				}
 				var velocity = math.mul(toPlayfield, ball.Velocity);
 				velocity.xy = math.mul(float2x2.Rotate(math.radians(angle)), velocity.xy);
 				var rotated = math.mul(math.inverse(toPlayfield), velocity);
