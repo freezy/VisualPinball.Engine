@@ -289,6 +289,23 @@ namespace VisualPinball.Unity.Test
 			Assert.That(ball.Velocity.x, Is.EqualTo(-5f).Within(0.0001f));
 		}
 
+		[Test]
+		public void ScaledDiagonalShouldUsePlayfieldContactPosition()
+		{
+			var end = new float2(100, 80);
+			var normal = math.normalize(new float2(80, -100));
+			var scale = float3x3.Scale(2f, 1f, 1f);
+			var worldEnd = new float2(200, 80);
+			var worldNormal = math.normalize(new float2(80, -200));
+			var center = new float3(0.4f * worldEnd + 25f * worldNormal, 0);
+			var ball = new BallState {
+				Position = math.mul(math.inverse(scale), center),
+				Velocity = new float3(0, -10, 0),
+			};
+			SlingshotAngleCorrection.Default.Apply(ref ball, float2.zero, end, normal, float2.zero, scale);
+			Assert.That(math.mul(scale, ball.Velocity).x, Is.EqualTo(-5f).Within(0.001f));
+		}
+
 		[TestCase(9f, 1f)]
 		[TestCase(0f, 2f)]
 		[TestCase(0f, -2f)]
@@ -320,10 +337,11 @@ namespace VisualPinball.Unity.Test
 			}
 		}
 
-		[TestCase(false, 0f)]
-		[TestCase(true, 0f)]
-		[TestCase(false, -100f)]
-		public void ShouldKickAwayFromCenterWithoutRotatingIntoWall(bool reverse, float lateral)
+		[TestCase(false, 0f, false)]
+		[TestCase(true, 0f, false)]
+		[TestCase(false, -100f, false)]
+		[TestCase(false, 0f, true)]
+		public void ShouldKickAwayFromCenterWithoutRotatingIntoWall(bool reverse, float lateral, bool repeat)
 		{
 			var end = new float2(100, 0);
 			var line = new LineSlingshotCollider(20, reverse ? float2.zero : end, reverse ? end : float2.zero,
@@ -334,11 +352,14 @@ namespace VisualPinball.Unity.Test
 				Velocity = new float3(lateral, 0, 0) - normal * 10,
 			};
 			var sling = new LineSlingshotState { AngleCorrection = SlingshotAngleCorrection.Default };
+			if (repeat) {
+				ball.EventPosition = ball.Position;
+			}
 			var state = default(PhysicsState);
 			using var queue = new NativeQueue<EventData>(Allocator.TempJob);
 			var events = queue.AsParallelWriter();
 			line.Collide(ref ball, ref events, sling, new CollisionEventData { HitNormal = normal }, ref state);
-			Assert.That(queue.Count, Is.EqualTo(1));
+			Assert.That(queue.Count, Is.EqualTo(repeat ? 0 : 1));
 			Assert.That(math.dot(ball.Velocity, normal), Is.Positive);
 			Assert.That(ball.Velocity.x, Is.EqualTo(lateral == 0 ? -9.8f : lateral).Within(0.001f));
 		}

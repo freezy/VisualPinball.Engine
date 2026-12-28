@@ -60,7 +60,11 @@ namespace VisualPinball.Unity
 
 		internal readonly void Apply(ref BallState ball, float2 a, float2 b, float2 normal, float2 surfaceVelocity, float3x3 toPlayfield)
 		{
-			var angle = Angle(ball.Position.xy, a, b);
+			// Project in the same space as the kick, including for scaled diagonal walls.
+			var center = math.mul(toPlayfield, ball.Position).xy;
+			var start = math.mul(toPlayfield, new float3(a, 0f)).xy;
+			var end = math.mul(toPlayfield, new float3(b, 0f)).xy;
+			var angle = Angle(center, start, end);
 			if (angle != 0f && math.isfinite(angle)) {
 				// Kinematic colliders resolve in local space. Rotate in the playfield
 				// so non-uniform scale cannot change speed or vertical motion.
