@@ -43,11 +43,8 @@ namespace VisualPinball.Unity
 				return 0;
 			}
 
-			// VPX orders the endpoints left to right and samples the ball center
-			// on the dominant axis. Break vertical ties by Y, independent of winding.
-			if (a.x > b.x || (a.x == b.x && a.y > b.y)) {
-				(a, b) = (b, a);
-			}
+			// V2 to V1 runs left to right on the usual lower pair and keeps
+			// the kick directed toward the nearer end on rotated slingshots.
 			var delta = b - a;
 			var t = math.abs(delta.x) > math.abs(delta.y)
 				? (ball.x - a.x) / delta.x
@@ -61,11 +58,15 @@ namespace VisualPinball.Unity
 			return t < 0.5f ? -angle : angle;
 		}
 
-		internal readonly void Apply(ref BallState ball, float2 a, float2 b)
+		internal readonly void Apply(ref BallState ball, float2 a, float2 b, float2 normal)
 		{
 			var angle = Angle(ball.Position.xy, a, b);
 			if (angle != 0f && math.isfinite(angle)) {
-				ball.Velocity.xy = math.mul(float2x2.Rotate(math.radians(angle)), ball.Velocity.xy);
+				var rotated = math.mul(float2x2.Rotate(math.radians(angle)), ball.Velocity.xy);
+				// Keep the original rebound if a glancing kick would turn back into the wall.
+				if (math.dot(rotated, normal) > 0f) {
+					ball.Velocity.xy = rotated;
+				}
 			}
 		}
 	}

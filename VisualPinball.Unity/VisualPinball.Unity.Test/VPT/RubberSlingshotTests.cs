@@ -11,6 +11,7 @@ using System.Linq;
 using System.Reflection;
 using System.Text.RegularExpressions;
 using NUnit.Framework;
+using Unity.Collections;
 using Unity.Mathematics;
 using UnityEngine;
 using UnityEngine.TestTools;
@@ -243,7 +244,7 @@ namespace VisualPinball.Unity.Test
 				var b = a + new float2(40, y);
 				var center = new float2(22, a.y + t * y);
 				Assert.That(correction.Angle(center, a, b), Is.EqualTo(angle).Within(0.0001f));
-				Assert.That(correction.Angle(center, b, a), Is.EqualTo(angle).Within(0.0001f));
+				Assert.That(correction.Angle(center, b, a), Is.EqualTo(-angle).Within(0.0001f));
 			}
 		}
 
@@ -253,14 +254,37 @@ namespace VisualPinball.Unity.Test
 			var ball = new BallState { Position = new float3(60, 50, 0), Velocity = new float3(10, 0, -2) };
 			var end = new float2(100, 10);
 			var correction = SlingshotAngleCorrection.Default;
-			correction.Apply(ref ball, float2.zero, end);
+			correction.Apply(ref ball, float2.zero, end, new float2(1, 0));
 			Assert.That(ball.Velocity.y, Is.EqualTo(5f).Within(0.0001f));
 			Assert.That(math.length(ball.Velocity.xy), Is.EqualTo(10f).Within(0.0001f));
 			Assert.That(ball.Velocity.z, Is.EqualTo(-2f));
 			var velocity = ball.Velocity;
-			correction.Apply(ref ball, end, end);
-			default(SlingshotAngleCorrection).Apply(ref ball, float2.zero, end);
+			correction.Apply(ref ball, end, end, new float2(1, 0));
+			default(SlingshotAngleCorrection).Apply(ref ball, float2.zero, end, new float2(1, 0));
 			Assert.That(ball.Velocity, Is.EqualTo(velocity));
+		}
+
+		[TestCase(false, 0f)]
+		[TestCase(true, 0f)]
+		[TestCase(false, -100f)]
+		public void ShouldKickAwayFromCenterWithoutRotatingIntoWall(bool reverse, float lateral)
+		{
+			var end = new float2(100, 0);
+			var line = new LineSlingshotCollider(20, reverse ? float2.zero : end, reverse ? end : float2.zero,
+				0, 50, new ColliderInfo { ItemId = 1, FireEvents = true, Material = new PhysicsMaterialData { Elasticity = 1 } });
+			var normal = new float3(line.Normal, 0);
+			var ball = new BallState {
+				Mass = 1, Radius = 25, Position = new float3(40, 0, 25) + normal * 25,
+				Velocity = new float3(lateral, 0, 0) - normal * 10,
+			};
+			var sling = new LineSlingshotState { AngleCorrection = SlingshotAngleCorrection.Default };
+			var state = default(PhysicsState);
+			using var queue = new NativeQueue<EventData>(Allocator.TempJob);
+			var events = queue.AsParallelWriter();
+			line.Collide(ref ball, ref events, sling, new CollisionEventData { HitNormal = normal }, ref state);
+			Assert.That(queue.Count, Is.EqualTo(1));
+			Assert.That(math.dot(ball.Velocity, normal), Is.Positive);
+			Assert.That(ball.Velocity.x, Is.EqualTo(lateral == 0 ? -9.8f : lateral).Within(0.001f));
 		}
 
 		[Test]
