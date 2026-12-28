@@ -139,8 +139,13 @@ namespace VisualPinball.Unity
 
 				// !! magic distance, must be a new place if only by a little
 				if (distLs > 0.25f) {
-					if (!slingshotState.IsDisabled) {
-						slingshotState.AngleCorrection.Apply(ref ball, V2, V1, hitNormal.xy, surfaceVelocity);
+					if (!slingshotState.IsDisabled && slingshotState.AngleCorrection.Enabled) {
+						var toPlayfield = float3x3.identity;
+						if (!Header.IsTransformed) {
+							ref var colliders = ref (collEvent.IsKinematic ? ref state.KinematicColliders : ref state.Colliders);
+							toPlayfield = new float3x3(state.GetNonTransformableColliderMatrix(collEvent.ColliderId, ref colliders));
+						}
+						slingshotState.AngleCorrection.Apply(ref ball, V2, V1, hitNormal.xy, surfaceVelocity, toPlayfield);
 					}
 					events.Enqueue(new EventData(EventId.SurfaceEventsSlingshot, Header.ItemId, ball.Id, true));
 

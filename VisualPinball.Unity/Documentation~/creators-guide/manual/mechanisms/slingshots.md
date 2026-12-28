@@ -150,7 +150,7 @@ The optional **Coil Model** asset is stored and packaged for a future physical a
 
 ## Kick angle correction
 
-With standard physics, each guide-based Rubber Slingshot has **Kick > Angle Correction** enabled by default. A qualifying kick rotates the outgoing velocity in the playfield plane, preserving its speed and vertical motion. Clear **Enabled** to use the wall rebound alone. Ordinary slingshot walls are unaffected. Unified physics computes the kick from the moving arm and rubber directly and skips this correction.
+With standard physics, each guide-based Rubber Slingshot has **Kick > Angle Correction** enabled by default. A qualifying kick rotates the outgoing velocity in the playfield plane, preserving its speed and vertical motion. Clear **Enabled** to use the wall rebound alone. Use a dedicated wall with exactly one marked slingshot edge. VPE skips correction if multiple active slingshots share a wall or the edge is ambiguous. Ordinary slingshot walls are unaffected. Unified physics computes the kick from the moving arm and rubber directly and skips this correction.
 
 VPE projects the ball center onto the active wall edge to find the contact position, clamped to the ends. The edge runs left to right on the usual lower pair. Rotated slingshots steer toward the nearer end as well. A glancing rebound keeps its original direction if the correction would turn it back into the wall or leave it moving too slowly to clear a moving wall. The correction varies linearly through these points.
 

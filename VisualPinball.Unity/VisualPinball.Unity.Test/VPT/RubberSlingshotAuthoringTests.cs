@@ -317,6 +317,25 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void CorrectionRequiresExclusiveWallAndSingleKickEdge()
+		{
+			var left = CreateRubber(ThreePosts);
+			var right = CreateRubber(ThreePosts);
+			var a = RubberSlingshotAuthoring.Add(left, RubberSlingshotAuthoring.FindSpans(left)[0].Binding);
+			var b = RubberSlingshotAuthoring.Add(right, RubberSlingshotAuthoring.FindSpans(right)[0].Binding);
+			var slings = new[] { a, b };
+			Assert.That(a.AngleCorrectionError(slings), Is.Null);
+			b.AngleCorrection.Enabled = false;
+			b.SlingshotWall = a.SlingshotWall;
+			Assert.That(a.AngleCorrectionError(slings), Does.Contain("dedicated"));
+			b.enabled = false;
+			var points = a.SlingshotWall.DragPoints;
+			points[1].IsSlingshot = true;
+			a.SlingshotWall.DragPoints = points;
+			Assert.That(a.AngleCorrectionError(slings), Does.Contain("exactly one"));
+		}
+
+		[Test]
 		public void EverySlingshotWallOfATableHasItsOwnName()
 		{
 			var table = new GameObject("Table");

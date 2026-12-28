@@ -141,6 +141,18 @@ namespace VisualPinball.Unity
 		public bool TryResolveSpan(out ResolvedRubberSpan resolved, out string error)
 			=> RubberSpanResolver.TryResolve(Rubber, _span, out resolved, out error);
 
+		// The collision state is keyed by wall, not by rubber or by edge.
+		internal string AngleCorrectionError(IEnumerable<RubberSlingshotComponent> slings)
+		{
+			if (slings.Any(other => other != this && other.isActiveAndEnabled && other.SlingshotWall == _slingshotWall)) {
+				return "Angle correction needs a dedicated wall. Another active slingshot uses this one.";
+			}
+			if (_slingshotWall.DragPoints.Count(point => point.IsSlingshot) != 1) {
+				return "Angle correction needs exactly one slingshot edge on the wall.";
+			}
+			return null;
+		}
+
 		public IReadOnlyList<string> ValidateConfiguration(bool includeSceneUniqueness = false)
 		{
 			var errors = new List<string>();
@@ -169,7 +181,12 @@ namespace VisualPinball.Unity
 			}
 
 			if (includeSceneUniqueness && spanResolved && errors.Count == 0) {
-				foreach (var other in FindObjectsByType<RubberSlingshotComponent>(FindObjectsInactive.Include)) {
+				var slings = FindObjectsByType<RubberSlingshotComponent>(FindObjectsInactive.Include);
+				if (AngleCorrection.Enabled && GetComponentInParent<PhysicsEngine>() is not { UseUnifiedPhysics: true }
+					&& AngleCorrectionError(slings) is { } error) {
+					errors.Add(error);
+				}
+				foreach (var other in slings) {
 					if (other == this || other.Rubber != Rubber
 						|| !other.TryResolveSpan(out var otherResolved, out _)) {
 						continue;
