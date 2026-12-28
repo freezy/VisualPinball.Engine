@@ -254,13 +254,13 @@ namespace VisualPinball.Unity.Test
 			var ball = new BallState { Position = new float3(60, 50, 0), Velocity = new float3(10, 0, -2) };
 			var end = new float2(100, 0);
 			var correction = SlingshotAngleCorrection.Default;
-			correction.Apply(ref ball, float2.zero, end, new float2(1, 0), float2.zero);
+			correction.Apply(ref ball, float2.zero, end, new float2(1, 0), float2.zero, float3x3.identity);
 			Assert.That(ball.Velocity.y, Is.EqualTo(5f).Within(0.0001f));
 			Assert.That(math.length(ball.Velocity.xy), Is.EqualTo(10f).Within(0.0001f));
 			Assert.That(ball.Velocity.z, Is.EqualTo(-2f));
 			var velocity = ball.Velocity;
-			correction.Apply(ref ball, end, end, new float2(1, 0), float2.zero);
-			default(SlingshotAngleCorrection).Apply(ref ball, float2.zero, end, new float2(1, 0), float2.zero);
+			correction.Apply(ref ball, end, end, new float2(1, 0), float2.zero, float3x3.identity);
+			default(SlingshotAngleCorrection).Apply(ref ball, float2.zero, end, new float2(1, 0), float2.zero, float3x3.identity);
 			Assert.That(ball.Velocity, Is.EqualTo(velocity));
 		}
 
@@ -283,10 +283,40 @@ namespace VisualPinball.Unity.Test
 			var normal = new float2(0, -1);
 			var end = new float2(100, 0);
 			var correction = SlingshotAngleCorrection.Default;
-			correction.Apply(ref ball, float2.zero, end, normal, 9f * normal);
+			correction.Apply(ref ball, float2.zero, end, normal, 9f * normal, float3x3.identity);
 			Assert.That(ball.Velocity, Is.EqualTo(velocity));
-			correction.Apply(ref ball, float2.zero, end, normal, float2.zero);
+			correction.Apply(ref ball, float2.zero, end, normal, float2.zero, float3x3.identity);
 			Assert.That(ball.Velocity.x, Is.EqualTo(-5f).Within(0.0001f));
+		}
+
+		[TestCase(9f, 1f)]
+		[TestCase(0f, 2f)]
+		public void ShouldCorrectKinematicCollisionsInPlayfieldSpace(float wallSpeed, float scale)
+		{
+			using var harness = new PhysicsStateHarness();
+			var transforms = new NativeParallelHashMap<int, float4x4>(1, Allocator.TempJob);
+			var references = new ColliderReference(ref transforms, Allocator.TempJob, true);
+			try {
+				var matrix = float4x4.Scale(scale, 1, 1);
+				var info = new ColliderInfo { ItemId = 99, FireEvents = true, Material = new PhysicsMaterialData { Elasticity = 0.05f } };
+				references.Add(new LineSlingshotCollider(0, new float2(100, 0), float2.zero, 0, 50, info), matrix);
+				using var colliders = new NativeColliders(ref references, Allocator.TempJob);
+				harness.KinematicTransforms.Add(99, matrix);
+				harness.KinematicVelocities.Add(99, new KinematicVelocityState { LinearVelocity = new float3(0, -wallSpeed, 0) });
+				var state = harness.CreateState();
+				state.KinematicColliders = colliders;
+				var line = state.KinematicColliders.LineSlingShot(0);
+				var ball = new BallState { Mass = 1, Radius = 25, Position = new float3(40, -25, 25), Velocity = new float3(0, 10, 0) };
+				var hit = new CollisionEventData { HitNormal = new float3(0, -1, 0), IsKinematic = true, ColliderId = 0 };
+				var sling = new LineSlingshotState { AngleCorrection = SlingshotAngleCorrection.Default };
+				line.Collide(ref ball, ref state.EventQueue, sling, hit, ref state);
+				var world = math.rotate(matrix, ball.Velocity);
+				Assert.That(world.x, Is.EqualTo(wallSpeed > 0 ? 0f : -0.25f).Within(0.001f));
+				Assert.That(math.length(world), Is.EqualTo(wallSpeed + 0.05f * (10f + wallSpeed)).Within(0.001f));
+			} finally {
+				references.Dispose();
+				transforms.Dispose();
+			}
 		}
 
 		[TestCase(false, 0f)]

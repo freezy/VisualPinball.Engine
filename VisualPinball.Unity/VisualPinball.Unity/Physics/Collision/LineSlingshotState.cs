@@ -58,14 +58,18 @@ namespace VisualPinball.Unity
 			return t < 0.5f ? -angle : angle;
 		}
 
-		internal readonly void Apply(ref BallState ball, float2 a, float2 b, float2 normal, float2 surfaceVelocity)
+		internal readonly void Apply(ref BallState ball, float2 a, float2 b, float2 normal, float2 surfaceVelocity, float3x3 toPlayfield)
 		{
 			var angle = Angle(ball.Position.xy, a, b);
 			if (angle != 0f && math.isfinite(angle)) {
-				var rotated = math.mul(float2x2.Rotate(math.radians(angle)), ball.Velocity.xy);
+				// Kinematic colliders resolve in local space. Rotate in the playfield
+				// so non-uniform scale cannot change speed or vertical motion.
+				var velocity = math.mul(toPlayfield, ball.Velocity);
+				velocity.xy = math.mul(float2x2.Rotate(math.radians(angle)), velocity.xy);
+				var rotated = math.mul(math.inverse(toPlayfield), velocity);
 				// Keep the original rebound if a glancing kick would turn back into the wall.
-				if (math.dot(rotated - surfaceVelocity, normal) > 0f) {
-					ball.Velocity.xy = rotated;
+				if (math.dot(rotated.xy - surfaceVelocity, normal) > 0f) {
+					ball.Velocity = rotated;
 				}
 			}
 		}
