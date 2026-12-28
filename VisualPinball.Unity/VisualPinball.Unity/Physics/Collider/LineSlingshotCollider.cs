@@ -136,7 +136,7 @@ namespace VisualPinball.Unity
 				// !! magic distance, must be a new place if only by a little
 				if (distLs > 0.25f) {
 					if (!slingshotState.IsDisabled) {
-						slingshotState.AngleCorrection.Apply(ref ball, V1, V2);
+						slingshotState.AngleCorrection.Apply(ref ball, V2, V1, hitNormal.xy);
 					}
 					events.Enqueue(new EventData(EventId.SurfaceEventsSlingshot, Header.ItemId, ball.Id, true));
 
