@@ -39,16 +39,16 @@ namespace VisualPinball.Unity
 
 		internal readonly float Angle(float2 ball, float2 a, float2 b)
 		{
-			if (!Enabled || math.lengthsq(b - a) < 1e-10f) {
+			var delta = b - a;
+			var lengthSq = math.lengthsq(delta);
+			if (!Enabled || lengthSq < 1e-10f) {
 				return 0;
 			}
 
 			// V2 to V1 runs left to right on the usual lower pair and keeps
 			// the kick directed toward the nearer end on rotated slingshots.
-			var delta = b - a;
-			var t = math.abs(delta.x) > math.abs(delta.y)
-				? (ball.x - a.x) / delta.x
-				: (ball.y - a.y) / delta.y;
+			// Project away the normal offset so ball radius cannot move a hit across the midpoint.
+			var t = math.dot(ball - a, delta) / lengthSq;
 			var x = math.max(0f, math.min(t, 1f - t));
 			var shoulder = math.clamp(ShoulderPosition, 0.001f, 0.498f);
 			var peak = math.clamp(PeakPosition, shoulder + 0.001f, 0.499f);
@@ -58,13 +58,13 @@ namespace VisualPinball.Unity
 			return t < 0.5f ? -angle : angle;
 		}
 
-		internal readonly void Apply(ref BallState ball, float2 a, float2 b, float2 normal)
+		internal readonly void Apply(ref BallState ball, float2 a, float2 b, float2 normal, float2 surfaceVelocity)
 		{
 			var angle = Angle(ball.Position.xy, a, b);
 			if (angle != 0f && math.isfinite(angle)) {
 				var rotated = math.mul(float2x2.Rotate(math.radians(angle)), ball.Velocity.xy);
 				// Keep the original rebound if a glancing kick would turn back into the wall.
-				if (math.dot(rotated, normal) > 0f) {
+				if (math.dot(rotated - surfaceVelocity, normal) > 0f) {
 					ball.Velocity.xy = rotated;
 				}
 			}

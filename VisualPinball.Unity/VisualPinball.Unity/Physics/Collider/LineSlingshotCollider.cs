@@ -125,6 +125,10 @@ namespace VisualPinball.Unity
 				ball.Velocity -= hitNormal * force;
 			}
 
+			// Use the same contact as Collide3DWall, before it resolves penetration.
+			var surfaceVelocity = collEvent.IsKinematic && slingshotState.AngleCorrection.Enabled
+				? state.GetKinematicSurfaceVelocity(in collEvent, ball.Position - ball.Radius * hitNormal).xy
+				: float2.zero;
 			BallCollider.Collide3DWall(ref ball, in Header.Material, in collEvent, in hitNormal, ref state);
 
 			if (/*m_obj &&*/ Header.FireEvents /*&& !m_psurface->m_disabled*/ && threshold) { // todo enabled
@@ -136,7 +140,7 @@ namespace VisualPinball.Unity
 				// !! magic distance, must be a new place if only by a little
 				if (distLs > 0.25f) {
 					if (!slingshotState.IsDisabled) {
-						slingshotState.AngleCorrection.Apply(ref ball, V2, V1, hitNormal.xy);
+						slingshotState.AngleCorrection.Apply(ref ball, V2, V1, hitNormal.xy, surfaceVelocity);
 					}
 					events.Enqueue(new EventData(EventId.SurfaceEventsSlingshot, Header.ItemId, ball.Id, true));
 

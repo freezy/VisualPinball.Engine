@@ -242,7 +242,7 @@ namespace VisualPinball.Unity.Test
 			foreach (var y in new[] { -100f, 100f }) {
 				var a = new float2(10, 30);
 				var b = a + new float2(40, y);
-				var center = new float2(22, a.y + t * y);
+				var center = math.lerp(a, b, t);
 				Assert.That(correction.Angle(center, a, b), Is.EqualTo(angle).Within(0.0001f));
 				Assert.That(correction.Angle(center, b, a), Is.EqualTo(-angle).Within(0.0001f));
 			}
@@ -252,16 +252,41 @@ namespace VisualPinball.Unity.Test
 		public void ShouldRotateOnlyPlanarVelocityAndIgnoreDisabledOrDegenerateCorrection()
 		{
 			var ball = new BallState { Position = new float3(60, 50, 0), Velocity = new float3(10, 0, -2) };
-			var end = new float2(100, 10);
+			var end = new float2(100, 0);
 			var correction = SlingshotAngleCorrection.Default;
-			correction.Apply(ref ball, float2.zero, end, new float2(1, 0));
+			correction.Apply(ref ball, float2.zero, end, new float2(1, 0), float2.zero);
 			Assert.That(ball.Velocity.y, Is.EqualTo(5f).Within(0.0001f));
 			Assert.That(math.length(ball.Velocity.xy), Is.EqualTo(10f).Within(0.0001f));
 			Assert.That(ball.Velocity.z, Is.EqualTo(-2f));
 			var velocity = ball.Velocity;
-			correction.Apply(ref ball, end, end, new float2(1, 0));
-			default(SlingshotAngleCorrection).Apply(ref ball, float2.zero, end, new float2(1, 0));
+			correction.Apply(ref ball, end, end, new float2(1, 0), float2.zero);
+			default(SlingshotAngleCorrection).Apply(ref ball, float2.zero, end, new float2(1, 0), float2.zero);
 			Assert.That(ball.Velocity, Is.EqualTo(velocity));
+		}
+
+		[Test]
+		public void ShouldSampleContactEvenWhenBallCenterCrossesMidpoint()
+		{
+			var end = new float2(100, 80);
+			var normal = math.normalize(new float2(80, -100));
+			var center = 0.4f * end + 25f * normal;
+			Assert.That(center.x, Is.GreaterThan(50f));
+			Assert.That(SlingshotAngleCorrection.Default.Angle(center, float2.zero, end),
+				Is.EqualTo(-30f).Within(0.0001f));
+		}
+
+		[Test]
+		public void ShouldRejectRotationThatOnlyClearsAStationaryWall()
+		{
+			var velocity = new float3(0, -10, 0);
+			var ball = new BallState { Position = new float3(40, -25, 0), Velocity = velocity };
+			var normal = new float2(0, -1);
+			var end = new float2(100, 0);
+			var correction = SlingshotAngleCorrection.Default;
+			correction.Apply(ref ball, float2.zero, end, normal, 9f * normal);
+			Assert.That(ball.Velocity, Is.EqualTo(velocity));
+			correction.Apply(ref ball, float2.zero, end, normal, float2.zero);
+			Assert.That(ball.Velocity.x, Is.EqualTo(-5f).Within(0.0001f));
 		}
 
 		[TestCase(false, 0f)]
