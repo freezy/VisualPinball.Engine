@@ -148,6 +148,18 @@ When the coil energizes, the arm kicks every ball in front of the rubber that is
 
 The optional **Coil Model** asset is stored and packaged for a future physical arm model; this version does not consult it.
 
+## Kick angle correction
+
+With standard physics, each guide-based Rubber Slingshot has **Kick > Angle Correction** enabled by default. A qualifying kick rotates the outgoing velocity in the playfield plane, preserving its speed and vertical motion. Clear **Enabled** to use the wall rebound alone. Ordinary slingshot walls are unaffected. Unified physics computes the kick from the moving arm and rubber directly and skips this correction.
+
+VPE orders the active wall edge from left to right and uses the ball center along the longer axis, clamped to the ends. The correction varies linearly through these points.
+
+| Position along the edge | 0% | 30% | 40% | 50% | 60% | 70% | 100% |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Angle in degrees | -3 | -5 | -30 | 0 | +30 | +5 | +3 |
+
+Set **End Angle**, **Shoulder Angle** and **Peak Angle** as positive magnitudes. **Shoulder Position** and **Peak Position** are fractions of the full span measured inward from each end. Keep the shoulder closer to the end than the peak. Changes take effect when you start the table.
+
 ## Animation
 
 The arm is a [Motion Controller](xref:motion_controller): assign one under *Arm* in the Rubber Slingshot inspector. The slingshot's coil feeds the controller's coil, so the controller's **Coil Mode**, travel durations, curves and its Motion Transform followers decide how the arm moves. **One Shot** with a short **Activation Duration** and **Release Duration** matches a real slingshot arm. With a Rubber Deformation Renderer on the rubber, every hit twangs the cord inward, and the cord follows the arm outward at the contact position by **Arm Tip Travel** minus **Arm Rest Clearance** times the controller's position, so cord and arm always stay in phase. A rubber without a Motion Controller still shows the kick on the cord, over the renderer's **Animation Duration** on its **Kick Curve**.

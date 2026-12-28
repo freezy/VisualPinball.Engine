@@ -54,6 +54,9 @@ namespace VisualPinball.Unity
 		[Tooltip("The Surface in front of the span whose slingshot edge kicks the ball. Its slingshot event closes this slingshot's switch.")]
 		[SerializeField] private SurfaceComponent _slingshotWall;
 
+		[Tooltip("Rotate the outgoing velocity on standard physics kicks. Unified physics models the arm directly.")]
+		public SlingshotAngleCorrection AngleCorrection = SlingshotAngleCorrection.Default;
+
 		[Tooltip("When on, the switch fires the coil by itself, the way a real slingshot's switch is wired straight to it. Turn it off to drive the coil only from the gamelogic engine or a player wire.")]
 		[SerializeField] private bool _selfWired = DefaultSelfWired;
 
