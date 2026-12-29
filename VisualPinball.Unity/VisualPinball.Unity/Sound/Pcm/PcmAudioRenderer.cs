@@ -638,7 +638,7 @@ namespace VisualPinball.Unity
 			SoundPlayback.Synchronize(this);
 			NativePcmSession.VpePcmMetrics(_session.Context, _meters, _meters.Length);
 			_session.ProcessingMeters(_processingMeters);
-			if (VpeProfiler.ReportsIncidents && Time.unscaledTime >= _nextAudioReport) ReportAudio();
+			if (!PlayerLevel && VpeProfiler.ReportsIncidents && Time.unscaledTime >= _nextAudioReport) ReportAudio();
 		}
 
 		// Read the mixer's counters on the main thread. Empty reads by a polling
