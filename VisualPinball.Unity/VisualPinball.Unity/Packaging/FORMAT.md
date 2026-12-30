@@ -411,7 +411,7 @@ room/
 ├── meta/
 │   ├── materials.json       ← as a table's
 │   ├── lights.json          ← as a table's, with the bake mode
-│   └── environment.json     ← sky, reflection probes, fog, lightmaps
+│   └── environment.json     ← sky, backdrop, reflection probes, fog, lightmaps
 ├── textures/                ← image sources, as a table's
 ├── lighting/                ← generated lighting data (DDS), see below
 ├── assets/                  ← as a table's, sound assets only (the ambience's)
@@ -470,6 +470,7 @@ Pipeline-neutral. There is no exposure field: rooms are authored against the tab
 ```json
 { "version": 1,
   "sky": { "kind": "cubemap", "cubemap": "lighting/sky.dds", "intensityEv": 4, "rotation": 0 },
+  "backdrop": { "cubemap": "lighting/backdrop.dds", "intensityEv": 7, "rotation": -58 },
   "reflectionProbes": [ { "nodeId": "…", "cubemap": "lighting/probe-0.dds", "size": { "x": 6, "y": 3, "z": 8 },
     "offset": { "x": 0, "y": 1.5, "z": 0 }, "boxProjection": true, "blendDistance": 0.5, "importance": 1, "intensity": 1 } ],
   "fog": { "enabled": true, "color": { … }, "start": 2, "end": 30, "density": 0 },
@@ -480,22 +481,23 @@ Pipeline-neutral. There is no exposure field: rooms are authored against the tab
 | Field | Meaning |
 | --- | --- |
 | `sky` | `kind` `cubemap` (a BC6H cube, for enclosed rooms the exporter's capture from the primary spot), `color` (`color`) or `gradient` (`top`, `horizon`, `bottom`, `sharpness`). `intensityEv`: a texel of 1 shines with 2^`intensityEv` nits. `rotation`: degrees about +Y, turning like a transform (clockwise seen from above). The sky drives the ambient light and the default reflections. |
+| `backdrop` | Optional, only with a `sky`: a BC6H cube that is seen behind the room instead of the sky, such as the view out of an enclosed room's windows. It lights nothing; the sky does, whether it is seen or not. `intensityEv` and `rotation` as the sky's, and independent of them. A reader that doesn't know the field shows the sky. |
 | `reflectionProbes` | The node the probe was captured at, the influence box (`size` in the node's axes and units, so the node's scale applies, `offset` of its centre from the capture point, likewise), box projection, blend distance, importance, intensity and a BC6H cubemap with its prefiltered mips. URP samples the stored mips; HDRP convolves the probe into its own atlas from the top mip. |
 | `fog` | Colour, linear `start`/`end`, or exponential squared `density` per metre (0 for linear). HDRP only has exponential fog, which starts at the camera, so it approximates: a mean free path (the distance that takes 63% of the light) of `end` − `start` for linear fog and 1/`density` for exponential squared fog, at least 1 m, with `end`, when set, as its maximum fog distance. |
 | `lightmaps` | `mode` `nonDirectional` or `directional`; `maps` with a BC6H `color` map and, in directional mode, a BC7 (linear) `direction` map; `renderers` say which renderer reads which part of which map: `slot` is the renderer's index among its node's renderers, `scaleOffset` is xy scale, zw offset. |
 
-The sky and the probes are captured in the room's exported axes; a player that turns the room turns them
+The sky, the backdrop and the probes are in the room's exported axes; a player that turns the room turns them
 with it.
 
 ### Generated lighting data
 
-Lighting the exporter generates (the sky or spot capture, the probes, the lightmaps) is stored as **DDS**,
+Lighting the exporter generates (the sky or spot capture, the backdrop, the probes, the lightmaps) is stored as **DDS**,
 an exception to *derived data isn't part of the format*: there is no source image to cook from, an HDR
 decode and encode at load would cost more than the room, and the encodings are the ones every PC GPU
 samples. Only the DX10 header variant is allowed, with `DXGI_FORMAT_BC6H_UF16` (95) for the sky, the
-probes and the colour lightmaps, and `DXGI_FORMAT_BC7_UNORM` (98, linear) for directional maps (BC7 because
+backdrop, the probes and the colour lightmaps, and `DXGI_FORMAT_BC7_UNORM` (98, linear) for directional maps (BC7 because
 the shader divides by the direction's alpha, which BC6H doesn't have); a file in another encoding than its
-role's is refused, by the writer and by readers. The sky and the probes are cubemaps, lightmaps 2D. Cubemaps set the cube flags in both headers and carry all six faces; the
+role's is refused, by the writer and by readers. The sky, the backdrop and the probes are cubemaps, lightmaps 2D. Cubemaps set the cube flags in both headers and carry all six faces; the
 data is face by face, each with its mips from the largest down. Top-level sizes are multiples of 4. The
 pixel format size is 32. A file whose header and length disagree is refused.
 
@@ -511,7 +513,7 @@ that load the table for a monitor never read `room/`.
 
 The `room` (descriptor) and `environment` schemas start at 1 and follow the rules of the other payloads:
 optional fields may be added within a version (readers skip fields they don't know), anything else raises
-it. The room's `items`, `materials` and `lights` versions are checked as a table's are. A room needs no
+it: `backdrop` came that way, within `environment` 1. The room's `items`, `materials` and `lights` versions are checked as a table's are. A room needs no
 `formatVersion` of its own: rooms came with format 3, and readers refuse a room in an older one.
 
 ## Reader requirements

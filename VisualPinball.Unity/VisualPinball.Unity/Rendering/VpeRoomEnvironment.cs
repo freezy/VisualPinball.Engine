@@ -20,7 +20,8 @@ namespace VisualPinball.Unity
 {
 	/// <summary>
 	/// The sky of a room: a cubemap of linear radiance, which the pipeline shows behind the room and derives the
-	/// ambient light and the default reflections from.
+	/// ambient light and the default reflections from. With a <see cref="Backdrop"/>, that one shows instead, and
+	/// the sky only lights.
 	/// </summary>
 	public struct VpeRoomSky
 	{
@@ -39,6 +40,18 @@ namespace VisualPinball.Unity
 		/// Unity's sky shaders turn the other way round; the appliers convert.
 		/// </summary>
 		public float Rotation;
+
+		/// <summary>
+		/// What is seen behind the room instead of the sky, a cubemap with mips, or null: the view out of an enclosed
+		/// room, whose light is the room's own.
+		/// </summary>
+		public Texture Backdrop;
+
+		/// <summary>The backdrop's brightness in stops above <see cref="ExposureEv"/>, so it follows a change of that.</summary>
+		public float BackdropExposureEv;
+
+		/// <summary>How far the backdrop is turned from the sky, in degrees, in the sense of <see cref="Rotation"/>.</summary>
+		public float BackdropRotation;
 	}
 
 	/// <summary>Fog in the room. Linear between <see cref="Start"/> and <see cref="End"/> when there's no density.</summary>

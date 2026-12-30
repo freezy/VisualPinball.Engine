@@ -502,6 +502,11 @@ namespace VisualPinball.Unity
 					_ => Own(room, new VpeSkyGradient(sky.Top, sky.Horizon, sky.Bottom, sky.Sharpness).CreateCubemap(64)),
 				};
 				room.Environment.Sky = new VpeRoomSky { Cubemap = cubemap, ExposureEv = sky.IntensityEv, Rotation = sky.Rotation };
+				if (payload.Backdrop != null) {
+					room.Environment.Sky.Backdrop = Load(payload.Backdrop.Cubemap, true, VpeDdsFormat.Bc6h, "Room Backdrop");
+					room.Environment.Sky.BackdropExposureEv = payload.Backdrop.IntensityEv - sky.IntensityEv;
+					room.Environment.Sky.BackdropRotation = payload.Backdrop.Rotation - sky.Rotation;
+				}
 			}
 			if (payload.Fog != null) {
 				room.Environment.Fog = new VpeRoomFog {

@@ -98,6 +98,107 @@ namespace VisualPinball.Unity.Test
 			Assert.That(loaded.OwnedAssets, Does.Contain(sky.Cubemap));
 		}
 
+		[UnityTest]
+		public IEnumerator ABackdropComesBackBesideTheSkyThatLights()
+		{
+			var (room, _, probeNode) = Room("Loft");
+			var options = WithBackdrop(Options(probeNode));
+			var path = Temp(".vpr");
+			PackageWriter.ForRoom(room, options).WritePackageSync(path);
+
+			var load = Load(path);
+			while (!load.IsCompleted) {
+				yield return null;
+			}
+			var loaded = Take(load);
+			var sky = loaded.Environment.Sky;
+			Assert.That(sky.Cubemap.width, Is.EqualTo(4), "the sky still lights");
+			Assert.That(sky.Backdrop, Is.InstanceOf<Cubemap>());
+			Assert.That(sky.Backdrop.width, Is.EqualTo(16));
+			Assert.That(sky.ExposureEv + sky.BackdropExposureEv, Is.EqualTo(7.5f).Within(1e-4f));
+			Assert.That(Mathf.DeltaAngle(sky.Rotation + sky.BackdropRotation, -58f), Is.EqualTo(0f).Within(1e-3f));
+			Assert.That(loaded.OwnedAssets, Does.Contain(sky.Backdrop));
+		}
+
+		[Test]
+		public void ABackdropNeedsAnImageAndASky()
+		{
+			var (room, _, probeNode) = Room("Loft");
+			var path = Temp(".vpr");
+
+			var options = WithBackdrop(Options(probeNode));
+			options.Lighting.Remove("lighting/backdrop.dds");
+			var e = ExportError(() => PackageWriter.ForRoom(room, options).WritePackageSync(path));
+			Assert.That(e, Is.InstanceOf<InvalidOperationException>());
+			Assert.That(e.Message, Does.Contain("lighting/backdrop.dds"));
+
+			var environment = WithBackdrop(Options(probeNode)).Environment;
+			environment.ReflectionProbes.Clear();
+			Assert.That(environment.Validate(), Is.Null);
+			environment.Backdrop.Cubemap = "../outside.dds";
+			Assert.That(environment.Validate(), Does.Contain("backdrop"));
+			environment.Backdrop.Cubemap = "lighting/backdrop.dds";
+			environment.Backdrop.IntensityEv = float.NaN;
+			Assert.That(environment.Validate(), Does.Contain("intensity"));
+			environment.Backdrop.IntensityEv = 0f;
+			environment.Sky = null;
+			Assert.That(environment.Validate(), Does.Contain("no sky"));
+		}
+
+		[Test]
+		public void TheAmbientLightOfACubemapIsItsCosineWeightedMean()
+		{
+			var ambient = new VpeCubemapAmbient();
+			var directions = new[] { Vector3.up, Vector3.down, Vector3.forward, Vector3.right };
+			var results = new Color[4];
+
+			var even = new VpeSkyGradient(Color.white, Color.white, Color.white).CreateCubemap(64);
+			_objects.Add(even);
+			if (!ambient.TryCompute(even, 0f, 2f, out var probe)) {
+				Assert.Ignore("needs a GPU that renders and reads back half-float cubemaps");
+			}
+			probe.Evaluate(directions, results);
+			Assert.That(results.Select(c => c.g), Is.All.EqualTo(2f).Within(0.01f), "a sky of 1 lights with 1, times the scale");
+
+			// 1 above the horizon falling to 0 at it: a surface facing up gets the mean of y over the cosine lobe, 2/3
+			var above = new VpeSkyGradient(Color.white, Color.black, Color.black).CreateCubemap(64);
+			_objects.Add(above);
+			Assert.That(ambient.TryCompute(above, 0f, 1f, out probe), Is.True, "another cubemap is read anew");
+			probe.Evaluate(directions, results);
+			Assert.That(results[0].g, Is.EqualTo(2f / 3f).Within(0.04f), "up");
+			Assert.That(results[1].g, Is.EqualTo(0f).Within(0.04f), "down");
+			Assert.That(results[2].g, Is.EqualTo(results[3].g).Within(0.01f), "the same all around");
+		}
+
+		[Test]
+		public void TheAmbientLightOfACubemapTurnsLikeATransform()
+		{
+			// lit from ahead (+Z) only
+			var cube = new Cubemap(16, TextureFormat.RGBAHalf, true);
+			_objects.Add(cube);
+			for (var face = 0; face < 6; face++) {
+				var color = face == (int)CubemapFace.PositiveZ ? Color.white : Color.black;
+				cube.SetPixels(Enumerable.Repeat(color, 16 * 16).ToArray(), (CubemapFace)face);
+			}
+			cube.Apply(true);
+			var ambient = new VpeCubemapAmbient();
+			if (!ambient.TryCompute(cube, 0f, 1f, out var straight)) {
+				Assert.Ignore("needs a GPU that renders and reads back half-float cubemaps");
+			}
+			Assert.That(ambient.TryCompute(cube, 30f, 1f, out var turned), Is.True);
+			var rotation = Quaternion.Euler(0f, 30f, 0f);
+			var before = new[] { Vector3.forward, Vector3.right, Vector3.up, new Vector3(0.6f, 0f, 0.8f) };
+			var after = before.Select(d => rotation * d).ToArray();
+			var expected = new Color[4];
+			var actual = new Color[4];
+			straight.Evaluate(before, expected);
+			turned.Evaluate(after, actual);
+			Assert.That(expected[0].g, Is.GreaterThan(expected[1].g + 0.2f), "it is lit from ahead");
+			for (var i = 0; i < 4; i++) {
+				Assert.That(actual[i].g, Is.EqualTo(expected[i].g).Within(0.01f), before[i].ToString());
+			}
+		}
+
 		[Test]
 		public void ARoomWithOtherComponentsIsRefusedOnExport()
 		{
@@ -593,6 +694,17 @@ namespace VisualPinball.Unity.Test
 			options.Lighting["lighting/sky.dds"] = Cube(4);
 			options.Lighting["lighting/probe-0.dds"] = Cube(8);
 			options.ProbeNodes.Add(probeNode);
+			return options;
+		}
+
+		private static RoomExportOptions WithBackdrop(RoomExportOptions options)
+		{
+			options.Environment.Backdrop = new VpeRoomEnvironmentPayload.BackdropData {
+				Cubemap = "lighting/backdrop.dds",
+				IntensityEv = 7.5f,
+				Rotation = -58f,
+			};
+			options.Lighting["lighting/backdrop.dds"] = Cube(16);
 			return options;
 		}
 

@@ -33,6 +33,7 @@ namespace VisualPinball.Unity
 
 		public int Version = CurrentVersion;
 		public SkyData Sky;
+		public BackdropData Backdrop;
 		public List<ProbeData> ReflectionProbes = new();
 		public FogData Fog;
 		public LightmapsData Lightmaps;
@@ -58,6 +59,17 @@ namespace VisualPinball.Unity
 			/// <summary>The sky's brightness in stops: a texel (or colour) of 1 shines with 2^IntensityEv.</summary>
 			public float IntensityEv;
 			/// <summary>Degrees, like a transform's yaw: clockwise seen from above.</summary>
+			public float Rotation;
+		}
+
+		/// <summary>What is seen behind the room instead of the sky, which then only lights it.</summary>
+		public sealed class BackdropData
+		{
+			/// <summary>A BC6H cubemap DDS, relative to <c>room/</c>.</summary>
+			public string Cubemap;
+			/// <summary>As the sky's: a texel of 1 shines with 2^IntensityEv.</summary>
+			public float IntensityEv;
+			/// <summary>As the sky's, and apart from it.</summary>
 			public float Rotation;
 		}
 
@@ -149,6 +161,12 @@ namespace VisualPinball.Unity
 				if (!Finite(Sky.IntensityEv) || Sky.IntensityEv < -20f || Sky.IntensityEv > 20f) return "the sky's intensity is out of range";
 				if (!Finite(Sky.Rotation)) return "the sky's rotation is no number";
 			}
+			if (Backdrop != null) {
+				if (Sky == null) return "there is a backdrop, but no sky to light the room";
+				if (!VpeRoomPaths.IsEntry(Backdrop.Cubemap)) return $"the backdrop's cubemap '{Backdrop.Cubemap}' isn't a path inside the room";
+				if (!Finite(Backdrop.IntensityEv) || Backdrop.IntensityEv < -20f || Backdrop.IntensityEv > 20f) return "the backdrop's intensity is out of range";
+				if (!Finite(Backdrop.Rotation)) return "the backdrop's rotation is no number";
+			}
 			ReflectionProbes ??= new List<ProbeData>();
 			if (ReflectionProbes.Count > MaxReflectionProbes) return $"{ReflectionProbes.Count} reflection probes, at most {MaxReflectionProbes} are allowed";
 			foreach (var probe in ReflectionProbes) {
@@ -183,13 +201,16 @@ namespace VisualPinball.Unity
 
 		/// <summary>
 		/// The generated lighting files the payload names, each with the shape and encoding it must have: BC6H for
-		/// the sky, the probes and the colour lightmaps, linear BC7 for directional maps (their alpha matters).
+		/// the sky, the backdrop, the probes and the colour lightmaps, linear BC7 for directional maps (their alpha matters).
 		/// The writer checks what it writes against this, the reader what it reads.
 		/// </summary>
 		public IEnumerable<(string Path, bool Cube, VpeDdsFormat Format)> LightingFiles()
 		{
 			if (Sky?.Kind == SkyKinds.Cubemap) {
 				yield return (Sky.Cubemap, true, VpeDdsFormat.Bc6h);
+			}
+			if (Backdrop != null) {
+				yield return (Backdrop.Cubemap, true, VpeDdsFormat.Bc6h);
 			}
 			foreach (var probe in ReflectionProbes ?? new List<ProbeData>()) {
 				yield return (probe.Cubemap, true, VpeDdsFormat.Bc6h);

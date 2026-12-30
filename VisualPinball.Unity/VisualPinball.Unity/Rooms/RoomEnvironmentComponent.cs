@@ -28,8 +28,16 @@ namespace VisualPinball.Unity
 		SpotCapture,
 	}
 
+	/// <summary>How many texels a face of the exported backdrop has at most.</summary>
+	public enum RoomBackdropSize
+	{
+		_512 = 512,
+		_1024 = 1024,
+		_2048 = 2048,
+	}
+
 	/// <summary>
-	/// How a room's export writes its environment (<c>room/meta/environment.json</c>): the sky and the fog. Authoring
+	/// How a room's export writes its environment (<c>room/meta/environment.json</c>): the sky, the backdrop and the fog. Authoring
 	/// only: it isn't packed, the environment it describes is. Reflection probes come from the room's baked
 	/// <see cref="ReflectionProbe"/>s.
 	/// </summary>
@@ -51,6 +59,17 @@ namespace VisualPinball.Unity
 		[Tooltip("Turns the sky about the vertical axis, in degrees, clockwise seen from above.")]
 		public float Rotation;
 
+		[Header("Backdrop")]
+		[Tooltip("What is seen through the windows, an HDRI for example. The sky above then only lights the room and the table. None shows the sky.")]
+		public Cubemap Backdrop;
+		[Tooltip("The backdrop's brightness in stops, as the exposure of an HDRI Sky volume: a texel of 1 shines with 2^EV nits.")]
+		[Range(-10f, 20f)] public float BackdropIntensityEv = 7f;
+		[Tooltip("Turns the backdrop about the vertical axis, in degrees, clockwise seen from above. An HDRI Sky volume turns the other way: its 58 is -58 here.")]
+		public float BackdropRotation;
+		[Tooltip("Texels per face in the exported room, at most the cubemap's own. 2048 takes 32 MB, 1024 takes 8 MB, 512 takes 2 MB.")]
+		public RoomBackdropSize BackdropSize = RoomBackdropSize._2048;
+
+		[Header("Fog")]
 		public bool Fog;
 		public Color FogColor = new(0.5f, 0.5f, 0.55f);
 		[Min(0f)] public float FogStart = 5f;
