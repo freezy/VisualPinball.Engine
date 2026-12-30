@@ -81,6 +81,29 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void TheScaleStopsWhereTheGraphicsCardDoes()
+		{
+			// a 3152x3088 headset, HDRP's light list of at most 2 GB, a 24 GB card: twice the size brought the system down
+			const long hdrpPixels = (2L << 30) / 65536 * 1024;
+			var big = VpeVrGraphics.MaxResolutionScaleFor(3152, 3088, hdrpPixels, 230, 24564, 16384);
+			Assert.That(big, Is.InRange(1.7f, 1.85f));
+
+			Assert.That(VpeVrGraphics.MaxResolutionScaleFor(3152, 3088, hdrpPixels, 230, 8192, 16384), Is.InRange(1f, 1.1f), "less memory, less of it");
+			Assert.That(VpeVrGraphics.MaxResolutionScaleFor(3152, 3088, hdrpPixels, 230, 4096, 16384), Is.EqualTo(1f), "what the runtime recommends stays");
+			Assert.That(VpeVrGraphics.MaxResolutionScaleFor(8000, 8000, hdrpPixels, 230, 24564, 16384), Is.LessThan(1f), "but not where a buffer can't be made");
+			Assert.That(VpeVrGraphics.MaxResolutionScaleFor(1440, 1600, hdrpPixels, 230, 24564, 16384), Is.EqualTo(VpeVrGraphics.MaxResolutionScale));
+			Assert.That(VpeVrGraphics.MaxResolutionScaleFor(0, 0, hdrpPixels, 230, 24564, 16384), Is.EqualTo(VpeVrGraphics.MaxResolutionScale), "no headset known");
+
+			try {
+				VpeVrGraphics.ResolutionScaleLimit = big;
+				Assert.That(VpeVrGraphics.Sanitize(new VpeVrGraphicsSettings { ResolutionScale = 2f }).ResolutionScale, Is.EqualTo(big));
+				Assert.That(VpeVrGraphics.Sanitize(new VpeVrGraphicsSettings { ResolutionScale = 1.2f }).ResolutionScale, Is.EqualTo(1.2f));
+			} finally {
+				VpeVrGraphics.ResolutionScaleLimit = VpeVrGraphics.MaxResolutionScale;
+			}
+		}
+
+		[Test]
 		public void TheProfileOutlastsDesktopSettings()
 		{
 			var desktop = new VpeGraphicsSettings {

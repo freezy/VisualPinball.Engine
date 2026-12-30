@@ -121,6 +121,54 @@ namespace VisualPinball.Unity
 		/// </summary>
 		public static bool PipelineFixesEyeTargets;
 
+		/// <summary>
+		/// The graphics memory the pipeline's targets take for each pixel of an eye, roughly and with MSAA 4×, set next
+		/// to its applier.
+		/// </summary>
+		public static int EyeBytesPerPixel = 100;
+
+		/// <summary>The most pixels an eye can have before the pipeline can't make one of its buffers, set next to its applier.</summary>
+		public static long MaxEyePixels = long.MaxValue;
+
+		/// <summary>
+		/// The highest resolution scale that renders here, as a share like <see cref="VpeVrGraphicsSettings.ResolutionScale"/>.
+		/// The host sets it once it knows the headset, to <see cref="MaxResolutionScaleFor"/>; settings above it come down to it.
+		/// </summary>
+		public static float ResolutionScaleLimit = MaxResolutionScale;
+
+		/// <summary>
+		/// The highest scale this graphics card and pipeline render eyes of a recommended size at. Beyond it, the
+		/// pipeline can't make its targets, fails on every frame and leaks what it did make until the system runs out
+		/// of memory.
+		/// </summary>
+		public static float MaxResolutionScaleFor(int eyeWidth, int eyeHeight)
+			=> MaxResolutionScaleFor(eyeWidth, eyeHeight, MaxEyePixels, EyeBytesPerPixel, UnityEngine.SystemInfo.graphicsMemorySize, UnityEngine.SystemInfo.maxTextureSize);
+
+		internal static float MaxResolutionScaleFor(int eyeWidth, int eyeHeight, long maxEyePixels, int eyeBytesPerPixel, int graphicsMemoryMb, int maxTextureSize)
+		{
+			if (eyeWidth <= 0 || eyeHeight <= 0) {
+				return MaxResolutionScale;
+			}
+			var pixels = (double)eyeWidth * eyeHeight;
+			var limit = (double)MaxResolutionScale;
+			if (graphicsMemoryMb > 0 && eyeBytesPerPixel > 0) {
+				// what the runtime recommends always stays available
+				var available = graphicsMemoryMb * 1048576.0 * EyeMemoryShare;
+				limit = global::System.Math.Min(limit, global::System.Math.Max(1.0, global::System.Math.Sqrt(available / (2.0 * eyeBytesPerPixel) / pixels)));
+			}
+			if (maxEyePixels > 0) {
+				limit = global::System.Math.Min(limit, global::System.Math.Sqrt(maxEyePixels / pixels));
+			}
+			if (maxTextureSize > 0) {
+				// a depth pyramid has half as many rows again
+				limit = global::System.Math.Min(limit, maxTextureSize / (1.5 * global::System.Math.Max(eyeWidth, eyeHeight)));
+			}
+			return (float)limit;
+		}
+
+		// the share of the graphics memory the eyes' targets may take: the rest is the table's, the desktop's and the runtime's
+		private const double EyeMemoryShare = 0.55;
+
 		/// <summary>The profile the VR session began with.</summary>
 		public static VpeVrGraphicsSettings SessionStart { get; private set; } = VpeVrGraphicsSettings.Default;
 
@@ -171,6 +219,7 @@ namespace VisualPinball.Unity
 			Active = false;
 			Current = VpeVrGraphicsSettings.Default;
 			SessionStart = VpeVrGraphicsSettings.Default;
+			ResolutionScaleLimit = MaxResolutionScale;
 			_sessionBegun = false;
 		}
 
@@ -194,6 +243,7 @@ namespace VisualPinball.Unity
 		public static void Leave()
 		{
 			_sessionBegun = false;
+			ResolutionScaleLimit = MaxResolutionScale;
 			if (!Active) {
 				return;
 			}
@@ -201,7 +251,7 @@ namespace VisualPinball.Unity
 			Changed?.Invoke();
 		}
 
-		/// <summary>The settings with each value in its range.</summary>
+		/// <summary>The settings with each value in its range, and the resolution scale within <see cref="ResolutionScaleLimit"/>.</summary>
 		public static VpeVrGraphicsSettings Sanitize(VpeVrGraphicsSettings settings)
 		{
 			if (settings.Profile < (int)VpeVrProfile.Performance || settings.Profile > (int)VpeVrProfile.Quality) {
@@ -212,6 +262,7 @@ namespace VisualPinball.Unity
 			}
 			var scale = settings.ResolutionScale;
 			settings.ResolutionScale = float.IsNaN(scale) || scale <= 0f ? 1f : global::System.Math.Min(global::System.Math.Max(scale, MinResolutionScale), MaxResolutionScale);
+			settings.ResolutionScale = global::System.Math.Min(settings.ResolutionScale, ResolutionScaleLimit);
 			return settings;
 		}
 
