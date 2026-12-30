@@ -255,6 +255,7 @@ namespace VisualPinball.Unity
 			material.SetColor(UnlitColorProp, _unlitColor);
 			material.SetFloat(SkewAngleProp, _skewAngle);
 			material.SetFloat(SegmentWeightProp, _segmentWeight);
+			material.SetFloat(EmissionProp, _emission);
 			material.SetVector(PaddingProp, new Vector4(_padding.x, _padding.y));
 			material.SetVector(PaddingProp, new Vector4(_padding.x, _padding.y));
 			material.SetInt(SeparatorTypeProp, _separatorType);

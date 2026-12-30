@@ -295,6 +295,8 @@ namespace VisualPinball.Unity
 			material.SetVector(DimensionsProp, new Vector4(_width, _height));
 			material.SetColor(UnlitColorProp, _unlitColor);
 			material.SetFloat(PaddingProp, _padding);
+			material.SetFloat(RoundnessProp, _roundness);
+			material.SetFloat(EmissionProp, _emission);
 			return material;
 		}
 

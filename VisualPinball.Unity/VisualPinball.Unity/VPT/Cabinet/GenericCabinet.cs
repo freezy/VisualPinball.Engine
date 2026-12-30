@@ -118,6 +118,9 @@ namespace VisualPinball.Unity
 		/// <summary>The DMD id of the engines VPE ships, used when the caller doesn't know the engine's.</summary>
 		public const string DefaultDmdId = "dmd0";
 
+		/// <summary>How bright the engine's DMD glows, in nits: as authored cabinets have it.</summary>
+		private const float EngineDmdEmission = 40f;
+
 		private static readonly Logger Logger = LogManager.GetCurrentClassLogger();
 
 		private static readonly Color BodyColor = new(0.06f, 0.06f, 0.065f);
@@ -271,6 +274,7 @@ namespace VisualPinball.Unity
 			var engineDmd = CreateChild(dmd, "Engine DMD", new Vector3(0f, 0f, -GenericCabinetSize.SurfaceOffset));
 			parts.EngineDmd = engineDmd.AddComponent<DotMatrixDisplayComponent>();
 			parts.EngineDmd.Id = dmdId;
+			parts.EngineDmd.Emission = EngineDmdEmission;
 			// fitted into the slot, again whenever the engine gives the display another size (a 128x16 DMD is
 			// twice as wide for its height as the 4:1 slot)
 			var display = parts.EngineDmd;
