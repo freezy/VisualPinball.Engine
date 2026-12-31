@@ -27,6 +27,7 @@ using GLTFast;
 using GLTFast.Export;
 using GLTFast.Logging;
 using NLog;
+using Unity.Mathematics;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -57,6 +58,9 @@ namespace VisualPinball.Unity.Editor
 		private IReadOnlyDictionary<string, GlbImageSwap.ImageReplacement> _originalGltfImageReplacements;
 		private Dictionary<Transform, string> _nodeIdByTransform;
 		private readonly SortedSet<string> _usedTypeNames = new(StringComparer.Ordinal);
+		// a room (.vpr) instead of a table: its scene below room/, room components only, its descriptor and environment
+		private readonly bool _isRoom;
+		private readonly RoomExportOptions _roomOptions;
 		private readonly List<PackagedContentWriter.PreparedContent> _contentBundles = new();
 
 		private const bool ExportActivesOnly = true;
@@ -82,6 +86,15 @@ namespace VisualPinball.Unity.Editor
 			_screenshotFolder = screenshotFolder;
 			_occlusionBake = occlusionBake;
 			_refs = new PackagedRefs(table.transform);
+		}
+
+		/// <summary>A writer of a VR room (.vpr) from its root, the object with the <see cref="RoomComponent"/>.</summary>
+		public static PackageWriter ForRoom(GameObject room, RoomExportOptions options = null) => new(room, options ?? new RoomExportOptions());
+
+		private PackageWriter(GameObject room, RoomExportOptions options) : this(room)
+		{
+			_isRoom = true;
+			_roomOptions = options;
 		}
 
 		/// <summary>
@@ -124,6 +137,45 @@ namespace VisualPinball.Unity.Editor
 
 		private async Task WritePackage(string path, IProgress<ExportProgress> progress, CancellationToken ct)
 		{
+			if (_isRoom) {
+				PrepareRoom();
+			} else {
+				PrepareTable();
+			}
+			string builtRoom = null;
+			try {
+				var tableRoom = _isRoom ? null : _table.GetComponent<TableRoomComponent>();
+				if (tableRoom && tableRoom.RoomScene) {
+					// fresh with every export, so the table never carries an outdated room
+					builtRoom = Path.GetFullPath(FileUtil.GetUniqueTempPathInProject() + ".vpr");
+					await RoomSceneExport.WriteAsync(AssetDatabase.GetAssetPath(tableRoom.RoomScene), builtRoom, progress.Within(0f, 0.2f, "VR room: "), ct);
+					_roomPath = builtRoom;
+					progress = progress.Within(0.2f, 1f);
+				} else {
+					_roomPath = RoomFilePath(tableRoom);
+				}
+				await WritePackageFiles(path, progress, ct, new Stopwatch());
+			} finally {
+				if (builtRoom != null) {
+					TryDeletePartial(builtRoom);
+				}
+			}
+		}
+
+		// the exported room the table names, or null; one that is missing is told before the long export
+		private static string RoomFilePath(TableRoomComponent room)
+		{
+			if (!room || string.IsNullOrWhiteSpace(room.RoomFile)) {
+				return null;
+			}
+			var path = Path.IsPathRooted(room.RoomFile)
+				? room.RoomFile
+				: Path.GetFullPath(Path.Combine(Path.GetDirectoryName(Application.dataPath)!, room.RoomFile));
+			return File.Exists(path) ? path : throw new FileNotFoundException($"The table's VR room, '{path}', doesn't exist.", path);
+		}
+
+		private void PrepareTable()
+		{
 			var tableComponent = _table.GetComponent<TableComponent>();
 			if (!tableComponent) throw new InvalidOperationException("Table component is required.");
 			if (!tableComponent.HasProvenance) {
@@ -136,15 +188,19 @@ namespace VisualPinball.Unity.Editor
 			_metadataSnapshot = TableProvenance.CopyMetadata(tableComponent.Metadata ?? new TableMetadata());
 			// the package's, not the table's: only the snapshot that is written gets it
 			_metadataSnapshot.ExportDate = DateTime.UtcNow.ToString(TableMetadata.ExportDateFormat, CultureInfo.InvariantCulture);
+			_metadataSnapshot.Physical = MeasurePhysical(tableComponent);
 			_provenanceSnapshot = tableComponent.Provenance.Snapshot(_metadataSnapshot);
 			if (_provenanceSnapshot.Kind == "diagnostic") throw new InvalidOperationException("Materials-only imports cannot be exported as complete tables.");
 			TableProvenanceEditor.CheckRelease(_provenanceSnapshot, _metadataSnapshot.Version);
-			var sw = new Stopwatch();
+		}
+
+		private async Task WritePackageFiles(string path, IProgress<ExportProgress> progress, CancellationToken ct, Stopwatch sw)
+		{
 			sw.Start();
 			var destination = Path.GetFullPath(path);
 			path = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
 
-			Logger.Info($"Writing table to {path}...");
+			Logger.Info($"Writing {(_isRoom ? "room" : "table")} to {path}...");
 			// an edit-mode slingshot preview poses the arm and the cord; export the rest pose
 			RubberSlingshotInspector.StopAllPreviews();
 			IPackageStorage storage = null;
@@ -155,7 +211,7 @@ namespace VisualPinball.Unity.Editor
 				Report(progress, 0f, "Starting export…");
 				storage = PackageApi.StorageManager.CreateStorage(path);
 
-				_tableFolder = storage.AddFolder(PackageApi.TableFolder);
+				_tableFolder = storage.AddFolder(_isRoom ? VpePackageKinds.RoomFolder : PackageApi.TableFolder);
 				var contentWriter = new PackagedContentWriter(_tableFolder);
 				_globalFolder = _tableFolder.AddFolder(PackageApi.GlobalFolder);
 				_metaFolder = _tableFolder.AddFolder(PackageApi.MetaFolder);
@@ -205,6 +261,9 @@ namespace VisualPinball.Unity.Editor
 				await Yield();
 				sw1 = Stopwatch.StartNew();
 				var packed = PackItems();
+				if (_isRoom) {
+					CheckRoomComponents(packed);
+				}
 				Logger.Info($"Component data packed in {sw1.ElapsedMilliseconds}ms.");
 
 				// Pack the references in a pass of their own, as they are restored: after the data of every
@@ -219,8 +278,10 @@ namespace VisualPinball.Unity.Editor
 				Report(progress, 0.14f, "Translating materials…");
 				await Yield();
 				sw1 = Stopwatch.StartNew();
-				WriteTableMetadata();
-				WriteGlobals();
+				if (!_isRoom) {
+					WriteTableMetadata();
+					WriteGlobals();
+				}
 				WriteMaterialProfiles();
 				WriteInsertAuthoring();
 				WriteLightProfiles();
@@ -265,7 +326,7 @@ namespace VisualPinball.Unity.Editor
 				Report(progress, 0.85f, "Writing package…");
 				// The GLB payload is mostly already-compressed image data and packed buffers; deflate
 				// barely shrinks it but costs real time on both export and load.
-				WritePackageFile(_tableFolder, PackageApi.SceneFile, sceneData, PackageCompression.Stored);
+				WritePackageFile(_tableFolder, _isRoom ? RuntimeRoomReader.SceneFile : PackageApi.SceneFile, sceneData, PackageCompression.Stored);
 				Logger.Info($"Scene written in {sw1.ElapsedMilliseconds}ms ({sceneData.Length} bytes).");
 				WriteMaterialPayload();
 
@@ -281,8 +342,15 @@ namespace VisualPinball.Unity.Editor
 				Report(progress, 0.95f, "Writing screenshots…");
 				await Yield();
 				sw1 = Stopwatch.StartNew();
-				WriteScreenshots(storage);
+				if (_isRoom) {
+					WriteRoomPayloads();
+				} else {
+					WriteScreenshots(storage);
+				}
 				Logger.Info($"Screenshots written in {sw1.ElapsedMilliseconds}ms.");
+
+				// the room the table carries, as it was exported
+				EmbedRoom(storage, ct);
 
 				// the manifest is written last so it can list everything the package contains
 				WriteManifest(storage);
@@ -291,7 +359,9 @@ namespace VisualPinball.Unity.Editor
 				storage = null;
 				using (var output = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.None)) output.Flush(true);
 				VpeIntegrity.Publish(path, destination);
-				TableProvenanceEditor.RecordRelease(_provenanceSnapshot, _metadataSnapshot.Version);
+				if (!_isRoom) {
+					TableProvenanceEditor.RecordRelease(_provenanceSnapshot, _metadataSnapshot.Version);
+				}
 				Report(progress, 1f, "Done.");
 
 				sw.Stop();
@@ -372,6 +442,7 @@ namespace VisualPinball.Unity.Editor
 			var manifest = new VpePackageManifest {
 				FormatVersion = PackageApi.FormatVersion,
 				WrittenBy = GetWriterId(),
+				Kind = _isRoom ? VpePackageKinds.Room : VpePackageKinds.Table,
 				RootNodeId = _nodeIdByTransform[_table.transform],
 				Schemas = new Dictionary<string, int> {
 					[VpePackageSchemas.Items] = VpePackageSchemas.ItemsVersion,
@@ -392,7 +463,204 @@ namespace VisualPinball.Unity.Editor
 				manifest.Schemas[VpePackageSchemas.Sounds] = 1;
 				manifest.Schemas[VpePackageSchemas.Rolling] = RollingSoundGraph.Version;
 			}
+			if (_isRoom) {
+				// the room's own versions are in its descriptor too, which travels with it into tables
+			} else if (_embeddedRoom) {
+				manifest.Room = VpePackageKinds.EmbeddedRoomDescriptor;
+			} else {
+				manifest.RoomRef = _table.GetComponent<TableRoomComponent>()?.RoomRef;
+			}
 			VpePackageManifestIo.Write(storage, manifest);
+		}
+
+		// the exported room the table carries, or null
+		private string _roomPath;
+		private bool _embeddedRoom;
+
+		private void PrepareRoom()
+		{
+			var room = _table.GetComponent<RoomComponent>();
+			if (!room) throw new InvalidOperationException("A room is exported from the object with its Room component.");
+			if (!RoomComponent.IsValidId(room.RoomId)) {
+				Undo.RecordObject(room, "Give the room an id");
+				room.EnsureId();
+				EditorUtility.SetDirty(room);
+				UnityEditor.SceneManagement.EditorSceneManager.MarkSceneDirty(room.gameObject.scene);
+			}
+		}
+
+		// The room reader refuses everything but room components; refused here already, before anything is written.
+		private static void CheckRoomComponents(PackedItems packed)
+		{
+			var refused = packed.Components
+				.Where(component => !RuntimeRoomReader.IsAllowed(component.Packable.GetType()))
+				.Select(component => $"{component.Packable.GetType().Name} on '{component.Node.name}'")
+				.ToList();
+			if (refused.Count > 0) {
+				throw new InvalidOperationException("A room may only carry room components, and has: " + string.Join(", ", refused) + ".");
+			}
+		}
+
+		// room/manifest.json, meta/environment.json and the generated lighting the options carry
+		private void WriteRoomPayloads()
+		{
+			var room = _table.GetComponent<RoomComponent>();
+			var descriptor = new VpeRoomDescriptor {
+				RoomId = room.RoomId,
+				Title = room.Title,
+				RootNodeId = _nodeIdByTransform[_table.transform],
+				Schemas = new Dictionary<string, int>(StringComparer.Ordinal) {
+					[VpePackageSchemas.Items] = VpePackageSchemas.ItemsVersion,
+					[VpePackageSchemas.ItemsReader] = VpePackageSchemas.ItemsReaderVersion,
+					[VpeRoomSchemas.Environment] = VpeRoomEnvironmentPayload.CurrentVersion,
+				},
+				Thumbnail = null,
+			};
+			if (_capturedMaterialPayload != null) {
+				descriptor.Schemas[VpePackageSchemas.Materials] = VpeMaterialSchema.Version;
+			}
+			if (_wroteLightProfiles) {
+				descriptor.Schemas[VpePackageSchemas.Lights] = VpeLightsPayload.CurrentVersion;
+			}
+			foreach (var spot in _table.GetComponentsInChildren<RoomTableSpotComponent>(true)) {
+				if (!spot.gameObject.activeInHierarchy) {
+					throw new InvalidOperationException($"The table spot '{spot.SpotId}' is inactive, so it isn't exported.");
+				}
+				descriptor.Spots.Add(new VpeRoomDescriptor.Spot {
+					Id = spot.SpotId,
+					NodeId = _nodeIdByTransform[spot.transform],
+					Label = spot.Label,
+					Primary = spot.Primary,
+				});
+			}
+			var error = descriptor.Validate();
+			if (error != null) {
+				throw new InvalidOperationException("The room can't be exported: " + error + ".");
+			}
+			WritePackageFile(_tableFolder, RuntimeRoomReader.DescriptorFile + PackageApi.Packer.FileExtension, PackageApi.Packer.Pack(descriptor));
+
+			var environment = _roomOptions.Environment ?? RoomExportOptions.AuthoredEnvironment(_table);
+			BindRoomNodes(environment);
+			WarnOffAxisProbes(environment);
+			error = environment.Validate();
+			if (error != null) {
+				throw new InvalidOperationException("The room's environment can't be exported: " + error + ".");
+			}
+			CheckRoomLighting(environment);
+			WritePackageFile(_metaFolder, RuntimeRoomReader.EnvironmentFile + PackageApi.Packer.FileExtension, PackageApi.Packer.Pack(environment));
+			foreach (var (entry, image) in _roomOptions.Lighting.OrderBy(pair => pair.Key, StringComparer.Ordinal)) {
+				if (!VpeRoomPaths.IsEntry(entry)) {
+					throw new InvalidOperationException($"'{entry}' isn't a path inside the room.");
+				}
+				var parts = entry.Split('/');
+				var folder = _tableFolder;
+				for (var i = 0; i < parts.Length - 1; i++) {
+					folder = folder.TryGetFolder(parts[i], out var existing) ? existing : folder.AddFolder(parts[i]);
+				}
+				WritePackageFile(folder, parts[^1], image.ToBytes(), PackageCompression.Stored);
+			}
+		}
+
+		// what a player would refuse is refused here: every file the environment names is there, in the shape and
+		// encoding its role needs, nothing else is written, and all of it fits the room's lighting budget
+		private void CheckRoomLighting(VpeRoomEnvironmentPayload environment)
+		{
+			// as a reader looks them up: ignoring case, each file read and charged once
+			var needed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+			long bytes = 0;
+			foreach (var (path, cube, format) in environment.LightingFiles()) {
+				if (!_roomOptions.Lighting.TryGetValue(path, out var image) || image == null) {
+					throw new InvalidOperationException($"The room's environment names '{path}', but the export has no image for it.");
+				}
+				if (!path.EndsWith(".dds", StringComparison.OrdinalIgnoreCase)) {
+					throw new InvalidOperationException($"'{path}' must be a .dds file.");
+				}
+				if (image.IsCubemap != cube || image.Format != format) {
+					throw new InvalidOperationException($"'{path}' is a {(image.IsCubemap ? "cubemap" : "2D texture")} in {image.Format}; its role needs a {(cube ? "cubemap" : "2D texture")} in {format}.");
+				}
+				if (image.Data.LongLength > VpeDdsImage.MaxDataBytes) {
+					throw new InvalidOperationException($"'{path}' takes {image.Data.LongLength >> 20} MiB, more than the {VpeDdsImage.MaxDataBytes >> 20} MiB a lighting file may.");
+				}
+				if (needed.Add(path)) {
+					bytes += image.Data.LongLength;
+				}
+			}
+			if (new HashSet<string>(_roomOptions.Lighting.Keys, StringComparer.OrdinalIgnoreCase).Count != _roomOptions.Lighting.Count) {
+				throw new InvalidOperationException("The export has lighting files whose names differ in case only.");
+			}
+			foreach (var path in _roomOptions.Lighting.Keys) {
+				if (!needed.Contains(path)) {
+					throw new InvalidOperationException($"'{path}' is in the export, but the room's environment doesn't name it.");
+				}
+			}
+			if (bytes > RuntimeRoomReader.DefaultMaxLightingBytes) {
+				throw new InvalidOperationException($"The room's lighting takes {bytes >> 20} MiB, more than the {RuntimeRoomReader.DefaultMaxLightingBytes >> 20} MiB a room may.");
+			}
+		}
+
+		// the environment names objects by node id, which this export made: from the objects the options name
+		private void BindRoomNodes(VpeRoomEnvironmentPayload environment)
+		{
+			var probes = environment.ReflectionProbes ?? new List<VpeRoomEnvironmentPayload.ProbeData>();
+			if (_roomOptions.ProbeNodes.Count != probes.Count) {
+				throw new InvalidOperationException($"The room's export names {_roomOptions.ProbeNodes.Count} objects for {probes.Count} reflection probes.");
+			}
+			for (var i = 0; i < probes.Count; i++) {
+				if (probes[i] != null) {
+					probes[i].NodeId = RoomNodeId(_roomOptions.ProbeNodes[i], "reflection probe");
+				}
+			}
+			var renderers = environment.Lightmaps?.Renderers ?? new List<VpeRoomEnvironmentPayload.RendererData>();
+			if (_roomOptions.LightmapRendererNodes.Count != renderers.Count) {
+				throw new InvalidOperationException($"The room's export names {_roomOptions.LightmapRendererNodes.Count} objects for {renderers.Count} lightmapped renderers.");
+			}
+			for (var i = 0; i < renderers.Count; i++) {
+				if (renderers[i] != null) {
+					renderers[i].NodeId = RoomNodeId(_roomOptions.LightmapRendererNodes[i], "lightmapped renderer");
+				}
+			}
+		}
+
+		// URP (and the built-in pipeline) keep a reflection probe's box aligned with the world's axes. The player turns
+		// the room so that the spot it puts the table on runs along the table: a box-projected probe turned against
+		// a spot by other than a multiple of 90° then gets the box around its box, and reflects off the wrong walls.
+		private void WarnOffAxisProbes(VpeRoomEnvironmentPayload environment)
+		{
+			var probes = environment.ReflectionProbes ?? new List<VpeRoomEnvironmentPayload.ProbeData>();
+			var spots = _table.GetComponentsInChildren<RoomTableSpotComponent>(true);
+			for (var i = 0; i < probes.Count && i < _roomOptions.ProbeNodes.Count; i++) {
+				var node = _roomOptions.ProbeNodes[i];
+				if (probes[i] is not { BoxProjection: true } || !node) {
+					continue;
+				}
+				foreach (var spot in spots) {
+					var turn = Mathf.Repeat(node.eulerAngles.y - spot.transform.eulerAngles.y, 90f);
+					if (Mathf.Min(turn, 90f - turn) > 1f) {
+						Debug.LogWarning($"The reflection probe on '{node.name}' is turned by {turn:0.#}° against the table spot '{spot.SpotId}': " +
+							"URP keeps probe boxes aligned with the world's axes, so its box projection is only approximate there. " +
+							"Turn the probe or the spot by a multiple of 90° for URP.", node);
+					}
+				}
+			}
+		}
+
+		private string RoomNodeId(Transform node, string what)
+		{
+			if (node && _nodeIdByTransform.TryGetValue(node, out var id)) {
+				return id;
+			}
+			throw new InvalidOperationException($"The {what} on '{(node ? node.name : "nothing")}' isn't exported with the room: it's inactive or outside it.");
+		}
+
+		private void EmbedRoom(IPackageStorage storage, CancellationToken ct)
+		{
+			_embeddedRoom = false;
+			if (_roomPath == null) {
+				return;
+			}
+			var descriptor = VpeRoomEmbedding.Embed(_roomPath, storage, ct);
+			_embeddedRoom = true;
+			Logger.Info($"Embedded the room '{descriptor.Title}' from {_roomPath}.");
 		}
 
 		private static string GetWriterId()
@@ -1064,6 +1332,35 @@ namespace VisualPinball.Unity.Editor
 			_globalFolder.AddFile(PackageApi.CoilsFile, PackageApi.Packer.FileExtension).SetData(PackageApi.Packer.Pack(tableComponent.MappingConfig.Coils));
 			_globalFolder.AddFile(PackageApi.WiresFile, PackageApi.Packer.FileExtension).SetData(PackageApi.Packer.Pack(tableComponent.MappingConfig.Wires));
 			_globalFolder.AddFile(PackageApi.LampsFile, PackageApi.Packer.FileExtension).SetData(PackageApi.Packer.Pack(tableComponent.MappingConfig.Lamps));
+		}
+
+		/// <summary>
+		/// The table's physical size and lockbar for <c>table.json</c>, as the runtime sees them once the table is
+		/// loaded with its root at the origin and activated. Null if the table has no playfield.
+		/// </summary>
+		private TablePhysicalMetadata MeasurePhysical(TableComponent tableComponent)
+		{
+			var playfield = tableComponent.GetComponentInChildren<PlayfieldComponent>(true);
+			if (!playfield) {
+				Logger.Warn("The table has no playfield, so its physical size isn't written.");
+				return null;
+			}
+			// the pose the package is written with (a running table's playfield already tilted), with the table's
+			// root at the origin, as the package puts it; activation then tilts the playfield there, and a cabinet
+			// under it with it
+			var frame = TableReferenceFrame.FromTable(tableComponent, simulateActivation: true, rootAtOrigin: true, includes: IsExported);
+			return TablePhysicalMetadata.From(frame);
+		}
+
+		// Whether a cabinet will be in the active-only export, before ActivateMarkedObjects turned the marked ones on.
+		private bool IsExported(CabinetComponent cabinet)
+		{
+			for (var t = cabinet.transform; t && t != _table.transform; t = t.parent) {
+				if (!t.gameObject.activeSelf && !t.TryGetComponent<CabinetComponent>(out _) && !t.TryGetComponent<BackboxComponent>(out _)) {
+					return false;
+				}
+			}
+			return true;
 		}
 
 		private void WriteTableMetadata()

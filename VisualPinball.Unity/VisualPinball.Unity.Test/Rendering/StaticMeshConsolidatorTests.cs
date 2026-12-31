@@ -2041,5 +2041,24 @@ namespace VisualPinball.Unity.Test
 			Assert.That(bulb.enabled, Is.True, "LightComponent child renderer with HierarchyRelay must remain excluded.");
 			Assert.That(detached.enabled, Is.True, "Renderer carrying HierarchyRelay must remain excluded even outside LightComponent.");
 		}
+		[Test]
+		public void OwnerOfDerivedTextures_DoesNotAbortTableConsolidation()
+		{
+			var table = CreateTableRoot();
+			var mat = CreateSafeMaterial("SafeMat");
+			var quad = CreateQuadMesh();
+			AddStaticChild(table.transform, "StaticA", quad, mat, Vector3.zero);
+			AddStaticChild(table.transform, "StaticB", quad, mat, new Vector3(0.05f, 0f, 0f));
+			// what RuntimePackageReader puts on a table whose materials needed repacked textures
+			DerivedTextureOwner.Attach(table, new List<Object> { new Texture2D(2, 2) });
+
+			var result = StaticMeshConsolidator.Consolidate(table, new StaticMeshConsolidationOptions {
+				CellSize = 1f,
+				MarkNoLongerReadable = false,
+			});
+
+			Assert.That(result.AbortReason, Is.Null.Or.Empty);
+			Assert.That(result.ConsolidatedRenderers, Is.EqualTo(2));
+		}
 	}
 }

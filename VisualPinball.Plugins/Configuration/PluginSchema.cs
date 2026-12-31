@@ -154,6 +154,11 @@ namespace VisualPinball.Plugins
 		/// shouldn't show on a screen or in a screenshot. The value is stored like any other text.
 		/// </summary>
 		public bool Secret { get; set; }
+		/// <summary>
+		/// The field only makes sense in front of a desktop monitor, such as a window placement or a file picker that opens a
+		/// native dialog. The Player hides it while it presents in VR. Off by default.
+		/// </summary>
+		public bool DesktopOnly { get; set; }
 		/// <summary>The label of the button that adds an item to a <see cref="SettingKind.Collection"/>, such as <c>Add a controller</c>; <c>Add item</c> when empty.</summary>
 		public string AddLabel { get; set; } = "";
 		/// <summary>Optional previous setting in guided launch setup. Enables changing an earlier choice when setup resumes at this field.</summary>

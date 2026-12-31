@@ -156,6 +156,13 @@ namespace VisualPinball.Unity
 		private SimulationThreadComponent _simulationThreadComponent;
 		private RealtimeOutputPoll _realtimeOutputs;
 		private CancellationTokenSource _gamelogicEngineInitCts;
+		[NonSerialized] private readonly GameplayStartGate _gameplayStartGate = new();
+
+		/// <summary>
+		/// Holds the table's gameplay after activation until the host permits it. Open unless the host holds
+		/// it, before activating the table.
+		/// </summary>
+		public GameplayStartGate GameplayStartGate => _gameplayStartGate;
 
 		private PlayfieldComponent PlayfieldComponent {
 			get {
@@ -283,8 +290,24 @@ namespace VisualPinball.Unity
 			}
 		}
 
-		private async void Start()
+		private void Start()
 		{
+			// a held gate runs this when the host permits gameplay
+			_gameplayStartGate.Pass(StartGameplay);
+		}
+
+		private async void StartGameplay()
+		{
+			if (this == null) {
+				// destroyed while gameplay was held
+				return;
+			}
+			// after a hold, game time starts now, before anything initialized below schedules on it
+			var physicsEngine = PhysicsEngine;
+			if (physicsEngine != null) {
+				physicsEngine.RestartClockAfterHold();
+			}
+
 			#if FPS60_IOS && UNITY_IOS && !UNITY_EDITOR
 				Application.targetFrameRate = 60;
 			#endif
@@ -419,6 +442,9 @@ namespace VisualPinball.Unity
 
 		private void Update()
 		{
+			if (!_gameplayStartGate.HasPassed) {
+				return;
+			}
 			if (_pendingDefaultNudges.Count > 0) {
 				foreach (var (actionName, indexBefore) in _pendingDefaultNudges) {
 					if (PhysicsEngine.KeyboardNudgeIndex == indexBefore) {
@@ -496,6 +522,7 @@ namespace VisualPinball.Unity
 
 		private void OnDestroy()
 		{
+			_gameplayStartGate.Abandon();
 			PerformanceMonitor.EndPlay();
 			_gamelogicEngineInitCts?.Cancel();
 			_gamelogicEngineInitCts?.Dispose();

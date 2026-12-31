@@ -52,7 +52,7 @@ namespace VisualPinball.Unity
 	public struct PhysicsEnv
 	{
 		public readonly float3 Gravity;
-		public readonly ulong StartTimeUsec;
+		public ulong StartTimeUsec;
 		public ulong CurPhysicsFrameTime;
 		public ulong NextPhysicsFrameTime;
 		public uint TimeMsec;
@@ -91,5 +91,19 @@ namespace VisualPinball.Unity
 			TimeMsec = TimeMsec,
 			Random = Random,
 		};
+
+		/// <summary>
+		/// Starts the clock over at the given time, without simulating the time in between: elapsed game time
+		/// starts at zero again.
+		/// </summary>
+		public void RestartClock(ulong startTimeUsec)
+		{
+			StartTimeUsec = startTimeUsec;
+			CurPhysicsFrameTime = startTimeUsec;
+			NextPhysicsFrameTime = startTimeUsec + PhysicsConstants.PhysicsStepTime;
+			TimeMsec = 0;
+			// the skipped time never reaches the plunger filters
+			Plunger.ResetClocks();
+		}
 	}
 }

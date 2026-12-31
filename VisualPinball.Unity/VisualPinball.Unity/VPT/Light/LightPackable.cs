@@ -18,6 +18,7 @@
 
 using System.Collections.Generic;
 using System.Linq;
+using Newtonsoft.Json;
 using UnityEngine;
 using VisualPinball.Engine.Game.Engines;
 using Object = UnityEngine.Object;
@@ -123,6 +124,13 @@ namespace VisualPinball.Unity
 		public int LightUnit;
 		public int LightShadowCasterMode;
 		public HdrpLightSourcePackable Hdrp;
+		/// <summary>
+		/// How the light was baked, in meta/lights.json only: <see cref="LightBakeModes.Baked"/> when it
+		/// only went into the lightmaps, absent when it lights the scene in real time (mixed lights
+		/// count as real time).
+		/// </summary>
+		[JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+		public string Bake;
 
 		public static LightSourcePackable From(Transform root, Light light, string nodeId = null)
 		{
@@ -158,10 +166,22 @@ namespace VisualPinball.Unity
 				LightUnit = (int)light.lightUnit,
 				LightShadowCasterMode = (int)light.lightShadowCasterMode,
 				Hdrp = HdrpLightSourcePackable.From(light),
+				Bake = nodeId != null ? BakeMode(light) : null,
 			};
 		}
 
-		public void Apply(Light light)
+		private static string BakeMode(Light light)
+		{
+#if UNITY_EDITOR
+			return light.lightmapBakeType == LightmapBakeType.Baked ? LightBakeModes.Baked : null;
+#else
+			return null;
+#endif
+		}
+
+		/// <param name="light">The light to apply the profile to.</param>
+		/// <param name="room">Whether the light is a room's, which a pipeline may convert differently than a table's.</param>
+		public void Apply(Light light, bool room = false)
 		{
 			var lightType = (LightType)Type;
 			if (lightType == LightType.Spot) {
@@ -196,8 +216,14 @@ namespace VisualPinball.Unity
 			light.enabled = Enabled;
 			Hdrp.Apply(light);
 			// Values applied above are HDRP-physical; a non-HDRP pipeline converts them here.
-			VpeLightUnitAdjuster.Active?.Invoke(light);
+			VpeLightUnitAdjuster.Active?.Invoke(light, room);
 		}
+	}
+
+	public static class LightBakeModes
+	{
+		/// <summary>The light is in the lightmaps only; a room's import removes it.</summary>
+		public const string Baked = "baked";
 	}
 
 	public struct HdrpLightSourcePackable

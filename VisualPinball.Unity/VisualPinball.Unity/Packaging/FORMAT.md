@@ -74,6 +74,7 @@ parses; **a file without a manifest is not a valid .vpe package** and must be re
 {
   "formatVersion": 3,
   "writtenBy": "VPE 0.16.0 (Unity 6000.7.0f1)",
+  "kind": "table",
   "rootNodeId": "9f2c6c1e6a414b1f8d3a2b7c5e4f0a91",
   "schemas": { "items": 7, "itemsReader": 7, "materials": 3, "inserts": 4, "lights": 2, "sounds": 1, "rolling": 1 },
   "componentTypes": [ "Flipper", "KickerCoil", "Surface", "…" ]
@@ -84,6 +85,9 @@ parses; **a file without a manifest is not a valid .vpe package** and must be re
 | --- | --- |
 | `formatVersion` | Container layout version. Readers must refuse versions other than the ones they implement. Version 3 moved the data of all nodes from one file per component (`items/`, `refs/`) into `items.json`. |
 | `writtenBy` | Free-form writer identification, diagnostics only. |
+| `kind` | `"table"` (a `.vpe`) or `"room"` (a `.vpr`, see [VR rooms](#vr-rooms-vpr)). Each reader refuses the other kind and kinds it doesn't know. A manifest without it is a table's from before rooms. |
+| `room` | Tables only, optional: `"room/manifest.json"` when the table carries its own room (see [Embedding a room](#embedding-a-room)). |
+| `roomRef` | Tables only, optional: a built-in room the table asks for, `"builtin:<name>"`, when it carries none. |
 | `rootNodeId` | Node id of the table root in `table.glb`. Readers anchor the restored component hierarchy here. |
 | `schemas` | Schema version per payload, keyed by payload name. Readers check the schema version before interpreting the payload. Unsupported items, materials, and light schemas prevent loading. Readers can skip unsupported optional payloads with a warning. `itemsReader` specifies the oldest items schema a reader must implement to load the package. |
 | `componentTypes` | All component/asset type names used by `items.json` and `assets/`. Lets a reader warn about missing plugins up front. |
@@ -296,6 +300,8 @@ One plain image file per captured texture, usually the source bytes:
 
 `{ "version": 2, "lights": [ … ] }` contains one entry per light source with its node ID, enabled state, type, shape, color, intensity, range, spot angles, area size and shadow settings. The `hdrp` block includes volumetrics, ray-traced shadows, shadow bias and dimmer, and the update and resolution settings for cached shadows. The GLB's `KHR_lights_punctual` is the portable approximation. Re-export packages with an older light schema.
 
+An entry may say `"bake": "baked"` when the light only went into the lightmaps (rooms); realtime lights leave it out. Tables keep baked lights; a room removes them at load. An entry with a node id binds to the light on that node or below glTF's `*_Orientation` helpers (each on its parent's origin, half a turn about Y); when the node has none (area lights), the reader creates it there.
+
 ## integrity.json
 
 `{ "version": 1, "entries": [ { "path", "length", "sha256" } ] }` lists every other entry of the archive, ordered by path, with its uncompressed length and the lowercase hexadecimal SHA-256 of its content. A package without it, or whose entries and their lengths don't match the archive's directory exactly, is refused when it is opened.
@@ -305,6 +311,8 @@ Opening a package checks the directory only: paths, lengths and that nothing is 
 ## table/table.json
 
 The `primaryAuthors` and `secondaryAuthors` arrays contain author objects with `name`, `roles`, and `vpuHandle`. Each entry in the ordered `roles` array contains a nonblank `title` and an optional `description`. An author without roles has an empty list. The same author objects appear in ancestry credits.
+
+The optional `physical` object says how big the table is and where its lockbar is, so a browser or the VR setup knows it without loading the table: `{ "playfieldWidth", "playfieldLength", "lockbar": { "x", "y", "z", "width", "heightAboveFloor", "estimated" } }`, in metres. The lockbar position is the centre of its top in the table root's space, as it is once the table is loaded with its root at the origin and activated (the playfield tilted). `estimated` is true when the cabinet doesn't say where its lockbar is and the exporter guessed it from the playfield. Packages written before it existed have no `physical`; readers fall back to their own estimate.
 
 ## table/provenance.json
 
@@ -387,6 +395,126 @@ to 768 px wide, and `backglass.jpg` downscaled to 1024 px wide when it is wider 
 carry the same file names as the full images. A reader falls back to the full image when a
 thumbnail is missing (packages written before thumbnails, a small backglass) or narrower than it
 needs, cropping it with `table-bounds.json` itself.
+
+## VR rooms (.vpr)
+
+A room is a small, mostly static scene with baked lighting and one or more spots a table stands at. A
+`.vpr` is the same container as a table, with `kind: "room"` and the scene below `room/` instead of `table/`:
+
+```
+manifest.json                ← kind "room"; formatVersion, writtenBy, schemas as for tables
+integrity.json
+room/
+├── manifest.json            ← the room's descriptor
+├── room.glb                 ← scene, as table.glb (node ids in extras.vpeId)
+├── items.json               ← as a table's, room components only
+├── meta/
+│   ├── materials.json       ← as a table's
+│   ├── lights.json          ← as a table's, with the bake mode
+│   └── environment.json     ← sky, backdrop, reflection probes, fog, lightmaps
+├── textures/                ← image sources, as a table's
+├── lighting/                ← generated lighting data (DDS), see below
+├── assets/                  ← as a table's, sound assets only (the ambience's)
+├── sounds/                  ← as a table's (the ambience's clips)
+└── screenshots/             ← preview images, optional
+```
+
+Everything a room refers to is below `room/`, so the subtree can move into a table as it is.
+
+### room/manifest.json — the room's descriptor
+
+```json
+{ "version": 1, "roomId": "3f6c…", "title": "Studio", "rootNodeId": "9f2c…",
+  "spots": [ { "id": "primary", "nodeId": "a1b2…", "label": "Center", "primary": true } ],
+  "schemas": { "items": 8, "itemsReader": 8, "materials": 3, "lights": 2, "environment": 1 },
+  "thumbnail": "screenshots/thumb.jpg" }
+```
+
+| Field | Meaning |
+| --- | --- |
+| `version` | The descriptor's own version (schema `room`), 1. |
+| `roomId` | A GUID as 32 lowercase hex digits, kept from export to export. |
+| `rootNodeId` | The node id of the room's root in `room.glb`. |
+| `spots` | 1 to 16 spots. `id` is lowercase letters, digits, `.`, `_` and `-`, unique; `nodeId` names the spot's object: the floor point below the lockbar's centre, its +Z towards the backbox. Exactly one is `primary`. |
+| `schemas` | The schema version of each of the room's payloads, as a table manifest's `schemas`. A table that carries the room keeps its own versions in its manifest; the room's are here. |
+| `thumbnail` | A picture of the room, relative to `room/`, or missing. |
+
+Paths in the descriptor and in `environment.json` are relative to `room/`, made of `/`-separated names of
+letters, digits, `.`, `_` and `-`, none of them `.` or `..`.
+
+### What a room may contain
+
+The room reader is not the table reader. It restores only room components (`Room`, `RoomTableSpot`,
+`RoomAmbience`, `RoomBrowserSpot`); a package with any other component type in `items.json` is refused,
+since table components can start game behaviour. Renderers and lights come from the glTF and `lights.json`.
+Lights marked `"bake": "baked"` in `lights.json` are in the lightmaps already and are removed at load;
+a room binds `lights.json` entries by node id only. Area lights travel in `lights.json` only (glTF can't hold
+them): the reader creates them on their node.
+
+`room.glb` is self-contained: buffers and images are in the GLB, and a reader fetches nothing a URI names.
+Of the glTF, a room reader instantiates meshes and lights, no cameras. Of `assets/`, a room reader unpacks
+sound assets only; a room with another asset type is refused.
+
+Readers enforce limits before the room is shown. VPE's are: all of the room's entries 2 GiB unpacked,
+`room.glb` 768 MiB, `items.json` 32 MiB, 3 million triangles drawn (a shared mesh counts per renderer), 1 GiB of textures on the GPU, 256 MiB
+of decoded lighting data (a file several entries name counts once), a DDS file at most 64 MiB, at most 16
+reflection probes and 16 lightmaps. Entry paths compare ignoring case, as the container looks them up. The
+authoring budgets (plan: about 300k triangles, 256 MB of textures, 4 realtime lights, 4 lightmaps, 4 probes)
+are warnings in the editor, not limits.
+
+### room/meta/environment.json (schema `environment` 1)
+
+Pipeline-neutral. There is no exposure field: rooms are authored against the table's reference exposure
+(HDRP physical camera, EV100 7.155). There is no ambient field either: ambient light is derived from the sky.
+
+```json
+{ "version": 1,
+  "sky": { "kind": "cubemap", "cubemap": "lighting/sky.dds", "intensityEv": 4, "rotation": 0 },
+  "backdrop": { "cubemap": "lighting/backdrop.dds", "intensityEv": 7, "rotation": -58 },
+  "reflectionProbes": [ { "nodeId": "…", "cubemap": "lighting/probe-0.dds", "size": { "x": 6, "y": 3, "z": 8 },
+    "offset": { "x": 0, "y": 1.5, "z": 0 }, "boxProjection": true, "blendDistance": 0.5, "importance": 1, "intensity": 1 } ],
+  "fog": { "enabled": true, "color": { … }, "start": 2, "end": 30, "density": 0 },
+  "lightmaps": { "mode": "nonDirectional", "maps": [ { "color": "lighting/lightmap-0.dds", "direction": null } ],
+    "renderers": [ { "nodeId": "…", "slot": 0, "index": 0, "scaleOffset": [ 0.5, 0.5, 0, 0 ] } ] } }
+```
+
+| Field | Meaning |
+| --- | --- |
+| `sky` | `kind` `cubemap` (a BC6H cube, for enclosed rooms the exporter's capture from the primary spot), `color` (`color`) or `gradient` (`top`, `horizon`, `bottom`, `sharpness`). `intensityEv`: a texel of 1 shines with 2^`intensityEv` nits. `rotation`: degrees about +Y, turning like a transform (clockwise seen from above). The sky drives the ambient light and the default reflections. |
+| `backdrop` | Optional, only with a `sky`: a BC6H cube that is seen behind the room instead of the sky, such as the view out of an enclosed room's windows. It lights nothing; the sky does, whether it is seen or not. `intensityEv` and `rotation` as the sky's, and independent of them. A reader that doesn't know the field shows the sky. |
+| `reflectionProbes` | The node the probe was captured at, the influence box (`size` in the node's axes and units, so the node's scale applies, `offset` of its centre from the capture point, likewise), box projection, blend distance, importance, intensity and a BC6H cubemap with its prefiltered mips. URP samples the stored mips; HDRP convolves the probe into its own atlas from the top mip. |
+| `fog` | Colour, linear `start`/`end`, or exponential squared `density` per metre (0 for linear). HDRP only has exponential fog, which starts at the camera, so it approximates: a mean free path (the distance that takes 63% of the light) of `end` − `start` for linear fog and 1/`density` for exponential squared fog, at least 1 m, with `end`, when set, as its maximum fog distance. |
+| `lightmaps` | `mode` `nonDirectional` or `directional`; `maps` with a BC6H `color` map and, in directional mode, a BC7 (linear) `direction` map; `renderers` say which renderer reads which part of which map: `slot` is the renderer's index among its node's renderers, `scaleOffset` is xy scale, zw offset. |
+
+The sky, the backdrop and the probes are in the room's exported axes; a player that turns the room turns them
+with it.
+
+### Generated lighting data
+
+Lighting the exporter generates (the sky or spot capture, the backdrop, the probes, the lightmaps) is stored as **DDS**,
+an exception to *derived data isn't part of the format*: there is no source image to cook from, an HDR
+decode and encode at load would cost more than the room, and the encodings are the ones every PC GPU
+samples. Only the DX10 header variant is allowed, with `DXGI_FORMAT_BC6H_UF16` (95) for the sky, the
+backdrop, the probes and the colour lightmaps, and `DXGI_FORMAT_BC7_UNORM` (98, linear) for directional maps (BC7 because
+the shader divides by the direction's alpha, which BC6H doesn't have); a file in another encoding than its
+role's is refused, by the writer and by readers. The sky, the backdrop and the probes are cubemaps, lightmaps 2D. Cubemaps set the cube flags in both headers and carry all six faces; the
+data is face by face, each with its mips from the largest down. Top-level sizes are multiples of 4. The
+pixel format size is 32. A file whose header and length disagree is refused.
+
+### Embedding a room
+
+A table carries its own room by having the room's `room/` subtree, copied byte for byte from an exported
+`.vpr` (descriptor, scene, payloads and lighting, nothing encoded again), with its entries in the table's
+`integrity.json`, and `"room": "room/manifest.json"` in its manifest. Instead, a table may name a built-in
+room: `"roomRef": "builtin:<name>"`, `<name>` being the built-in room's file name without `.vpr`. Readers
+that load the table for a monitor never read `room/`.
+
+### Versioning
+
+The `room` (descriptor) and `environment` schemas start at 1 and follow the rules of the other payloads:
+optional fields may be added within a version (readers skip fields they don't know), anything else raises
+it: `backdrop` came that way, within `environment` 1. The room's `items`, `materials` and `lights` versions are checked as a table's are. A room needs no
+`formatVersion` of its own: rooms came with format 3, and readers refuse a room in an older one.
 
 ## Reader requirements
 

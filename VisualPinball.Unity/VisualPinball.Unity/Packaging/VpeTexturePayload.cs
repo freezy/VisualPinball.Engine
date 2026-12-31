@@ -28,6 +28,8 @@ namespace VisualPinball.Unity
 		public const string Bc7 = "bc7";
 		// DXT5/BC3. Used for normal maps in DXT5nm-style AG packing (X in alpha, Y in green).
 		public const string Dxt5 = "dxt5";
+		// BC6H unsigned half floats, RGB. Only for the generated lighting of rooms (skies, probes, lightmaps).
+		public const string Bc6h = "bc6h";
 		// Uncompressed RGBA32 fallback for textures whose dimensions block compression can't handle.
 		public const string Rgba32 = "rgba32";
 	}

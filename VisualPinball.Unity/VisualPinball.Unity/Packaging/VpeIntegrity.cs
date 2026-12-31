@@ -27,6 +27,8 @@ namespace VisualPinball.Unity
 		public static Action<long> BytesHashed;
 		private static readonly UTF8Encoding Utf8 = new(false, true);
 		private static readonly JsonSerializerSettings Settings = VpeJson.Settings(new() { MissingMemberHandling = MissingMemberHandling.Error, TypeNameHandling = TypeNameHandling.None });
+		// for payloads whose schema lets a version gain optional fields: what this build doesn't know is skipped
+		private static readonly JsonSerializerSettings LenientSettings = VpeJson.Settings(new() { MissingMemberHandling = MissingMemberHandling.Ignore, TypeNameHandling = TypeNameHandling.None });
 		// a cache key's input is never stored, so it keeps the naming the keys of existing caches were made with
 		private static readonly JsonSerializerSettings KeySettings = new() { TypeNameHandling = TypeNameHandling.None };
 
@@ -90,7 +92,7 @@ namespace VisualPinball.Unity
 		public static T Parse<T>(byte[] bytes, int limit = MaxManifestBytes)
 			=> Deserialize<T>(ParseToken(bytes, limit));
 
-		internal static T ParseVersioned<T>(byte[] bytes, string versionField, string schema, int supportedVersion)
+		internal static T ParseVersioned<T>(byte[] bytes, string versionField, string schema, int supportedVersion, bool ignoreUnknownFields = false)
 		{
 			var token = ParseToken(bytes, MaxManifestBytes);
 			var value = (token as JObject)?[versionField];
@@ -98,7 +100,7 @@ namespace VisualPinball.Unity
 			if (version != supportedVersion) {
 				throw new InvalidPackageException(VpePackageSchemas.PayloadIncompatibility(schema, version, supportedVersion));
 			}
-			return Deserialize<T>(token);
+			return ignoreUnknownFields ? Deserialize<T>(token, LenientSettings) : Deserialize<T>(token);
 		}
 
 		private static JToken ParseToken(byte[] bytes, int limit)
@@ -110,8 +112,8 @@ namespace VisualPinball.Unity
 			return token;
 		}
 
-		private static T Deserialize<T>(JToken token)
-			=> token.ToObject<T>(JsonSerializer.Create(Settings)) ?? throw new InvalidDataException("Missing JSON value.");
+		private static T Deserialize<T>(JToken token, JsonSerializerSettings settings = null)
+			=> token.ToObject<T>(JsonSerializer.Create(settings ?? Settings)) ?? throw new InvalidDataException("Missing JSON value.");
 
 		public static byte[] ReadBounded(Stream stream, int max)
 		{

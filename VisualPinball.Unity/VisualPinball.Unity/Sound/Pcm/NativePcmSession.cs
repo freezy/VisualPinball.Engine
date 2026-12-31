@@ -154,6 +154,29 @@ namespace VisualPinball.Unity
 		}
 
 		/// <summary>
+		/// Whether <paramref name="device"/>'s stream opens now, tried on a graph of its own so that no session's output
+		/// closes: it opens paused, in shared mode, and closes again. False where the library can't open a named device.
+		/// </summary>
+		internal static bool CanOpenDevice(string device, int rate)
+		{
+			if (string.IsNullOrEmpty(device)) return false;
+			IntPtr context = IntPtr.Zero, output = IntPtr.Zero;
+			try {
+				if (VpePcmAbi() != 1 || VpePcmRoutingAbi() != 1) return false;
+				context = VpePcmCreate();
+				if (context == IntPtr.Zero) return false;
+				VpePcmEnableStream(context, 0);
+				output = VpePcmOutputOpen(context, rate, 1, 0, 0, Utf8(device), -1);
+				return output != IntPtr.Zero;
+			} catch (Exception e) when (e is DllNotFoundException || e is EntryPointNotFoundException) {
+				return false;
+			} finally {
+				if (output != IntPtr.Zero) VpePcmOutputDestroy(output);
+				if (context != IntPtr.Zero) VpePcmDestroy(context);
+			}
+		}
+
+		/// <summary>
 		/// Opens one more device that plays the zones of tap <paramref name="tap"/> (0..3), in shared mode. It never
 		/// renders the graph: the main output feeds it.
 		/// </summary>

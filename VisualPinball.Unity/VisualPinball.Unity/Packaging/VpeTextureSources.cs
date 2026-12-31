@@ -72,6 +72,19 @@ namespace VisualPinball.Unity
 			};
 		}
 
+		/// <summary>
+		/// The descriptor for a table that's played. In VR it always has mipmaps, also where the asset was imported
+		/// without: the head comes close and steps back, and what's smaller in the headset than in the texture breaks up
+		/// into pixels. On a monitor it stays as the author imported it, which takes a quarter less graphics memory.
+		/// An import into the editor keeps the packaged value (<see cref="ToPayload"/>), so the next export does, too.
+		/// </summary>
+		public static VpeTexturePayload ToPlayedPayload(VpeTexture texture)
+		{
+			var payload = ToPayload(texture);
+			payload.GenerateMipMaps |= VpeGraphics.XrActive;
+			return payload;
+		}
+
 		public static VpeTexturePayload[] ToPayloads(IEnumerable<VpeTexture> textures)
 		{
 			return textures == null

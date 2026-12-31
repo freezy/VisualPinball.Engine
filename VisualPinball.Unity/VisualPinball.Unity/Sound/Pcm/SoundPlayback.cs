@@ -44,7 +44,8 @@ namespace VisualPinball.Unity
 		/// <paramref name="bus"/>, or through Unity when the mixer is off. Use <see cref="Stop"/>, <see cref="IsPlaying"/>,
 		/// <see cref="Pause"/> and <see cref="UnPause"/> instead of the source's own methods for it; volume, pitch and
 		/// position changes on the source follow each frame. A source that ignores the listener's pause, such as a pause-menu
-		/// sound, plays through Unity, since the mixer pauses all of its voices with the game.
+		/// sound, plays through Unity, since the mixer pauses all of its voices with the game, unless <paramref name="owner"/>
+		/// is under a <see cref="PcmAudioRenderer.PlayerLevel"/> mixer, which plays on through the pause.
 		/// </summary>
 		public static void Play(AudioSource source, string bus, GameObject owner = null)
 		{
@@ -53,9 +54,11 @@ namespace VisualPinball.Unity
 			var index = SoundBuses.Index(bus);
 			if (index < 0) index = SoundBuses.Index(SoundBuses.Synthetic);
 			PcmAudioRenderer renderer = null;
-			if (Application.isPlaying && !source.ignoreListenerPause) {
+			if (Application.isPlaying) {
 				renderer = (owner ? owner : source.gameObject).GetComponentInParent<PcmAudioRenderer>();
-				if (!renderer) renderer = PcmAudioRenderer.Current; // plugin objects live outside the table's hierarchy
+				if (!renderer && !source.ignoreListenerPause) renderer = PcmAudioRenderer.Current; // plugin objects live outside the table's hierarchy
+				// a mixer that pauses with the game can't play through its pause; the player's own mixer can
+				if (renderer && source.ignoreListenerPause && !renderer.PlayerLevel) renderer = null;
 			}
 			Start(source, renderer, index, true);
 		}
@@ -69,6 +72,8 @@ namespace VisualPinball.Unity
 		}
 		internal static bool IsCentralVoice(AudioSource source) => source && Voices.ContainsKey(source);
 		public static bool IsPlaying(AudioSource source) => source && (Voices.TryGetValue(source, out var voice) ? voice.Owner && voice.Owner.IsReady && !voice.Paused && NativePcmSession.VpePcmActive(voice.Owner.Session.Context, voice.Id) != 0 : source.isPlaying);
+		/// <summary>Whether <see cref="Play(AudioSource, string, GameObject)"/> gave the source a mixer voice, rather than playing it through Unity.</summary>
+		public static bool PlaysOnMixer(AudioSource source) => !ReferenceEquals(source, null) && Voices.ContainsKey(source);
 		public static bool IsPaused(AudioSource source) => source && (ReferencePaused.Contains(source) || Voices.TryGetValue(source, out var voice) && (voice.Paused || voice.Owner && voice.Owner.Paused));
 		public static void Stop(AudioSource source)
 		{

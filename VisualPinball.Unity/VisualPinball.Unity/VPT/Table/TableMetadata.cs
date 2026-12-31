@@ -17,6 +17,8 @@
 using System;
 using System.Collections.Generic;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+using Unity.Mathematics;
 using UnityEngine;
 
 namespace VisualPinball.Unity
@@ -77,11 +79,120 @@ namespace VisualPinball.Unity
 		public const string ExportDateFormat = "yyyy-MM-ddTHH:mm:ssZ";
 
 		/// <summary>
+		/// How big the table is physically and where its lockbar is, so a browser or the VR setup knows it
+		/// without loading the table. The exporter sets it; null for a table that comes from a scene, and in
+		/// packages written before it existed.
+		/// </summary>
+		///
+		/// <remarks>
+		/// A property, so Unity doesn't keep it in the scene: the exporter measures it from the table. It isn't
+		/// part of the metadata hash. When it can't be read, it's left out rather than failing the whole file.
+		/// </remarks>
+		[JsonProperty("physical", NullValueHandling = NullValueHandling.Ignore)]
+		[JsonConverter(typeof(LenientJsonConverter<TablePhysicalMetadata>))]
+		public TablePhysicalMetadata Physical { get; set; }
+
+		/// <summary>
 		/// User-supplied backglass image. Not written to JSON; the PackageWriter encodes it to
 		/// screenshots/backglass.jpg when packing the table.
 		/// </summary>
 		[JsonIgnore]
 		public Texture2D BackglassImage;
+	}
+
+	/// <summary>The physical size of a table and its lockbar, in metres (see <see cref="TableMetadata.Physical"/>).</summary>
+	public class TablePhysicalMetadata
+	{
+		[JsonProperty("playfieldWidth")]
+		public float PlayfieldWidth;
+
+		[JsonProperty("playfieldLength")]
+		public float PlayfieldLength;
+
+		/// <summary>Where the lockbar is, in the table root's space. The estimate when the table doesn't say.</summary>
+		[JsonProperty("lockbar", NullValueHandling = NullValueHandling.Ignore)]
+		public TableLockbarMetadata Lockbar;
+
+		public static TablePhysicalMetadata From(in TableReferenceFrame frame) => new() {
+			PlayfieldWidth = frame.PlayfieldWidth,
+			PlayfieldLength = frame.PlayfieldLength,
+			Lockbar = TableLockbarMetadata.From(frame.Lockbar),
+		};
+	}
+
+	/// <summary>A <see cref="LockbarReference"/> in <c>table.json</c>. Missing values make it unusable.</summary>
+	public class TableLockbarMetadata
+	{
+		[JsonProperty("x")]
+		public float? X;
+
+		[JsonProperty("y")]
+		public float? Y;
+
+		[JsonProperty("z")]
+		public float? Z;
+
+		[JsonProperty("width")]
+		public float? Width;
+
+		[JsonProperty("heightAboveFloor")]
+		public float? HeightAboveFloor;
+
+		/// <summary>Whether the lockbar was guessed from the playfield, rather than authored on the cabinet.</summary>
+		[JsonProperty("estimated")]
+		public bool Estimated;
+
+		public static TableLockbarMetadata From(LockbarReference lockbar) => new() {
+			X = lockbar.Center.x,
+			Y = lockbar.Center.y,
+			Z = lockbar.Center.z,
+			Width = lockbar.Width,
+			HeightAboveFloor = lockbar.HeightAboveFloor,
+			Estimated = lockbar.Source == LockbarSource.Estimated,
+		};
+
+		/// <summary>The lockbar, or null when the values aren't usable.</summary>
+		public LockbarReference? ToLockbar()
+		{
+			if (X is not { } x || Y is not { } y || Z is not { } z || Width is not { } width || HeightAboveFloor is not { } height) {
+				return null;
+			}
+			var lockbar = new LockbarReference(new float3(x, y, z), width, height,
+				Estimated ? LockbarSource.Estimated : LockbarSource.Authored);
+			return lockbar.IsValid ? lockbar : null;
+		}
+	}
+
+	/// <summary>
+	/// Reads an optional object that must not fail the file it's in: anything that isn't the expected object
+	/// reads as null. Unknown members inside are ignored, so a later version can add some.
+	/// </summary>
+	internal sealed class LenientJsonConverter<T> : JsonConverter where T : class
+	{
+		public override bool CanConvert(Type objectType) => objectType == typeof(T);
+
+		public override bool CanWrite => false;
+
+		public override void WriteJson(JsonWriter writer, object value, JsonSerializer serializer)
+			=> throw new NotSupportedException();
+
+		public override object ReadJson(JsonReader reader, Type objectType, object existingValue, JsonSerializer serializer)
+		{
+			var token = JToken.Load(reader);
+			if (token.Type != JTokenType.Object) {
+				return null;
+			}
+			try {
+				var lenient = new JsonSerializer {
+					ContractResolver = serializer.ContractResolver,
+					MissingMemberHandling = MissingMemberHandling.Ignore,
+					TypeNameHandling = TypeNameHandling.None,
+				};
+				return token.ToObject<T>(lenient);
+			} catch (Exception e) when (e is JsonException or FormatException or InvalidCastException or OverflowException or ArgumentException) {
+				return null;
+			}
+		}
 	}
 
 	[Serializable]

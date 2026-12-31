@@ -19,6 +19,7 @@ Built with Unity 6.5
 - Table authors can enable experimental unified physics on the Physics Engine component. The table package saves this choice. A coupled Newton solver models simultaneous ball and surface contacts, rubber grip, flipper coils and mechanical plunger release. Static guided rubbers use their baked post wraps and free spans to compute tension, deflection and rebound.
 
 - A plunger can move a shooter knob along with its rod: link the knob's object, typically the one on the outside of the cabinet, in the plunger's *Knob* field. It follows the keyboard, coils and an analog plunger, and is exported with the table.
+- VR graphics for render pipelines: `VpeVrGraphics` applies a Performance, Balanced or Quality profile on top of the `VR` quality level, separately from the desktop's graphics settings, and `VpeGraphics.TargetCamera` points the HDRP and URP appliers at the headset camera. Headsets render at the reference exposure, with MSAA or TAA, and without screen-space reflections and global illumination, ray tracing, upscalers, motion blur and depth of field.
 
 - Primary and secondary table authors can each carry a list of roles with titles and optional descriptions, included in `.vpe` exports and ancestry credits.
 

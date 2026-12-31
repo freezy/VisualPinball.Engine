@@ -303,6 +303,58 @@ namespace VisualPinball.Unity.Simulation
 		}
 
 		/// <summary>
+		/// Gameplay input from sources other than the native poller, e.g. VR controllers: each source holds
+		/// actions on its own, and an action is down while the keyboard, the cabinet or any source holds it. Presses
+		/// are taken while the simulation runs and isn't paused.
+		/// </summary>
+		/// <remarks>Needs the simulation thread: without it, presses are dropped.</remarks>
+		public ExternalInputQueue ExternalInput { get; } = new();
+
+		private GameplayStartGate _heldGate;
+		private bool _pausedWhileHeld;
+
+		/// <summary>
+		/// Whether the host holds gameplay (<see cref="GameplayStartGate"/>), or permitted it but the player didn't
+		/// start its gameplay yet. If so, the simulation starts once the player did.
+		/// </summary>
+		private bool DeferWhileHeld(Player player)
+		{
+			var gate = player != null ? player.GameplayStartGate : null;
+			if (gate == null || gate.IsReleased) {
+				return false;
+			}
+			if (_heldGate != gate) {
+				ReleaseHeldGate();
+				_heldGate = gate;
+				gate.Opened += OnGameplayPermitted;
+				Logger.Info($"{LogPrefix} [SimulationThreadComponent] Simulation held until gameplay is permitted");
+			}
+			return true;
+		}
+
+		private void OnGameplayPermitted()
+		{
+			if (_heldGate == null) {
+				// stopped meanwhile, e.g. by another listener of the same gate
+				return;
+			}
+			ReleaseHeldGate();
+			if (this != null && isActiveAndEnabled) {
+				StartSimulation();
+			}
+		}
+
+		private void ReleaseHeldGate()
+		{
+			if (_heldGate != null) {
+				_heldGate.Opened -= OnGameplayPermitted;
+				_heldGate = null;
+			}
+		}
+
+		private Player ResolvePlayer() => GetComponent<Player>() ?? GetComponentInParent<Player>() ?? GetComponentInChildren<Player>();
+
+		/// <summary>
 		/// Raised once on the main thread when the simulation thread died because of an
 		/// exception. The table is frozen from then on.
 		/// </summary>
@@ -364,6 +416,7 @@ namespace VisualPinball.Unity.Simulation
 
 		private void OnDestroy()
 		{
+			ReleaseHeldGate();
 			StopSimulation();
 		}
 
@@ -395,7 +448,13 @@ namespace VisualPinball.Unity.Simulation
 
 			try
 			{
-				var player = GetComponent<Player>() ?? GetComponentInParent<Player>() ?? GetComponentInChildren<Player>();
+				var player = ResolvePlayer();
+				if (DeferWhileHeld(player)) {
+					return;
+				}
+				// a pause the host asked for while it held gameplay holds from the first tick
+				var startPaused = _pausedWhileHeld;
+				_pausedWhileHeld = false;
 
 				// Resolve dependencies (safe even if Awake order differs)
 				_physicsEngine ??= GetComponent<PhysicsEngine>();
@@ -420,6 +479,7 @@ namespace VisualPinball.Unity.Simulation
 					player != null
 						? new Action<string, float>((coilId, value) => player.DispatchCoilSimulationThread(coilId, value))
 						: null);
+				_simulationThread.ExternalInput = ExternalInput;
 				if (player != null) {
 					_simulationThread.MainThreadInputObserver = player.NotifyCabinetInputAction;
 					var mappings = player.SwitchMapping;
@@ -431,7 +491,12 @@ namespace VisualPinball.Unity.Simulation
 				}
 				ConfigureTiltBobRouting();
 				ApplyInputActionWireCoils(_simulationThread);
+				// a table whose gameplay was held starts its clock now, not at activation
+				_physicsEngine.RestartClockAfterHold();
 				_simulationThread.SyncClockFromMainThread(_physicsEngine.CurrentSimulationClockUsec, _physicsEngine.CurrentSimulationClockScale);
+				if (startPaused) {
+					_simulationThread.Pause();
+				}
 
 				// Provide the triple-buffered SimulationState to PhysicsEngine so
 				// that ApplyMovements() can read lock-free snapshots.
@@ -459,7 +524,10 @@ namespace VisualPinball.Unity.Simulation
 				SimulationTrace.OutputDirectory = SimulationTrace.DefaultOutputDirectory();
 
 				// Start simulation thread
-				_simulationThread.Start();
+				_simulationThread.Start(startPaused);
+				if (startPaused) {
+					GetComponent<RollingSoundComponent>()?.SetPaused(true);
+				}
 
 				_started = true;
 				_faultRaised = false;
@@ -493,6 +561,9 @@ namespace VisualPinball.Unity.Simulation
 		/// later call waits for it again (<see cref="IsStopping"/>).</returns>
 		public bool StopSimulation(int timeoutMs)
 		{
+			// a start waiting for the host is called off too
+			ReleaseHeldGate();
+			_pausedWhileHeld = false;
 			if (!_started) {
 				return _stoppingThread == null || FinishStop(timeoutMs);
 			}
@@ -563,6 +634,12 @@ namespace VisualPinball.Unity.Simulation
 		/// </summary>
 		public void PauseSimulation()
 		{
+			if (_simulationThread == null) {
+				var player = ResolvePlayer();
+				if (_heldGate != null || player != null && !player.GameplayStartGate.IsReleased) {
+					_pausedWhileHeld = true;
+				}
+			}
 			_simulationThread?.Pause();
 			if (_simulationThread != null) GetComponent<RollingSoundComponent>()?.SetPaused(true);
 		}
@@ -572,6 +649,7 @@ namespace VisualPinball.Unity.Simulation
 		/// </summary>
 		public void ResumeSimulation()
 		{
+			_pausedWhileHeld = false;
 			_simulationThread?.Resume();
 			if (_simulationThread != null) GetComponent<RollingSoundComponent>()?.SetPaused(false);
 		}

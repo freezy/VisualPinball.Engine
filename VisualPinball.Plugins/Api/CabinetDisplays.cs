@@ -120,8 +120,20 @@ namespace VisualPinball.Plugins
 		public long Session { get; }
 		public IReadOnlyList<CabinetDisplayTarget> Targets { get; }
 		public IReadOnlyList<CabinetOutputAssignment> Assignments { get; }
+		/// <summary>
+		/// The player shows this game in a headset, where nothing on the desktop can be seen. A plug-in then opens no window
+		/// of its own, whatever its settings and <see cref="ModeFor"/> say, and publishes what it shows on the table's
+		/// cabinet screens, for <see cref="CabinetSurfaceConsumers.Scene"/>. A snapshot for the headset has no targets.
+		/// </summary>
+		public bool SceneOnly { get; }
 		public CabinetDisplaySnapshot(long revision, long topologyGeneration, long session,
 			IEnumerable<CabinetDisplayTarget> targets, IEnumerable<CabinetOutputAssignment> assignments)
+			: this(revision, topologyGeneration, session, targets, assignments, false)
+		{
+		}
+
+		public CabinetDisplaySnapshot(long revision, long topologyGeneration, long session,
+			IEnumerable<CabinetDisplayTarget> targets, IEnumerable<CabinetOutputAssignment> assignments, bool sceneOnly)
 		{
 			Revision = revision; TopologyGeneration = topologyGeneration; Session = session;
 			var targetArray = (targets ?? throw new ArgumentNullException(nameof(targets))).ToArray();
@@ -129,7 +141,9 @@ namespace VisualPinball.Plugins
 			if (targetArray.Any(value => value == null) || assignmentArray.Any(value => value == null)) throw new ArgumentException("Snapshot entries cannot be null.");
 			if (targetArray.GroupBy(value => (value.EndpointId, value.Role)).Any(group => group.Count() > 1)) throw new ArgumentException("Duplicate endpoint/role target.", nameof(targets));
 			if (assignmentArray.GroupBy(value => (value.PluginId, value.Role)).Any(group => group.Count() > 1)) throw new ArgumentException("Duplicate plugin/role assignment.", nameof(assignments));
+			if (sceneOnly && targetArray.Length > 0) throw new ArgumentException("A snapshot for the headset has no desktop targets.", nameof(targets));
 			Targets = Array.AsReadOnly(targetArray); Assignments = Array.AsReadOnly(assignmentArray);
+			SceneOnly = sceneOnly;
 		}
 
 		public CabinetOutputMode ModeFor(string pluginId, CabinetOutputRole role)

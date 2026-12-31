@@ -704,8 +704,9 @@ namespace VisualPinball.Unity.Editor
 
 		}
 
-		// Remembers and restores the active state of the cabinet/backbox marker objects, so
-		// the screenshot generator can hide them for the capture and put them back after.
+		// Remembers and restores the active state of the cabinet/backbox marker objects and of a VR
+		// room that is open beside the table, so the screenshot generator can hide them for the
+		// capture and put them back after.
 		private sealed class HiddenObjectSnapshot
 		{
 			private readonly GameObject[] _objects;
@@ -722,6 +723,16 @@ namespace VisualPinball.Unity.Editor
 				foreach (var backbox in tableComponent.GetComponentsInChildren<BackboxComponent>(true)) {
 					if (backbox && !objects.Contains(backbox.gameObject)) {
 						objects.Add(backbox.gameObject);
+					}
+				}
+				foreach (var room in Object.FindObjectsByType<RoomComponent>(FindObjectsInactive.Exclude)) {
+					// a scene of its own also has what stands in for the table while the room is made
+					var scene = room.gameObject.scene;
+					var hidden = scene == tableComponent.gameObject.scene ? new[] { room.gameObject } : scene.GetRootGameObjects();
+					foreach (var go in hidden) {
+						if (!objects.Contains(go) && !tableComponent.transform.IsChildOf(go.transform)) {
+							objects.Add(go);
+						}
 					}
 				}
 				_objects = objects.ToArray();

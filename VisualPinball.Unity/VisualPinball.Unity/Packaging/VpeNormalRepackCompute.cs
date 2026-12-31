@@ -39,9 +39,11 @@ namespace VisualPinball.Unity
 		private static readonly int HeightId = Shader.PropertyToID("_Height");
 		private static readonly int SourceWidthId = Shader.PropertyToID("_SourceWidth");
 		private static readonly int SourceHeightId = Shader.PropertyToID("_SourceHeight");
+		private static readonly int EdgeTiltId = Shader.PropertyToID("_EdgeTilt");
 
 		private ComputeShader _shader;
 		private int _kernel;
+		private int _softenKernel;
 		private uint _groupX = 8;
 		private uint _groupY = 8;
 		private bool _initialized;
@@ -65,8 +67,9 @@ namespace VisualPinball.Unity
 
 			try {
 				_kernel = _shader.FindKernel("RepackNormal");
+				_softenKernel = _shader.FindKernel("SoftenSteepEdges");
 			} catch (Exception ex) {
-				Logger.Warn(ex, "VpeNormalRepackCompute: RepackNormal kernel missing; normals will repack on the CPU.");
+				Logger.Warn(ex, "VpeNormalRepackCompute: a kernel is missing; normals will repack on the CPU.");
 				return false;
 			}
 
@@ -92,6 +95,31 @@ namespace VisualPinball.Unity
 			var groupsX = (int)(((uint)width + _groupX - 1) / _groupX);
 			var groupsY = (int)(((uint)height + _groupY - 1) / _groupY);
 			_shader.Dispatch(_kernel, groupsX, groupsY, 1);
+		}
+
+		/// <summary>
+		/// Softens the steep edges of a hard surface's normal map (AG layout) in all its mips but the first, which is
+		/// what close views show. See the kernel for why. The texture must have been created with
+		/// <c>enableRandomWrite = true</c> and have its mips.
+		/// </summary>
+		public void SoftenSteepEdges(RenderTexture normals)
+		{
+			_shader.SetFloat(EdgeTiltId, VpeTextureCook.EdgeTilt);
+			for (var mip = 1; mip < normals.mipmapCount; mip++) {
+				var width = Mathf.Max(1, normals.width >> mip);
+				var height = Mathf.Max(1, normals.height >> mip);
+				var copy = RenderTexture.GetTemporary(width, height, 0, normals.graphicsFormat);
+				try {
+					Graphics.CopyTexture(normals, 0, mip, copy, 0, 0);
+					_shader.SetTexture(_softenKernel, SourceId, copy);
+					_shader.SetTexture(_softenKernel, DestId, normals, mip);
+					_shader.SetInt(WidthId, width);
+					_shader.SetInt(HeightId, height);
+					_shader.Dispatch(_softenKernel, (width + 7) / 8, (height + 7) / 8, 1);
+				} finally {
+					RenderTexture.ReleaseTemporary(copy);
+				}
+			}
 		}
 	}
 }

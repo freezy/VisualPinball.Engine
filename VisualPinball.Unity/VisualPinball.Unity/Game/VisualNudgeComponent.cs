@@ -102,11 +102,40 @@ namespace VisualPinball.Unity
 			_staleCameras.Clear();
 		}
 
+		/// <summary>
+		/// Cameras the visual nudge leaves alone, e.g. a VR host's headset camera, which the head moves: the
+		/// table doesn't shake under the user's eyes. Main thread only.
+		/// </summary>
+		public static void Exclude(Camera camera)
+		{
+			ExcludedCameras.RemoveWhere(c => c == null);
+			if (camera != null) {
+				ExcludedCameras.Add(camera);
+			}
+		}
+
+		/// <summary>Lets the visual nudge move a camera <see cref="Exclude">excluded</see> before again, destroyed or not.</summary>
+		public static void Include(Camera camera)
+		{
+			// a destroyed camera is still found by its reference; the destroyed ones go anyway
+			if (!ReferenceEquals(camera, null)) {
+				ExcludedCameras.Remove(camera);
+			}
+			ExcludedCameras.RemoveWhere(c => c == null);
+		}
+
+		private static readonly HashSet<Camera> ExcludedCameras = new();
+
+		[RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+		private static void ResetExcluded() => ExcludedCameras.Clear();
+
 		private static bool ShouldOffset(Camera camera)
 		{
 			return camera != null
 			       && camera.enabled
-			       && camera.cameraType == CameraType.Game;
+			       && camera.cameraType == CameraType.Game
+			       && !camera.stereoEnabled
+			       && !ExcludedCameras.Contains(camera);
 		}
 
 		/// <summary>

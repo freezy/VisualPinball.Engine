@@ -14,6 +14,8 @@
 // You should have received a copy of the GNU General Public License
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
 
+using System;
+
 namespace VisualPinball.Unity.Editor
 {
 	/// <summary>
@@ -35,5 +37,34 @@ namespace VisualPinball.Unity.Editor
 
 		/// <summary>Short label for the current stage (e.g. "Loading textures (12/200)…").</summary>
 		public string Message { get; }
+	}
+
+	internal static class ExportProgressExtensions
+	{
+		/// <summary>
+		/// The progress of an export that is a part of another: its fraction goes from <paramref name="start"/> to
+		/// <paramref name="end"/> of the whole, and its messages start with <paramref name="prefix"/>.
+		/// </summary>
+		public static IProgress<ExportProgress> Within(this IProgress<ExportProgress> progress, float start, float end, string prefix = "")
+			=> progress == null ? null : new Part(progress, start, end, prefix);
+
+		// passes a report on at once, where Progress<T> would post it a second time
+		private sealed class Part : IProgress<ExportProgress>
+		{
+			private readonly IProgress<ExportProgress> _whole;
+			private readonly float _start, _end;
+			private readonly string _prefix;
+
+			public Part(IProgress<ExportProgress> whole, float start, float end, string prefix)
+			{
+				_whole = whole;
+				_start = start;
+				_end = end;
+				_prefix = prefix;
+			}
+
+			public void Report(ExportProgress value)
+				=> _whole.Report(new ExportProgress(_start + (_end - _start) * value.Fraction, _prefix + value.Message));
+		}
 	}
 }

@@ -40,6 +40,17 @@ namespace VisualPinball.Unity
 
 		protected Texture2D _texture;
 
+		// What this component made while playing: replaced ones are destroyed, the last ones with the component.
+		[NonSerialized] private Texture2D _madeTexture;
+		[NonSerialized] private Material _madeMaterial;
+		[NonSerialized] private Mesh _madeMesh;
+
+		/// <summary>Raised when the display's mesh was made again, e.g. for new dimensions.</summary>
+		public event Action MeshRegenerated;
+
+		/// <summary>The size of the display's mesh, in its local units, before its transform scales it.</summary>
+		public Vector2 MeshSize => new(MeshWidth, MeshHeight);
+
 		public abstract void UpdateDimensions(int width, int height, bool flipX = false);
 
 		public virtual void UpdateColor(Color color)
@@ -67,7 +78,9 @@ namespace VisualPinball.Unity
 			if (!material || !material.HasProperty(DataProp)) {
 				material = CreateDisplayMaterial();
 				mr.sharedMaterial = material;
+				Adopt(ref _madeMaterial, material);
 			}
+			Adopt(ref _madeTexture, _texture);
 
 			material.mainTexture = _texture;
 			material.SetTexture(DataProp, _texture);
@@ -162,8 +175,33 @@ namespace VisualPinball.Unity
 			mesh.Optimize();
 
 			mf.sharedMesh = mesh;
+			Adopt(ref _madeMesh, mesh);
 
 			#endregion
+
+			MeshRegenerated?.Invoke();
+		}
+
+		// Only while playing: what the editor made may be saved with the scene.
+		private static void Adopt<T>(ref T made, T now) where T : UnityEngine.Object
+		{
+			if (!Application.isPlaying || ReferenceEquals(made, now)) {
+				return;
+			}
+			if (made != null) {
+				Destroy(made);
+			}
+			made = now;
+		}
+
+		protected virtual void OnDestroy()
+		{
+			if (_madeMesh != null) Destroy(_madeMesh);
+			if (_madeMaterial != null) Destroy(_madeMaterial);
+			if (_madeTexture != null) Destroy(_madeTexture);
+			_madeMesh = null;
+			_madeMaterial = null;
+			_madeTexture = null;
 		}
 
 		private Material CreateDisplayMaterial()

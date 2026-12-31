@@ -30,10 +30,22 @@ namespace VisualPinball.Unity
 		//Stores the table bounds.
 		private Bounds _tableBounds;
 		private Vector3 _previousCameraPosition = Vector3.zero;
+		private bool _stale;
+
+		/// <summary>
+		/// Stops every clip plane writer from touching any camera, e.g. while a VR host owns the camera's near and
+		/// far planes. The cameras keep the planes they have.
+		/// </summary>
+		public static bool Suspended { get; set; }
+
+		[RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+		private static void ResetSuspended() => Suspended = false;
 
 		private void OnEnable()
 		{
 			SetClipPlanes(0.001f, 9f);
+			// for the table again, also where the camera was when it was disabled
+			_stale = true;
 		}
 
 		private void Awake()
@@ -50,9 +62,17 @@ namespace VisualPinball.Unity
 
 			if(_camera != null)
 			{
-				if(_previousCameraPosition != _camera.transform.position)
+				// nothing is written while suspended or in stereo: the planes are brought up to date once that ends,
+				// even if the camera doesn't move then
+				if(Suspended || _camera.stereoEnabled)
 				{
-					UpdateClipPlanes();
+					_stale = true;
+					return;
+				}
+				if(_stale || _previousCameraPosition != _camera.transform.position)
+				{
+					// without a table yet they stay out of date, also when the camera doesn't move until there is one
+					_stale = !UpdateClipPlanes();
 					_previousCameraPosition = _camera.transform.position;
 				}
 			}
@@ -61,19 +81,20 @@ namespace VisualPinball.Unity
 		/// <summary>
 		/// Updates the camera clipping planes based on the table bounds.
 		/// </summary>
-		private void UpdateClipPlanes()
+		/// <returns>Whether the planes were set.</returns>
+		private bool UpdateClipPlanes()
 		{
 
 			//Early out if no table is selected.
 			if(!TableSelector.Instance.HasSelectedTable)
 			{
-				return;
+				return false;
 			}
 
 			//Early out if we don't have a camera to work on.
 			if(_camera == null)
 			{
-				return;
+				return false;
 			}
 
 			//Get selected table reference.
@@ -104,7 +125,7 @@ namespace VisualPinball.Unity
 			}
 
 			SetClipPlanes(nearPlane, farPlane);
-
+			return true;
 		}
 
 		/// <summary>
@@ -129,7 +150,8 @@ namespace VisualPinball.Unity
 		/// <returns>False when no camera could be found.</returns>
 		private void SetClipPlanes(float near, float far)
 		{
-			if(_camera == null)
+			// a headset's camera has its own planes
+			if(_camera == null || Suspended || _camera.stereoEnabled)
 			{
 				return;
 			}

@@ -69,6 +69,18 @@ namespace VisualPinball.Unity
 		// in screenshots/table-bounds.json. Null when the package has no screenshot bounds. Lets the
 		// player lay out its table carousel without decoding any screenshot image.
 		public float? ScreenshotAspectRatio { get; set; }
+
+		/// <summary>The playfield's physical width in metres, or null in packages from before it was written.</summary>
+		public float? PlayfieldWidth { get; set; }
+
+		/// <summary>The playfield's physical length in metres, or null in packages from before it was written.</summary>
+		public float? PlayfieldLength { get; set; }
+
+		/// <summary>
+		/// Where the table's lockbar is, in its root's space (see <see cref="LockbarReference.Source"/> for whether
+		/// it's authored or estimated), or null in packages from before it was written.
+		/// </summary>
+		public LockbarReference? Lockbar { get; set; }
 	}
 
 	/// <summary>A display name and the ordered role titles credited to this author.</summary>
@@ -123,7 +135,10 @@ namespace VisualPinball.Unity
 			}
 
 			try {
-				using var zip = new ZipArchive(File.OpenRead(fileInfo.FullName), ZipArchiveMode.Read);
+				// the file is ours to close: a file that isn't a zip throws in the archive's constructor, before the
+				// archive owns the stream
+				using var file = File.OpenRead(fileInfo.FullName);
+				using var zip = new ZipArchive(file, ZipArchiveMode.Read);
 				var entry = FindMetadataEntry(zip);
 				if (entry == null) {
 					UpdateCache(fileInfo, false, null);
@@ -158,7 +173,10 @@ namespace VisualPinball.Unity
 					IsPrivate = tableMetadata.IsPrivate,
 					// Same open: pull the screenshot aspect so the player never has to decode an image
 					// just to lay out its carousel.
-					ScreenshotAspectRatio = TryReadScreenshotAspect(zip)
+					ScreenshotAspectRatio = TryReadScreenshotAspect(zip),
+					PlayfieldWidth = PositiveOrNull(tableMetadata.Physical?.PlayfieldWidth),
+					PlayfieldLength = PositiveOrNull(tableMetadata.Physical?.PlayfieldLength),
+					Lockbar = tableMetadata.Physical?.Lockbar?.ToLockbar(),
 				};
 				UpdateCache(fileInfo, true, metadata);
 
@@ -170,6 +188,8 @@ namespace VisualPinball.Unity
 				return false;
 			}
 		}
+
+		private static float? PositiveOrNull(float? value) => value is > 0f and < float.PositiveInfinity ? value : null;
 
 		private static IEnumerable<VpeTableAuthorCredit> ReadAuthorCredits(List<TableAuthor> authors)
 		{

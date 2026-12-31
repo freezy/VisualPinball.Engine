@@ -245,6 +245,7 @@ namespace VisualPinball.Unity
 			typeof(MusicRequester),
 			typeof(VisualNudgeComponent),
 			typeof(StaticMeshConsolidationOwner),
+			typeof(DerivedTextureOwner),
 			typeof(BallRollerComponent),
 			typeof(BallShotComponent),
 			typeof(SplineContainer),

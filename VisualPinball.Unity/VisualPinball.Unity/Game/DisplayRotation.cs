@@ -87,6 +87,7 @@ namespace VisualPinball.Unity
 		/// </summary>
 		public static void Exclude(Camera camera)
 		{
+			Excluded.RemoveWhere(c => c == null);
 			if (camera == null || !Excluded.Add(camera)) {
 				return;
 			}
@@ -100,9 +101,11 @@ namespace VisualPinball.Unity
 
 		public static void Include(Camera camera)
 		{
-			if (camera != null) {
+			// a destroyed camera is still found by its reference; the destroyed ones go anyway
+			if (!ReferenceEquals(camera, null)) {
 				Excluded.Remove(camera);
 			}
+			Excluded.RemoveWhere(c => c == null);
 		}
 
 		/// <summary>The size of the logical (turned) image for a screen of the given size.</summary>
@@ -173,19 +176,25 @@ namespace VisualPinball.Unity
 			_suspended = 0;
 		}
 
-		// Only the game cameras drawing on the main screen are turned; the scene view, reflection probes and
-		// cameras rendering into textures keep their image.
+		// Only the game cameras drawing on the main screen are turned; the scene view, reflection probes,
+		// cameras rendering into textures and a headset's eyes keep their image.
 		private static bool IsScreenCamera(Camera camera)
 			=> camera.cameraType == CameraType.Game && camera.targetTexture == null && camera.targetDisplay == 0
-				&& !Excluded.Contains(camera);
+				&& !camera.stereoEnabled && !Excluded.Contains(camera);
 
 		// Per frame rather than per camera: HDRP derives a camera's view, projection and culling before it
 		// raises beginCameraRendering, so the camera must be turned before the pipeline starts on it.
 		private static void OnBeginContextRendering(ScriptableRenderContext context, List<Camera> cameras)
 		{
 			foreach (var camera in cameras) {
-				if (camera != null && IsScreenCamera(camera)) {
+				if (camera == null) {
+					continue;
+				}
+				if (IsScreenCamera(camera)) {
 					Turn(camera);
+				} else if (Touched.Remove(camera)) {
+					// turned before, not anymore (it went stereo or to a texture): its own aspect and rays again
+					camera.ResetAspect();
 				}
 			}
 		}

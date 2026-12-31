@@ -42,6 +42,15 @@ namespace VisualPinball.Unity.Editor
 		/// Provides access to VPE's game item prefabs.
 		/// </summary>
 		IPrefabProvider PrefabProvider { get; }
+
+		/// <summary>
+		/// The environment and generated lighting for the export of a VR room, which has to be loaded. Checks the room
+		/// first: its warnings go to the console.
+		/// </summary>
+		/// <exception cref="InvalidOperationException">The room has errors a player would refuse it for.</exception>
+		/// <exception cref="NotSupportedException">Rooms can't be exported with this render pipeline.</exception>
+		RoomExportOptions PrepareRoomExport(RoomComponent room)
+			=> throw new NotSupportedException($"A VR room can't be built from its scene with the {Name}. Export it to a .vpr in an HDRP project, and use that file.");
 	}
 
 	/// <summary>

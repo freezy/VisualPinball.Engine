@@ -16,6 +16,7 @@
 
 using System;
 using System.Collections.Generic;
+using Newtonsoft.Json;
 using NLog;
 using Logger = NLog.Logger;
 
@@ -44,8 +45,27 @@ namespace VisualPinball.Unity
 		public string WrittenBy;
 
 		/// <summary>
+		/// What the package is, <see cref="VpePackageKinds.Table"/> (.vpe) or <see cref="VpePackageKinds.Room"/>
+		/// (.vpr). Each reader refuses the other kind. Tables written before rooms existed have none, which
+		/// reads as a table.
+		/// </summary>
+		public string Kind;
+
+		/// <summary>
+		/// A table's own room: the path of the embedded room's descriptor (<see cref="VpePackageKinds.EmbeddedRoomDescriptor"/>),
+		/// or null. Only tables have it.
+		/// </summary>
+		[JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+		public string Room;
+
+		/// <summary>A built-in room the table asks for, <c>builtin:&lt;id&gt;</c>, or null. Only tables have it.</summary>
+		[JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+		public string RoomRef;
+
+		/// <summary>
 		/// Node id (glTF <c>extras.vpeId</c> in table.glb) of the table root. Readers anchor the
-		/// restored component hierarchy here instead of guessing the root from the scene.
+		/// restored component hierarchy here instead of guessing the root from the scene. A room
+		/// names its root in its descriptor instead.
 		/// </summary>
 		public string RootNodeId;
 
@@ -71,7 +91,7 @@ namespace VisualPinball.Unity
 		/// The version of the items schema this build writes. It goes up by one with every change to the schema that
 		/// a reader has to know about, with a line added to <see cref="ItemsChanges"/>.
 		/// </summary>
-		public const int ItemsVersion = 12;
+		public const int ItemsVersion = 13;
 
 		/// <summary>
 		/// The oldest items schema version a reader must implement to load what this build writes, stored in the manifest
@@ -79,7 +99,7 @@ namespace VisualPinball.Unity
 		/// older reader can ignore, so older players keep loading new tables; a change they would load wrongly raises it
 		/// to <see cref="ItemsVersion"/>.
 		/// </summary>
-		public const int ItemsReaderVersion = 12;
+		public const int ItemsReaderVersion = 13;
 
 		/// <summary>
 		/// The oldest items schema version this build still loads. The runtime reader takes every version from here
@@ -106,13 +126,19 @@ namespace VisualPinball.Unity
 			"the table can opt into unified physics and air-core magnet profiles, which older players would silently ignore",
 			"unified physics stores flipper linkage, lower stop and rubber settings that older exports and players lack",
 			"guided slingshots store kick angle settings that older exports lack and older players ignore",
+			"the cabinet says where its lockbar is, which places the table in VR",
 		};
 
 		/// <summary>
-		/// Why this build can't load a package, by its container format and its items schema, or null when it can.
+		/// Why this build can't load a package as a table, by its kind, its container format and its items schema,
+		/// or null when it can.
 		/// </summary>
 		public static string Incompatibility(VpePackageManifest manifest)
 		{
+			var kind = VpePackageKinds.Incompatibility(manifest, VpePackageKinds.Table);
+			if (kind != null) {
+				return kind;
+			}
 			if (manifest.FormatVersion > PackageApi.FormatVersion) {
 				return $"This package uses format version {manifest.FormatVersion}, but this build only supports up " +
 					$"to version {PackageApi.FormatVersion}. Update VPE to load it.";
@@ -178,6 +204,42 @@ namespace VisualPinball.Unity
 		public const string Rolling = "rolling";
 	}
 
+	/// <summary>What a package can be, as its manifest's <see cref="VpePackageManifest.Kind"/> says.</summary>
+	public static class VpePackageKinds
+	{
+		/// <summary>A table, <c>.vpe</c>, with its scene below <c>table/</c>.</summary>
+		public const string Table = "table";
+
+		/// <summary>A VR room, <c>.vpr</c>, with its scene below <c>room/</c>.</summary>
+		public const string Room = "room";
+
+		/// <summary>The folder a room's scene is in, in a room package and embedded in a table.</summary>
+		public const string RoomFolder = "room";
+
+		/// <summary>Where a room's descriptor is, in a room package and embedded in a table.</summary>
+		public const string EmbeddedRoomDescriptor = "room/manifest.json";
+
+		/// <summary>How a table names a built-in room: <c>builtin:&lt;id&gt;</c>.</summary>
+		public const string BuiltInRoomPrefix = "builtin:";
+
+		/// <summary>The package's kind; a manifest without one is a table's from before rooms.</summary>
+		public static string Of(VpePackageManifest manifest) => string.IsNullOrEmpty(manifest.Kind) ? Table : manifest.Kind;
+
+		/// <summary>Why a package isn't of the kind a reader loads, or null when it is.</summary>
+		public static string Incompatibility(VpePackageManifest manifest, string expected)
+		{
+			var kind = Of(manifest);
+			if (kind == expected) {
+				return null;
+			}
+			return kind switch {
+				Room => "This file is a VR room (.vpr), not a table. Put it in the VPE Rooms folder to use it in VR.",
+				Table => "This file is a table (.vpe), not a VR room.",
+				_ => $"This package is a '{kind}', which this build doesn't know. Update VPE to load it.",
+			};
+		}
+	}
+
 	public static class VpePackageManifestIo
 	{
 		private static readonly Logger Logger = LogManager.GetCurrentClassLogger();
@@ -194,7 +256,12 @@ namespace VisualPinball.Unity
 				return null;
 			}
 			try {
-				return PackageApi.Packer.Unpack<VpePackageManifest>(file.GetData());
+				// bounded: the manifest is read before anything about the package is known
+				byte[] data;
+				using (var stream = file.AsStream()) {
+					data = VpeIntegrity.ReadBounded(stream, VpeIntegrity.MaxManifestBytes);
+				}
+				return PackageApi.Packer.Unpack<VpePackageManifest>(data);
 			} catch (Exception e) {
 				Logger.Warn(e, "The package manifest is corrupt, ignoring it.");
 				return null;

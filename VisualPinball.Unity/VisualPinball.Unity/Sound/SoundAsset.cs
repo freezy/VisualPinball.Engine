@@ -18,7 +18,6 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Newtonsoft.Json;
-using UnityEditor;
 using UnityEngine;
 using UnityEngine.Audio;
 using Random = UnityEngine.Random;
@@ -113,7 +112,7 @@ namespace VisualPinball.Unity
 		/// <summary>
 		/// <c>AudioSource.isPlaying</c> returns <c>false</c> if the window loses focus, so that
 		/// needs to be checked as well to make sure an audio source that was playing actually has
-		/// stopped.
+		/// stopped. <see cref="MusicPlayer.FocusGate"/> says whether sound plays without the focus.
 		/// </summary>
 		public static bool HasStopped(AudioSource audioSource)
 		{
@@ -121,11 +120,7 @@ namespace VisualPinball.Unity
 				return true;
 			if (SoundPlayback.IsPlaying(audioSource) || SoundPlayback.IsPaused(audioSource))
 				return false;
-#if UNITY_EDITOR
-			return EditorApplication.isFocused;
-#else
-			return Application.isFocused;
-#endif
+			return MusicPlayer.CanPlayNow();
 		}
 
 		public static async Task WaitUntilAudioStops(AudioSource audioSource, CancellationToken ct)

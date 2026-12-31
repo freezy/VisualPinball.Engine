@@ -50,6 +50,41 @@ namespace VisualPinball.Unity.Test
 			} finally { UnityEngine.Object.DestroyImmediate(effect); UnityEngine.Object.DestroyImmediate(music); UnityEngine.Object.DestroyImmediate(callout); }
 		}
 		[Test]
+		public void ListenerPanFollowsTheSidewaysDirectionAndTheSpatialBlend()
+		{
+			Assert.That(PcmAudioRenderer.ListenerPan(new Vector3(1, 0, 0), 0, 1), Is.EqualTo(1).Within(1e-5f));
+			Assert.That(PcmAudioRenderer.ListenerPan(new Vector3(-1, 0, 1), 0, 1), Is.EqualTo(-Mathf.Sqrt(.5f)).Within(1e-5f));
+			Assert.That(PcmAudioRenderer.ListenerPan(new Vector3(0, 0, 2), 0, 1), Is.Zero.Within(1e-5f), "straight ahead is the middle");
+			Assert.That(PcmAudioRenderer.ListenerPan(new Vector3(1, 0, 0), -1, .5f), Is.Zero.Within(1e-5f), "half 2D, half 3D");
+			Assert.That(PcmAudioRenderer.ListenerPan(Vector3.zero, .25f, 1), Is.Zero.Within(1e-5f), "at the listener: no direction");
+			Assert.That(PcmAudioRenderer.ListenerPan(new Vector3(1, 0, 0), 1, 1), Is.EqualTo(1).Within(1e-5f));
+		}
+		[Test]
+		public void MechanicalSoundsPanFromTheListenerOnlyWhenAskedTo()
+		{
+			var mixer = new GameObject("mixer").AddComponent<PcmAudioRenderer>();
+			var head = new GameObject("head").AddComponent<AudioListener>();
+			var voice = new GameObject("voice").AddComponent<AudioSource>();
+			try {
+				voice.spatialBlend = 1; voice.panStereo = .3f;
+				voice.transform.position = new Vector3(0, 0, 1); // ahead of the head
+				head.transform.rotation = Quaternion.Euler(0, 90, 0); // the head turned right: the voice is on its left
+				PcmAudioRenderer.ListenerOverride = head;
+				PcmAudioRenderer.MechanicalPanFromListener = false;
+				Assert.That(mixer.Pan(voice, 0), Is.EqualTo(.3f).Within(1e-5f), "without a playfield, the monitor's pan keeps the source's");
+				PcmAudioRenderer.MechanicalPanFromListener = true;
+				Assert.That(mixer.Pan(voice, 0), Is.EqualTo(-1).Within(1e-4f));
+				Assert.That(mixer.Pan(voice, 1), Is.EqualTo(-1).Within(1e-4f));
+				Assert.That(mixer.Pan(voice, SoundBuses.Index(SoundBuses.Music)), Is.EqualTo(.3f).Within(1e-5f), "other buses keep their own pan");
+				head.transform.rotation = Quaternion.identity;
+				Assert.That(mixer.Pan(voice, 0), Is.Zero.Within(1e-4f));
+			} finally {
+				PcmAudioRenderer.ListenerOverride = null;
+				PcmAudioRenderer.MechanicalPanFromListener = false;
+				UnityEngine.Object.DestroyImmediate(voice.gameObject); UnityEngine.Object.DestroyImmediate(head.gameObject); UnityEngine.Object.DestroyImmediate(mixer.gameObject);
+			}
+		}
+		[Test]
 		public void RomTakeoverCopiesRawDataAppliesGainOnceAndReleasesPlayback()
 		{
 			using var session = Session();
@@ -91,6 +126,15 @@ namespace VisualPinball.Unity.Test
 			var data = PackageApi.Packer.Unpack<SoundAssetMetaPackable>(PackageApi.Packer.Pack(new { ClipRefs = Array.Empty<string>(), InstanceId = 7 }));
 			Assert.That(data.RoutingVersion, Is.Zero);
 			Assert.That(string.IsNullOrEmpty(data.BusId), Is.True);
+		}
+		[Test]
+		public void ADeviceThatIsntThereDoesNotOpen()
+		{
+			var none = PcmAudioRenderer.CanOpenOutputAsync(null);
+			var missing = PcmAudioRenderer.CanOpenOutputAsync("{0.0.0.00000000}.{vpe-test-missing-device}");
+			Assert.That(none.Wait(10000) && missing.Wait(10000), Is.True, "tried in time");
+			Assert.That(none.Result, Is.False);
+			Assert.That(missing.Result, Is.False);
 		}
 	}
 }

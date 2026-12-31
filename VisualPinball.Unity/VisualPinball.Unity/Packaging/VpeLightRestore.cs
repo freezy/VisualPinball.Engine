@@ -16,7 +16,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using UnityEngine;
 
 namespace VisualPinball.Unity
@@ -77,7 +76,7 @@ namespace VisualPinball.Unity
 		/// Applies the lights payload (meta/lights.json) to the imported table. Lights resolve by
 		/// node id, falling back to their index for lights on synthetic nodes.
 		/// </summary>
-		public static void RestoreLightProfiles(GameObject table, IPackageFolder tableFolder, Func<string, Transform> resolveNode)
+		public static void RestoreLightProfiles(GameObject table, IPackageFolder tableFolder, Func<string, Transform> resolveNode, bool room = false, ICollection<Light> removed = null)
 		{
 			if (!table || tableFolder == null || !tableFolder.TryGetFolder(PackageApi.MetaFolder, out var metaFolder)) {
 				return;
@@ -89,23 +88,50 @@ namespace VisualPinball.Unity
 			using var stream = payloadFile.AsStream();
 			var payload = VpeIntegrity.ParseVersioned<VpeLightsPayload>(
 				VpeIntegrity.ReadBounded(stream, VpeIntegrity.MaxManifestBytes), "version", VpePackageSchemas.Lights, VpeLightsPayload.CurrentVersion);
+			RestoreLightProfiles(table, payload, resolveNode, room, removed);
+		}
 
-			if (payload.Lights == null || payload.Lights.Count == 0) {
+		/// <summary>
+		/// Applies a lights payload to an imported scene.
+		///
+		/// An entry with a node id binds only to the light on that node (or below its glTF orientation
+		/// helpers, see <see cref="FindLight"/>), never to another light: when the node carries none, as
+		/// for area lights, which glTF can't hold, the light is created on the node. In a table, entries
+		/// without a node id (lights on synthetic nodes) fall back to their index among the scene's lights.
+		///
+		/// In a <paramref name="room"/>, entries bind by node id only, and lights marked
+		/// <see cref="LightBakeModes.Baked"/> are removed: they are already in the lightmaps and would
+		/// light the scene a second time. They are added to <paramref name="removed"/>, since in play mode they are
+		/// there until the frame ends.
+		/// </summary>
+		public static void RestoreLightProfiles(GameObject root, VpeLightsPayload payload, Func<string, Transform> resolveNode, bool room = false, ICollection<Light> removed = null)
+		{
+			if (!root || payload.Lights == null || payload.Lights.Count == 0) {
 				return;
 			}
 
-			var matchedLights = new HashSet<int>();
-			var lights = table.GetComponentsInChildren<Light>(true);
+			var lights = root.GetComponentsInChildren<Light>(true);
 			for (var i = 0; i < payload.Lights.Count; i++) {
 				var profile = payload.Lights[i];
-				var target = ResolveLightProfileTarget(profile, lights, i, matchedLights, resolveNode);
+				var baked = room && profile.Bake == LightBakeModes.Baked;
+				var target = ResolveLightProfileTarget(profile, room ? null : lights, i, resolveNode, create: !baked);
 				if (!target) {
 					continue;
 				}
-
-				profile.Apply(target);
-				matchedLights.Add(UnityObjectId.Get(target));
+				if (baked) {
+					RemoveLight(target);
+					removed?.Add(target);
+					continue;
+				}
+				profile.Apply(target, room);
 			}
+		}
+
+		private static void RemoveLight(Light light)
+		{
+			// Off first: a deferred Destroy leaves it lighting the frame it was removed in.
+			light.enabled = false;
+			RenderPipeline.Current.LightConverter.RemoveLight(light);
 		}
 
 		/// <summary>
@@ -114,51 +140,69 @@ namespace VisualPinball.Unity
 		/// exporting and again when instantiating, each named after its parent: at runtime the light
 		/// sits two helpers below the node its id names. The editor import folds them back into the
 		/// prefab's light.
+		///
+		/// A helper is known by more than its name: it sits on its parent's origin turned half a turn
+		/// about Y, which an authored child of the same name hardly does, and only one that leads to a
+		/// light counts. glTFast appends the import's helper, so they are looked for from the last child
+		/// back.
 		/// </summary>
-		public static Light FindLight(Transform node)
+		public static Light FindLight(Transform node) => FindLight(node, 0);
+
+		private static Light FindLight(Transform node, int depth)
 		{
-			while (node) {
-				if (node.TryGetComponent<Light>(out var light)) {
+			if (!node) {
+				return null;
+			}
+			if (node.TryGetComponent<Light>(out var light)) {
+				return light;
+			}
+			if (depth >= MaxOrientationHelpers) {
+				return null;
+			}
+			var helperName = node.name + "_Orientation";
+			for (var i = node.childCount - 1; i >= 0; i--) {
+				var child = node.GetChild(i);
+				if (child.name != helperName || !IsOrientationHelper(child)) {
+					continue;
+				}
+				light = FindLight(child, depth + 1);
+				if (light) {
 					return light;
 				}
-				var helperName = node.name + "_Orientation";
-				Transform helper = null;
-				foreach (Transform child in node) {
-					if (child.name == helperName) {
-						helper = child;
-						break;
-					}
-				}
-				node = helper;
 			}
 			return null;
 		}
+
+		// One helper from the export, one from the import.
+		private const int MaxOrientationHelpers = 2;
+
+		private static readonly Quaternion HalfTurn = Quaternion.Euler(0f, 180f, 0f);
+
+		private static bool IsOrientationHelper(Transform child)
+			=> child.localPosition.sqrMagnitude < 1e-10f && Quaternion.Angle(child.localRotation, HalfTurn) < 0.1f;
 
 		private static Light ResolveLightProfileTarget(
 			LightSourcePackable profile,
 			IReadOnlyList<Light> lights,
 			int profileIndex,
-			ISet<int> matchedLights,
-			Func<string, Transform> resolveNode)
+			Func<string, Transform> resolveNode,
+			bool create)
 		{
-			Transform transform = null;
-			if (!string.IsNullOrEmpty(profile.NodeId) && resolveNode != null) {
-				transform = resolveNode(profile.NodeId);
-			}
-			if (transform) {
-				var exact = transform.GetComponent<Light>();
-				if (exact) {
-					return exact;
-				}
-
-				var descendant = transform.GetComponentsInChildren<Light>(true)
-					.FirstOrDefault(light => !matchedLights.Contains(UnityObjectId.Get(light)));
-				if (descendant) {
-					return descendant;
-				}
+			if (string.IsNullOrEmpty(profile.NodeId)) {
+				return lights != null && profileIndex >= 0 && profileIndex < lights.Count ? lights[profileIndex] : null;
 			}
 
-			return profileIndex >= 0 && profileIndex < lights.Count ? lights[profileIndex] : null;
+			var node = resolveNode?.Invoke(profile.NodeId);
+			if (!node) {
+				return null;
+			}
+			var light = FindLight(node);
+			if (light || !create) {
+				return light;
+			}
+			// Created on the node itself: it has the authored transform, and a Unity light points along
+			// +Z, unlike glTF's, so it needs none of the helpers.
+			return RenderPipeline.Current.LightConverter.AddLight(node.gameObject);
 		}
 	}
 }

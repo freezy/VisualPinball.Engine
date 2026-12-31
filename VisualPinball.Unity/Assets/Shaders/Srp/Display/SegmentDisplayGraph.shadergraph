@@ -1869,10 +1869,10 @@
     "m_Type": "UnityEditor.ShaderGraph.Vector1MaterialSlot",
     "m_ObjectId": "77b7b2cc23834254b0c3f676d0f46e53",
     "m_Id": 3,
-    "m_DisplayName": "Exposure Weight",
+    "m_DisplayName": "ExposureWeight",
     "m_SlotType": 0,
     "m_Hidden": false,
-    "m_ShaderOutputName": "Exposure Weight",
+    "m_ShaderOutputName": "ExposureWeight",
     "m_StageCapability": 3,
     "m_Value": 0.800000011920929,
     "m_DefaultValue": 1.0,
@@ -2446,13 +2446,13 @@
 }
 
 {
-    "m_SGVersion": 0,
-    "m_Type": "UnityEditor.Rendering.HighDefinition.EmissionNode",
+    "m_SGVersion": 1,
+    "m_Type": "UnityEditor.ShaderGraph.CustomFunctionNode",
     "m_ObjectId": "a03ddb067fd64232afc1285d1c4fe423",
     "m_Group": {
         "m_Id": ""
     },
-    "m_Name": "Emission Node",
+    "m_Name": "DisplayEmission (Custom Function)",
     "m_DrawState": {
         "m_Expanded": true,
         "m_Position": {
@@ -2485,8 +2485,11 @@
     "m_CustomColors": {
         "m_SerializableColors": []
     },
-    "_intensityUnit": 0,
-    "m_NormalizeColor": false
+    "m_SourceType": 0,
+    "m_FunctionName": "DisplayEmission",
+    "m_FunctionSource": "75ae4aa407e141f6a91282e8b9b31631",
+    "m_FunctionSourceUsePragmas": true,
+    "m_FunctionBody": "Enter function body here..."
 }
 
 {
@@ -3099,10 +3102,10 @@
     "m_Type": "UnityEditor.ShaderGraph.ColorRGBMaterialSlot",
     "m_ObjectId": "d400766c60854ccd813f62cc290d0243",
     "m_Id": 0,
-    "m_DisplayName": "Output",
+    "m_DisplayName": "Emission",
     "m_SlotType": 1,
     "m_Hidden": false,
-    "m_ShaderOutputName": "Output",
+    "m_ShaderOutputName": "Emission",
     "m_StageCapability": 3,
     "m_Value": {
         "x": 0.0,

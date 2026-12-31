@@ -603,7 +603,7 @@ namespace VisualPinball.Unity.Profiling
 			f.CpuFrameMs = (float)t.cpuFrameTime;
 			f.CpuMainMs = (float)System.Math.Max(0, t.cpuMainThreadFrameTime - t.cpuMainThreadPresentWaitTime);
 			f.CpuRenderMs = (float)System.Math.Max(0, t.cpuRenderThreadFrameTime);
-			f.GpuMs = (float)System.Math.Max(0, t.gpuFrameTime);
+			f.GpuMs = (float)System.Math.Max(0, PerformanceMonitor.GpuMilliseconds(t));
 			f.PresentWaitMs = (float)System.Math.Max(0, t.cpuMainThreadPresentWaitTime);
 			f.UnityStartTicks = start;
 			f.FirstSubmitTicks = ToStopwatch(t.firstSubmitTimestamp);

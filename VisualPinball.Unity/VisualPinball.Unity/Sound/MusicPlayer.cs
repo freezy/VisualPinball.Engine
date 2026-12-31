@@ -28,6 +28,28 @@ namespace VisualPinball.Unity
 	/// </summary>
 	public class MusicPlayer : MonoBehaviour
 	{
+		/// <summary>
+		/// Whether music may start now. Null (the default) lets it play while the application has the focus. The player
+		/// sets it in VR, where the user still wears the headset when the desktop's mirror window loses the focus.
+		/// <see cref="SoundAsset.HasStopped"/> asks it too.
+		/// </summary>
+		public static System.Func<bool> FocusGate { get; set; }
+
+		[RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+		private static void ResetFocusGate() => FocusGate = null;
+
+		/// <summary>Whether sound may play now, as <see cref="FocusGate"/> says.</summary>
+		internal static bool CanPlayNow() => FocusGate?.Invoke() ?? HasFocus();
+
+		private static bool HasFocus()
+		{
+#if UNITY_EDITOR
+			return EditorApplication.isFocused;
+#else
+			return Application.isFocused;
+#endif
+		}
+
 		public enum AfterStopAction
 		{
 			None,
@@ -70,12 +92,7 @@ namespace VisualPinball.Unity
 				return;
 			}
 
-			var canPlay = _audioSource.isActiveAndEnabled;
-#if UNITY_EDITOR
-			canPlay &= EditorApplication.isFocused;
-#else
-			canPlay &= Application.isFocused;
-#endif
+			var canPlay = _audioSource.isActiveAndEnabled && CanPlayNow();
 			if (ShouldPlay && canPlay && !SoundPlayback.IsPlaying(_audioSource))
 			{
 				var oldVolume = _audioSource.volume;

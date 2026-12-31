@@ -668,6 +668,35 @@ namespace VisualPinball.Unity
 		}
 
 		/// <summary>
+		/// Sets up or clears one slot and the slot count, leaving the other slots and their pending samples alone:
+		/// the virtual axis coming and going doesn't disturb the physical plunger. What the slot had pending is
+		/// dropped, so it starts from fresh input.
+		/// </summary>
+		internal void ApplyPlungerSensorSlot(int count, int index, bool positionMapped)
+		{
+			if (_ctx == null) {
+				return;
+			}
+			lock (_ctx.PhysicsLock) {
+				lock (_ctx.PendingPlungerSensorSamplesLock) {
+					var pending = _ctx.PendingPlungerSensorSamples;
+					for (var n = pending.Count; n > 0; n--) {
+						var command = pending.Dequeue();
+						if (command.Type != PlungerSensorCommandType.Sample || command.SensorIndex != index) {
+							pending.Enqueue(command);
+						}
+					}
+				}
+				var plunger = _ctx.PhysicsEnv.Plunger;
+				plunger.ConfigureSensors(count);
+				if (index < count) {
+					plunger.ConfigureSensor(index, positionMapped, false, positionMapped);
+				}
+				_ctx.PhysicsEnv.Plunger = plunger;
+			}
+		}
+
+		/// <summary>
 		/// Queues one mapped plunger reading for the physics owner.
 		/// </summary>
 		/// <param name="timestampUsec">Native input timestamp of the reading, in µs.</param>
@@ -1621,6 +1650,28 @@ namespace VisualPinball.Unity
 
 		internal PhysicsState CreateState() => _ctx.CreateState();
 
+		private bool _clockRestartedAfterHold;
+
+		/// <summary>
+		/// Starts the physics clock over at now, once, if the host held the table's gameplay
+		/// (<see cref="GameplayStartGate"/>): the clock starts at activation, and the time held must neither be
+		/// simulated nor count as elapsed game time. Does nothing for a table that was never held.
+		/// </summary>
+		/// <remarks><b>Thread:</b> Main thread only, before the player initializes the game (so timers it schedules
+		/// count from the new start) and before the physics first steps, on this thread or the simulation thread.</remarks>
+		internal void RestartClockAfterHold()
+		{
+			if (_clockRestartedAfterHold || _ctx == null || _player == null || !_player.GameplayStartGate.WasHeld) {
+				return;
+			}
+			_clockRestartedAfterHold = true;
+			var now = NowUsec;
+			lock (_ctx.PhysicsLock) {
+				_ctx.PhysicsEnv.RestartClock(now);
+			}
+			Interlocked.Exchange(ref _ctx.PublishedPhysicsFrameTimeUsec, (long)now);
+		}
+
 		/// <summary>
 		/// Enable external timing control (for simulation thread).
 		/// When enabled, <see cref="Update"/> delegates to
@@ -1690,6 +1741,10 @@ namespace VisualPinball.Unity
 			if (_threading == null) { // Start() hasn't completed yet
 				return;
 			}
+			if (_player != null && !_player.GameplayStartGate.IsReleased) { // the host holds gameplay
+				return;
+			}
+			RestartClockAfterHold();
 			var currentTimeUsec = NowUsec;
 			if (_ctx.UseExternalTiming) {
 				var tracing = SimulationTrace.IsRecording;

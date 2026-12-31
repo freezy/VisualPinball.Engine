@@ -92,6 +92,9 @@ namespace VisualPinball.Unity.Editor
 			if (_packageFoldout && !EditorApplication.isPlaying) {
 				//DrawDefaultInspector();
 				const string ext = "vpe";
+				if (targets.Length == 1) {
+					DrawRoom(tableComponent);
+				}
 				EditorGUILayout.HelpBox(
 					$"Screenshot preset: {PackageScreenshotGenerator.PortraitWidth}x{PackageScreenshotGenerator.PortraitHeight} PNG using a computed top-down shot at {PackageScreenshotGenerator.FieldOfView:F1} deg FOV.",
 					MessageType.None);
@@ -172,6 +175,53 @@ namespace VisualPinball.Unity.Editor
 					}
 				}
 			}
+		}
+
+		private static readonly GUIContent RoomSceneLabel = new("VR Room Scene",
+			"The scene of the room the table is shown in when it's played in VR. The room is built from it whenever the table is saved.");
+		private static readonly GUIContent RoomFileLabel = new("VR Room File",
+			"An already exported room (.vpr) the table is shown in when it's played in VR. Used when no scene is set.");
+
+		private static void DrawRoom(TableComponent table)
+		{
+			var room = table.GetComponent<TableRoomComponent>();
+			var oldScene = room ? room.RoomScene : null;
+			var oldFile = room ? room.RoomFile ?? "" : "";
+			var browsed = false;
+
+			var scene = (SceneAsset)EditorGUILayout.ObjectField(RoomSceneLabel, oldScene, typeof(SceneAsset), false);
+			var file = oldFile;
+			using (new EditorGUI.DisabledScope(scene))
+			using (new EditorGUILayout.HorizontalScope()) {
+				file = EditorGUILayout.DelayedTextField(RoomFileLabel, file);
+				if (GUILayout.Button("…", GUILayout.Width(24f))) {
+					browsed = true;
+					var path = EditorUtility.OpenFilePanel("Select the table's VR room", RoomFolder(file), "vpr");
+					if (!string.IsNullOrEmpty(path)) {
+						file = FileUtil.GetProjectRelativePath(path) is { Length: > 0 } relative ? relative : path;
+					}
+				}
+			}
+			if (scene != oldScene || file != oldFile) {
+				if (!room) {
+					room = Undo.AddComponent<TableRoomComponent>(table.gameObject);
+				}
+				Undo.RecordObject(room, "Change the table's VR room");
+				room.RoomScene = scene;
+				room.RoomFile = file;
+				EditorUtility.SetDirty(room);
+				PrefabUtility.RecordPrefabInstancePropertyModifications(room);
+			}
+			if (browsed) {
+				// the layout this event began with is gone after a dialog
+				GUIUtility.ExitGUI();
+			}
+		}
+
+		private static string RoomFolder(string file)
+		{
+			var folder = string.IsNullOrWhiteSpace(file) ? null : Path.GetDirectoryName(Path.GetFullPath(file));
+			return Directory.Exists(folder) ? folder : Path.GetDirectoryName(Application.dataPath);
 		}
 	}
 }
