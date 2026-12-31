@@ -77,8 +77,13 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
-		public void TexturesGetMipmapsAlsoWhereTheirAssetHadNone()
-			=> Assert.That(VpeTextureSources.ToPayload(new VpeTexture { Id = "art", GenerateMipMaps = false }).GenerateMipMaps, Is.True);
+		public void APlayedTableHasMipmapsAndAnImportedOneWhatWasPackaged()
+		{
+			var texture = new VpeTexture { Id = "art", GenerateMipMaps = false };
+			Assert.That(VpeTextureSources.ToPlayedPayload(texture).GenerateMipMaps, Is.True);
+			Assert.That(VpeTextureSources.ToPayload(texture).GenerateMipMaps, Is.False);
+			Assert.That(VpeTextureSources.ToPayloads(new[] { texture })[0].GenerateMipMaps, Is.False);
+		}
 
 		[Test]
 		public void SettingsAreMadeValid()

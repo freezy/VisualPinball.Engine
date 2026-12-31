@@ -79,7 +79,7 @@ namespace VisualPinball.Unity.Test
 		[UnityTest] public IEnumerator ASourceTooLargeToDecodeIsRefused([Values(false, true)] bool cached)
 		{
 			if (cached) {
-				var descriptor = VpeTextureSources.ToPayload(Source("source"));
+				var descriptor = VpeTextureSources.ToPlayedPayload(Source("source"));
 				var key = VpeSharedTextureCache.Key(descriptor, VpeIntegrity.Hash(HugePng), false, 1, false, VpeTextureCook.IsSupported);
 				descriptor.PixelFormat = VpePixelFormats.Rgba32; descriptor.MimeType = "application/octet-stream";
 				VpeSharedTextureCache.Write(key, descriptor, new byte[4 * 4 * 4], false);
@@ -304,7 +304,7 @@ namespace VisualPinball.Unity.Test
 				payload.Textures[i] = source;
 				var hash = VpeIntegrity.Hash(new[] { (byte)i });
 				integrity.Entries.Add(new VpeIntegrity.Entry { Path = "table/textures/" + source.FileName, Length = 1, Sha256 = hash });
-				var descriptor = VpeTextureSources.ToPayload(source);
+				var descriptor = VpeTextureSources.ToPlayedPayload(source);
 				var key = VpeSharedTextureCache.Key(descriptor, hash, false, 1, false, VpeTextureCook.IsSupported);
 				descriptor.PixelFormat = VpePixelFormats.Rgba32; descriptor.MimeType = "application/octet-stream";
 				VpeSharedTextureCache.Write(key, descriptor, new byte[8 * 8 * 4], false);

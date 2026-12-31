@@ -266,7 +266,7 @@ namespace VisualPinball.Unity
 			}
 			var requests = (payload.Textures ?? Array.Empty<VpeTexture>()).Where(t => t != null && !t.EditorOnly).Select(source => {
 				var digest = DigestOf(source);
-				var descriptor = VpeTextureSources.ToPayload(source);
+				var descriptor = VpeTextureSources.ToPlayedPayload(source);
 				var hash = digest.Sha256;
 				// A mask with baked occlusion is a recipe of both sources (the source is the one with more texels,
 				// the other is sampled into it). An occlusion map that is the mask cooks like the map itself.
@@ -364,7 +364,7 @@ namespace VisualPinball.Unity
 							Logger.Warn("Cannot cook the baked occlusion into {Texture}; the table loads without it.", source.FileName);
 							if (merge.CooksFromOcclusion) {
 								data = await ReadSourceAsync(merge.Mask);
-								descriptor = VpeTextureSources.ToPayload(merge.Mask);
+								descriptor = VpeTextureSources.ToPlayedPayload(merge.Mask);
 								descriptor.Id = source.Id;
 							}
 							VpeBakedOcclusion.RestoreRemap(payload, merge);

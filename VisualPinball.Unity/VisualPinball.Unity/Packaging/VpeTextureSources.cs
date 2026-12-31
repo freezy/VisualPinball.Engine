@@ -63,15 +63,25 @@ namespace VisualPinball.Unity
 				WrapMode = (int)VpeMaterialEnums.ParseWrapMode(texture.WrapMode),
 				FilterMode = (int)VpeMaterialEnums.ParseFilterMode(texture.FilterMode),
 				AnisoLevel = texture.AnisoLevel,
-				// always, also where the asset was imported without: a table is seen from a distance, and what's smaller
-				// on the screen than in the texture breaks up into pixels
-				GenerateMipMaps = true,
+				GenerateMipMaps = texture.GenerateMipMaps,
 				RuntimeCompress = texture.RuntimeCompress,
 				ForceUncompressed = texture.ForceUncompressed,
 				SourceName = texture.SourceName,
 				Width = texture.Width,
 				Height = texture.Height,
 			};
+		}
+
+		/// <summary>
+		/// The descriptor for a table that's played: always with mipmaps, also where the asset was imported without. A
+		/// table is seen from a distance, and what's smaller on the screen than in the texture breaks up into pixels.
+		/// An import into the editor keeps the packaged value (<see cref="ToPayload"/>), so the next export does, too.
+		/// </summary>
+		public static VpeTexturePayload ToPlayedPayload(VpeTexture texture)
+		{
+			var payload = ToPayload(texture);
+			payload.GenerateMipMaps = true;
+			return payload;
 		}
 
 		public static VpeTexturePayload[] ToPayloads(IEnumerable<VpeTexture> textures)
