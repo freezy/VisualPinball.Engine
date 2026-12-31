@@ -689,7 +689,12 @@ namespace VisualPinball.Unity.Test
 			var loaded = Take(task);
 			Assert.That(loaded.Environment, Is.Not.Null);
 			Assert.That(loaded.Environment.Sky.Cubemap, Is.Not.Null, "the colour's sky");
-			var color = RoomExportOptions.AuthoredEnvironment(room).Sky.Color;
+			PackableColor color;
+			using (var storage = PackageApi.StorageManager.OpenStorage(path)) {
+				var meta = storage.GetFolder(VpePackageKinds.RoomFolder).GetFolder(PackageApi.MetaFolder);
+				Assert.That(meta.TryGetFile(RuntimeRoomReader.EnvironmentFile, out var file, PackageApi.Packer.FileExtension), Is.True);
+				color = VpeRoomEnvironmentPayload.Read(file.GetData()).Sky.Color;
+			}
 			Assert.That((color.R, color.G, color.B), Is.EqualTo((0.2f, 0.4f, 0.6f)));
 			Assert.That(loaded.Environment.Fog.Enabled, Is.True);
 			Assert.That(loaded.Environment.Fog.Start, Is.EqualTo(3f));

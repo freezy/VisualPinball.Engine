@@ -104,6 +104,27 @@ namespace VisualPinball.Unity.Test
 		// one of another format, and one whose header is all there is
 		[UnityTest] public IEnumerator AnUnreadableOcclusionLeavesTheMask([Values(false, true)] bool hasHeader)
 		{
+			var (payload, task) = LoadMerged(hasHeader, 64L << 20);
+			while (!task.IsCompleted) yield return null;
+			if (task.IsFaulted) throw task.Exception.GetBaseException();
+			var texture = task.Result[payload.Profiles[0].Lit.MaskMap.TextureId];
+			Assert.That(texture != null, Is.True);
+			Assert.That((texture.width, texture.height), Is.EqualTo((4, 4)));
+		}
+
+		[UnityTest] public IEnumerator AMergedMaskOverTheBudgetIsRefusedBeforeItsOcclusionIsDecoded()
+		{
+			var (_, task) = LoadMerged(true, 16);
+			while (!task.IsCompleted) yield return null;
+			Assert.That(task.IsFaulted, Is.True);
+			Assert.That(task.Exception.GetBaseException(), Is.InstanceOf<InvalidPackageException>());
+			// by the cook; an occlusion that failed to decode would be left out, and the mask alone refused later
+			Assert.That(task.Exception.GetBaseException().Message, Does.EndWith("left."));
+		}
+
+		// a mask with an occlusion map that can't be decoded
+		private (VpeMaterialsPayload, Task<Dictionary<string, Texture2D>>) LoadMerged(bool hasHeader, long maxBytes)
+		{
 			if (!VpeTextureCook.IsSupported) Assert.Ignore("Occlusion is merged by the GPU cook only.");
 			var pixels = new Texture2D(4, 4, TextureFormat.RGBA32, false);
 			pixels.SetPixels32(Enumerable.Repeat(new Color32(200, 100, 50, 255), 16).ToArray());
@@ -120,12 +141,7 @@ namespace VisualPinball.Unity.Test
 					MaskMap = new VpeTextureRef { TextureId = "mask" }, OcclusionMap = new VpeTextureRef { TextureId = "occlusion" }
 				} } }
 			};
-			var task = LoadSources(payload, 64L << 20, ("mask.png", mask), ("occlusion.png", occlusion));
-			while (!task.IsCompleted) yield return null;
-			if (task.IsFaulted) throw task.Exception.GetBaseException();
-			var texture = task.Result[payload.Profiles[0].Lit.MaskMap.TextureId];
-			Assert.That(texture != null, Is.True);
-			Assert.That((texture.width, texture.height), Is.EqualTo((4, 4)));
+			return (payload, LoadSources(payload, maxBytes, ("mask.png", mask), ("occlusion.png", occlusion)));
 		}
 
 		private VpeTexture Source(string id) => new() {

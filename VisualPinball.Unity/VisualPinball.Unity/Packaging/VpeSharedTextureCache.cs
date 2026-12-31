@@ -337,25 +337,23 @@ namespace VisualPinball.Unity
 						data = await ReadSourceAsync(source);
 						var sampledBytes = merge != null && cookSupported ? await ReadSourceAsync(merge.CooksFromOcclusion ? merge.Mask : merge.Occlusion) : null;
 						descriptor.ByteOffset = 0; descriptor.ByteLength = data.Length;
-						async Task<Dictionary<string, Action<byte[], int, int>>> OcclusionTransform() {
-							var other = await Task.Run(() => {
+						// decodes the sampled image as well, on the cook's worker: once the cook knows that the result fits
+						void MergeOcclusion(byte[] rgba, int width, int height) {
+							if (merge.CooksFromOcclusion) {
 								// the mask as the cook would make it: at its authored size, not the source file's
-								var pixels = merge.CooksFromOcclusion
-									? VpeBakedOcclusion.Downsample(VpeBakedOcclusion.DecodeMask(sampledBytes, out var width, out var height),
-										width, height, merge.Mask.Width, merge.Mask.Height, out width, out height)
-									: VpeBakedOcclusion.DecodeOcclusion(sampledBytes, out width, out height);
-								return (Pixels: pixels, Width: width, Height: height);
-							}, ct);
-							Action<byte[], int, int> transform = merge.CooksFromOcclusion
-								? (rgba, width, height) => VpeBakedOcclusion.ComposeInto(rgba, width, height, other.Pixels, other.Width, other.Height, merge.AoRemap,
-									merge.Mask.WrapMode == VpeWrapModes.Repeat, merge.Mask.FilterMode == VpeFilterModes.Point)
-								: (rgba, width, height) => VpeBakedOcclusion.MultiplyInto(rgba, width, height, other.Pixels, other.Width, other.Height, merge.AoRemap);
-							return new Dictionary<string, Action<byte[], int, int>>(StringComparer.Ordinal) { [source.Id] = transform };
+								var mask = VpeBakedOcclusion.Downsample(VpeBakedOcclusion.DecodeMask(sampledBytes, out var maskWidth, out var maskHeight),
+									maskWidth, maskHeight, merge.Mask.Width, merge.Mask.Height, out maskWidth, out maskHeight);
+								VpeBakedOcclusion.ComposeInto(rgba, width, height, mask, maskWidth, maskHeight, merge.AoRemap,
+									merge.Mask.WrapMode == VpeWrapModes.Repeat, merge.Mask.FilterMode == VpeFilterModes.Point);
+							} else {
+								var occlusion = VpeBakedOcclusion.DecodeOcclusion(sampledBytes, out var occlusionWidth, out var occlusionHeight);
+								VpeBakedOcclusion.MultiplyInto(rgba, width, height, occlusion, occlusionWidth, occlusionHeight, merge.AoRemap);
+							}
 						}
 						VpeTextureCook.Result cooked = null;
 						try {
 							if (cookSupported && Sized(data) && (sampledBytes == null || Sized(sampledBytes))) {
-								var transforms = sampledBytes != null ? await OcclusionTransform() : null;
+								var transforms = sampledBytes != null ? new Dictionary<string, Action<byte[], int, int>>(StringComparer.Ordinal) { [source.Id] = MergeOcclusion } : null;
 								cooked = await VpeTextureCook.CookAsync(new[] { descriptor }, normals, data, null, ct, divisor, compress, transforms, bounded ? maxBytes - used : long.MaxValue);
 							}
 						}

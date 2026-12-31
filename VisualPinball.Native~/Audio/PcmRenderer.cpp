@@ -18,14 +18,12 @@ constexpr int SurroundBuses = 2, BufferCount = BusCount + SurroundBuses;
 static_assert(std::atomic<float>::is_always_lock_free && std::atomic<std::uint64_t>::is_always_lock_free, "PCM control atomics must be lock-free");
 // The frames a ring holds: what was loaded belongs together only if the reader didn't move on meanwhile.
 float Queued(const std::atomic<std::uint64_t>& write, const std::atomic<std::uint64_t>& read, int size) {
-	auto from = read.load(); std::uint64_t queued = 0;
-	for (int i = 0; i < 4; ++i) {
-		queued = write.load() - from;
+	for (auto from = read.load();;) {
+		const auto queued = write.load() - from;
 		const auto now = read.load();
-		if (now == from) break;
-		from = now;
+		if (now == from) return static_cast<float>(std::min<std::uint64_t>(queued, size));
+		from = now; // it moves once per rendered block, so the next try succeeds
 	}
-	return static_cast<float>(std::min<std::uint64_t>(queued, size));
 }
 float Finite(float value) { return std::isfinite(value) ? value : 0.f; }
 bool Depth(float depth) { return std::isfinite(depth) && depth >= 0 && depth <= 1; }
