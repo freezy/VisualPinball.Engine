@@ -77,10 +77,19 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
-		public void APlayedTableHasMipmapsAndAnImportedOneWhatWasPackaged()
+		public void ATablePlayedInVrHasMipmapsAndOthersWhatWasPackaged()
 		{
 			var texture = new VpeTexture { Id = "art", GenerateMipMaps = false };
-			Assert.That(VpeTextureSources.ToPlayedPayload(texture).GenerateMipMaps, Is.True);
+			var xrActive = VpeGraphics.XrActive;
+			try {
+				VpeGraphics.XrActive = true;
+				Assert.That(VpeTextureSources.ToPlayedPayload(texture).GenerateMipMaps, Is.True);
+				VpeGraphics.XrActive = false;
+				Assert.That(VpeTextureSources.ToPlayedPayload(texture).GenerateMipMaps, Is.False);
+				Assert.That(VpeTextureSources.ToPlayedPayload(new VpeTexture { Id = "art", GenerateMipMaps = true }).GenerateMipMaps, Is.True);
+			} finally {
+				VpeGraphics.XrActive = xrActive;
+			}
 			Assert.That(VpeTextureSources.ToPayload(texture).GenerateMipMaps, Is.False);
 			Assert.That(VpeTextureSources.ToPayloads(new[] { texture })[0].GenerateMipMaps, Is.False);
 		}
