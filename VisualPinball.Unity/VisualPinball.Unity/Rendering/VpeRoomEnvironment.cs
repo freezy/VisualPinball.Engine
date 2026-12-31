@@ -154,6 +154,14 @@ namespace VisualPinball.Unity
 		/// <summary>Whether a room's environment is in place.</summary>
 		public static bool IsApplied { get; private set; }
 
+		/// <summary>
+		/// A room was shown, or moved as a whole: for what a pipeline keeps about the scene's renderers. With the room's root.
+		/// </summary>
+		public static event System.Action<Transform> RoomPlaced;
+
+		/// <summary>Raises <see cref="RoomPlaced"/>. For what shows the rooms. Main thread.</summary>
+		public static void NotifyRoomPlaced(Transform root) => RoomPlaced?.Invoke(root);
+
 		public static void Register(IVpeRoomEnvironmentApplier applier)
 		{
 			if (IsApplied && _applier != null && _applier != applier) {
