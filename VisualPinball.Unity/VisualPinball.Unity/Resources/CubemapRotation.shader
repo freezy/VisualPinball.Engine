@@ -20,6 +20,7 @@ Shader "Hidden/VisualPinball/CubemapRotation"
 			UNITY_DECLARE_TEXCUBE(_Source);
 			float4x4 _Inverse;
 			float _Face, _Lod, _FlipV;
+			int _Taps;
 
 			// The direction a texel of a face stands for, from its coordinates on the face (-1..1, t growing
 			// away from the face's first row), by the cube addressing Direct3D, OpenGL, Vulkan and Metal share.
@@ -37,9 +38,18 @@ Shader "Hidden/VisualPinball/CubemapRotation"
 			{
 				float2 uv = input.uv;
 				if (_FlipV > 0.5) uv.y = 1 - uv.y;
-				float3 direction = normalize(Direction(_Face, uv.x * 2 - 1, uv.y * 2 - 1));
-				float3 source = mul((float3x3)_Inverse, direction);
-				return float4(UNITY_SAMPLE_TEXCUBE_LOD(_Source, source, _Lod).rgb, 1);
+				// _Taps x _Taps samples spread over the texel, one in its centre
+				float2 texel = float2(abs(ddx(uv.x)), abs(ddy(uv.y)));
+				int taps = max(1, _Taps);
+				float3 sum = 0;
+				for (int y = 0; y < taps; y++) {
+					for (int x = 0; x < taps; x++) {
+						float2 at = uv + ((float2(x, y) + 0.5) / taps - 0.5) * texel;
+						float3 direction = normalize(Direction(_Face, at.x * 2 - 1, at.y * 2 - 1));
+						sum += UNITY_SAMPLE_TEXCUBE_LOD(_Source, mul((float3x3)_Inverse, direction), _Lod).rgb;
+					}
+				}
+				return float4(sum / (taps * taps), 1);
 			}
 			ENDCG
 		}

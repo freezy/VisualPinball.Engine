@@ -45,6 +45,10 @@ namespace VisualPinball.Unity
 		private static readonly int FaceId = Shader.PropertyToID("_Face");
 		private static readonly int LodId = Shader.PropertyToID("_Lod");
 		private static readonly int FlipVId = Shader.PropertyToID("_FlipV");
+		private static readonly int TapsId = Shader.PropertyToID("_Taps");
+
+		// samples per texel and direction at most, where the source has no mip small enough
+		private const int MaxTaps = 64;
 
 		/// <summary>Whether the GPU can do it here.</summary>
 		public static bool IsSupported => Material != null && SystemInfo.IsFormatSupported(GraphicsFormat.R16G16B16A16_SFloat, GraphicsFormatUsage.Render);
@@ -58,7 +62,7 @@ namespace VisualPinball.Unity
 		/// <summary>
 		/// Like <see cref="Rotate(Texture, Quaternion, string)"/>, at most <paramref name="maxSize"/> texels a
 		/// face (0 for the source's size): the result starts at the source's first mip that small, so it costs
-		/// the memory and the work of that size only.
+		/// the memory and the work of that size only. A source whose mips end before that is averaged down.
 		/// </summary>
 		public static RenderTexture Rotate(Texture source, Quaternion rotation, int maxSize, string name = null)
 		{
@@ -74,6 +78,12 @@ namespace VisualPinball.Unity
 			while (maxSize > 0 && size > maxSize && skipped < sourceMips - 1) {
 				size = Mathf.Max(1, size >> 1);
 				skipped++;
+			}
+			var taps = 1;
+			if (maxSize > 0 && size > maxSize) {
+				// the last mip is still too large: each texel is the mean of the ones it covers
+				taps = Mathf.Min(MaxTaps, Mathf.CeilToInt((float)size / maxSize));
+				size = maxSize;
 			}
 			var mips = sourceMips - skipped;
 			var target = new RenderTexture(new RenderTextureDescriptor(size, size, GraphicsFormat.R16G16B16A16_SFloat, GraphicsFormat.None, mips) {
@@ -91,7 +101,7 @@ namespace VisualPinball.Unity
 				if (!target.Create()) {
 					throw new InvalidOperationException("The turned cubemap can't be allocated.");
 				}
-				Render(source, target, Matrix4x4.Rotate(Quaternion.Inverse(rotation)), mips, skipped, FlipV);
+				Render(source, target, Matrix4x4.Rotate(Quaternion.Inverse(rotation)), mips, skipped, taps, FlipV);
 			} catch {
 				Destroy(target);
 				throw;
@@ -112,7 +122,7 @@ namespace VisualPinball.Unity
 			}
 		}
 
-		private static void Render(Texture source, RenderTexture target, Matrix4x4 inverse, int mips, int firstSourceMip, bool flipV)
+		private static void Render(Texture source, RenderTexture target, Matrix4x4 inverse, int mips, int firstSourceMip, int taps, bool flipV)
 		{
 			var material = Material;
 			var active = RenderTexture.active;
@@ -122,6 +132,7 @@ namespace VisualPinball.Unity
 				material.SetTexture(SourceId, source);
 				material.SetMatrix(InverseId, inverse);
 				material.SetFloat(FlipVId, flipV ? 1f : 0f);
+				material.SetInteger(TapsId, taps);
 				for (var mip = 0; mip < mips; mip++) {
 					material.SetFloat(LodId, mip + firstSourceMip);
 					for (var face = 0; face < 6; face++) {

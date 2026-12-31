@@ -584,7 +584,9 @@ namespace VisualPinball.Unity.Test
 		{
 			var png = PngHeader(4, 4);
 			var small = Glb("{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":24}],\"bufferViews\":[{\"buffer\":0,\"byteLength\":24}],\"images\":[{\"bufferView\":0,\"mimeType\":\"image/png\"}]}", png);
-			Assert.That(VpeGlbPreflight.CheckImages(small, 1L << 30, "room"), Is.EqualTo(4L * 4 * 4 * 4 / 3));
+			Assert.That(VpeGlbPreflight.CheckImages(small, 1L << 30, "room"), Is.EqualTo((16L + 4 + 1) * 4), "with its mips");
+			var strip = Glb("{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":24}],\"bufferViews\":[{\"buffer\":0,\"byteLength\":24}],\"images\":[{\"bufferView\":0}]}", PngHeader(1024, 1));
+			Assert.That(VpeGlbPreflight.CheckImages(strip, 1L << 30, "room"), Is.EqualTo(2047L * 4), "a strip's mips take as much as the strip");
 
 			var huge = Glb("{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":24}],\"bufferViews\":[{\"buffer\":0,\"byteLength\":24}],\"images\":[{\"bufferView\":0},{\"bufferView\":0}]}", PngHeader(16384, 16384));
 			Assert.Throws<InvalidPackageException>(() => VpeGlbPreflight.CheckImages(huge, 1L << 30, "room"), "two unused 16k images decode to more than 1 GiB");
@@ -593,6 +595,71 @@ namespace VisualPinball.Unity.Test
 			Assert.Throws<InvalidPackageException>(() => VpeGlbPreflight.CheckImages(outside, 1L << 30, "room"));
 			var buffer = Glb("{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"uri\":\"http://example.invalid/b.bin\",\"byteLength\":4}]}", null);
 			Assert.Throws<InvalidPackageException>(() => VpeGlbPreflight.CheckImages(buffer, 1L << 30, "room"));
+			var wrapping = Glb("{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":24}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":9223372034707292160,\"byteLength\":4294967320}],\"images\":[{\"bufferView\":0}]}", png);
+			Assert.Throws<InvalidPackageException>(() => VpeGlbPreflight.CheckImages(wrapping, 1L << 30, "room"), "a view whose end wraps around");
+			var outOfRange = Glb("{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":24}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":99999999999999999999,\"byteLength\":24}],\"images\":[{\"bufferView\":0}]}", png);
+			Assert.Throws<InvalidPackageException>(() => VpeGlbPreflight.CheckImages(outOfRange, 1L << 30, "room"), "an offset no integer holds");
+		}
+
+		[TestCase("{")]
+		[TestCase("{\"version\":1,\"spots\":42,\"sky\":5}")]
+		public void MalformedRoomFilesAreInvalidPackages(string json)
+		{
+			var bytes = System.Text.Encoding.UTF8.GetBytes(json);
+			Assert.Throws<InvalidPackageException>(() => VpeRoomDescriptor.Read(bytes));
+			Assert.Throws<InvalidPackageException>(() => VpeRoomEnvironmentPayload.Read(bytes));
+		}
+
+		[Test]
+		public void AnEnvironmentsColoursAreNumbers()
+		{
+			var odd = new PackableColor(float.NaN, 0f, 0f, 1f);
+			var bright = new PackableColor(40f, 40f, 40f, 1f);
+			VpeRoomEnvironmentPayload Sky(string kind, PackableColor color) => new() {
+				Sky = new VpeRoomEnvironmentPayload.SkyData { Kind = kind, Color = color, Top = color, Horizon = color, Bottom = color },
+			};
+			foreach (var kind in new[] { VpeRoomEnvironmentPayload.SkyKinds.Color, VpeRoomEnvironmentPayload.SkyKinds.Gradient }) {
+				Assert.That(Sky(kind, odd).Validate(), Is.Not.Null, kind);
+				Assert.That(Sky(kind, bright).Validate(), Is.Null, kind);
+			}
+			Assert.That(new VpeRoomEnvironmentPayload { Fog = new VpeRoomEnvironmentPayload.FogData { Enabled = true, Color = odd } }.Validate(), Is.Not.Null);
+		}
+
+		[Test]
+		public void ARoomWithoutASceneIsRefused()
+		{
+			var path = Temp(".vpr");
+			using (var storage = PackageApi.StorageManager.CreateStorage(path)) {
+				storage.AddFolder(VpePackageKinds.RoomFolder).AddFile("other.json").SetData(new byte[] { 1 });
+			}
+			using (var storage = PackageApi.StorageManager.OpenStorage(path)) {
+				Assert.Throws<InvalidPackageException>(() => RuntimeRoomReader.CheckEntries(storage, VpePackageKinds.RoomFolder));
+			}
+		}
+
+		[UnityTest]
+		public IEnumerator ARoomExportedWithoutOptionsKeepsItsColoursAndFog()
+		{
+			var (room, _, _) = Room("Patio");
+			var environment = room.AddComponent<RoomEnvironmentComponent>();
+			environment.Sky = RoomSkyMode.Color;
+			environment.Fog = true;
+			environment.FogStart = 3f;
+			var path = Temp(".vpr");
+			PackageWriter.ForRoom(room).WritePackageSync(path);
+
+			var task = Load(path);
+			while (!task.IsCompleted) {
+				yield return null;
+			}
+			var loaded = Take(task);
+			Assert.That(loaded.Environment, Is.Not.Null);
+			Assert.That(loaded.Environment.Sky.Cubemap, Is.Not.Null, "the colour's sky");
+			Assert.That(loaded.Environment.Fog.Enabled, Is.True);
+			Assert.That(loaded.Environment.Fog.Start, Is.EqualTo(3f));
+
+			environment.Sky = RoomSkyMode.SpotCapture;
+			Assert.That(ExportError(() => PackageWriter.ForRoom(room).WritePackageSync(Temp(".vpr"))), Is.InstanceOf<InvalidOperationException>(), "its image isn't there");
 		}
 
 		// a PNG signature and IHDR, enough for a header read

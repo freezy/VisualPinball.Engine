@@ -26,7 +26,7 @@ namespace VisualPinball.Unity.Editor
 	/// </summary>
 	public sealed class RoomExportOptions
 	{
-		/// <summary>The sky, probes, fog and lightmaps; null for a room that sets none.</summary>
+		/// <summary>The sky, probes, fog and lightmaps; null for the room's <see cref="AuthoredEnvironment"/>.</summary>
 		public VpeRoomEnvironmentPayload Environment;
 
 		/// <summary>The DDS files the environment names.</summary>
@@ -40,5 +40,53 @@ namespace VisualPinball.Unity.Editor
 
 		/// <summary>The object of each of the environment's lightmapped renderers, in their order, like <see cref="ProbeNodes"/>.</summary>
 		public readonly List<Transform> LightmapRendererNodes = new();
+
+		/// <summary>
+		/// The sky's colours and the fog of a room's <see cref="RoomEnvironmentComponent"/>; empty without one. What needs
+		/// lighting files is the caller's to generate, so a captured sky or a backdrop can't be written this way.
+		/// </summary>
+		/// <exception cref="InvalidOperationException">The component's sky or backdrop needs lighting files.</exception>
+		public static VpeRoomEnvironmentPayload AuthoredEnvironment(GameObject room)
+		{
+			var payload = new VpeRoomEnvironmentPayload();
+			if (!room.TryGetComponent<RoomEnvironmentComponent>(out var environment)) {
+				return payload;
+			}
+			if (environment.Sky == RoomSkyMode.SpotCapture || environment.Backdrop) {
+				throw new InvalidOperationException("The room's captured sky or backdrop needs lighting files, which come with the export's options.");
+			}
+			payload.Sky = AuthoredSky(environment);
+			payload.Fog = AuthoredFog(environment);
+			return payload;
+		}
+
+		/// <summary>The component's colour or gradient, the latter also for a captured sky, whose image isn't made here.</summary>
+		public static VpeRoomEnvironmentPayload.SkyData AuthoredSky(RoomEnvironmentComponent environment)
+		{
+			var sky = new VpeRoomEnvironmentPayload.SkyData { IntensityEv = environment.IntensityEv, Rotation = environment.Rotation };
+			if (environment.Sky == RoomSkyMode.Color) {
+				sky.Kind = VpeRoomEnvironmentPayload.SkyKinds.Color;
+				sky.Color = ToPackable(environment.SkyColor);
+			} else {
+				sky.Kind = VpeRoomEnvironmentPayload.SkyKinds.Gradient;
+				sky.Top = ToPackable(environment.Top);
+				sky.Horizon = ToPackable(environment.Horizon);
+				sky.Bottom = ToPackable(environment.Bottom);
+				sky.Sharpness = environment.Sharpness;
+			}
+			return sky;
+		}
+
+		/// <summary>The component's fog, or null when it's off.</summary>
+		public static VpeRoomEnvironmentPayload.FogData AuthoredFog(RoomEnvironmentComponent environment)
+			=> !environment.Fog ? null : new VpeRoomEnvironmentPayload.FogData {
+				Enabled = true,
+				Color = ToPackable(environment.FogColor),
+				Start = environment.FogStart,
+				End = environment.FogEnd,
+				Density = environment.FogDensity,
+			};
+
+		private static PackableColor ToPackable(Color color) => new(color.r, color.g, color.b, color.a);
 	}
 }

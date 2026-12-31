@@ -508,7 +508,7 @@ namespace VisualPinball.Unity.Editor
 			}
 			WritePackageFile(_tableFolder, RuntimeRoomReader.DescriptorFile + PackageApi.Packer.FileExtension, PackageApi.Packer.Pack(descriptor));
 
-			var environment = _roomOptions.Environment ?? new VpeRoomEnvironmentPayload();
+			var environment = _roomOptions.Environment ?? RoomExportOptions.AuthoredEnvironment(_table);
 			BindRoomNodes(environment);
 			WarnOffAxisProbes(environment);
 			error = environment.Validate();
@@ -1314,7 +1314,7 @@ namespace VisualPinball.Unity.Editor
 		/// The table's physical size and lockbar for <c>table.json</c>, as the runtime sees them once the table is
 		/// loaded with its root at the origin and activated. Null if the table has no playfield.
 		/// </summary>
-		private static TablePhysicalMetadata MeasurePhysical(TableComponent tableComponent)
+		private TablePhysicalMetadata MeasurePhysical(TableComponent tableComponent)
 		{
 			var playfield = tableComponent.GetComponentInChildren<PlayfieldComponent>(true);
 			if (!playfield) {
@@ -1324,8 +1324,19 @@ namespace VisualPinball.Unity.Editor
 			// the pose the package is written with (a running table's playfield already tilted), with the table's
 			// root at the origin, as the package puts it; activation then tilts the playfield there, and a cabinet
 			// under it with it
-			var frame = TableReferenceFrame.FromTable(tableComponent, simulateActivation: true, rootAtOrigin: true);
+			var frame = TableReferenceFrame.FromTable(tableComponent, simulateActivation: true, rootAtOrigin: true, includes: IsExported);
 			return TablePhysicalMetadata.From(frame);
+		}
+
+		// Whether a cabinet will be in the active-only export, before ActivateMarkedObjects turned the marked ones on.
+		private bool IsExported(CabinetComponent cabinet)
+		{
+			for (var t = cabinet.transform; t && t != _table.transform; t = t.parent) {
+				if (!t.gameObject.activeSelf && !t.TryGetComponent<CabinetComponent>(out _) && !t.TryGetComponent<BackboxComponent>(out _)) {
+					return false;
+				}
+			}
+			return true;
 		}
 
 		private void WriteTableMetadata()

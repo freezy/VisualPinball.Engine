@@ -69,6 +69,33 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void ASourceWithoutSmallMipsIsAveragedDown()
+		{
+			// a checkerboard, which single samples would take as all black or all white
+			var source = new Cubemap(64, TextureFormat.RGBAHalf, false) { filterMode = FilterMode.Point };
+			RenderTexture turned = null;
+			try {
+				var pixels = new Color[64 * 64];
+				for (var i = 0; i < pixels.Length; i++) {
+					pixels[i] = (i % 64 + i / 64) % 2 == 0 ? Color.white : Color.black;
+				}
+				for (var face = 0; face < 6; face++) {
+					source.SetPixels(pixels, (CubemapFace)face);
+				}
+				source.Apply(false, false);
+				turned = VpeCubemapRotation.Rotate(source, Quaternion.identity, 4);
+				Assert.That(turned.width, Is.EqualTo(4));
+				Assert.That(turned.mipmapCount, Is.EqualTo(1));
+				foreach (var texel in Read(turned, 0)) {
+					Assert.That(texel.r, Is.EqualTo(0.5f).Within(0.05f));
+				}
+			} finally {
+				Object.DestroyImmediate(source);
+				Object.DestroyImmediate(turned);
+			}
+		}
+
+		[Test]
 		public void TurnsLikeATransform()
 		{
 			var source = new Cubemap(Size, TextureFormat.RGBAHalf, false) { filterMode = FilterMode.Point };

@@ -551,6 +551,11 @@ namespace VisualPinball.Unity
 					Logger.Warn($"Missing meta data for sound file {soundFile.Name}.");
 					return;
 				}
+				if (string.IsNullOrEmpty(meta.Guid)) {
+					// nothing can refer to it
+					Logger.Warn($"Sound file {soundFile.Name} has no GUID in its meta data.");
+					return;
+				}
 
 				pendingSounds.Add((meta.Guid, soundFile.Name, soundFile.GetData()));
 			});

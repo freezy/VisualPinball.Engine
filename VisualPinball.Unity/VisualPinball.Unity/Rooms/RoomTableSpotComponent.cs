@@ -32,6 +32,11 @@ namespace VisualPinball.Unity
 		public const float WidebodyWidth = 0.84f;
 		public const float CabinetLength = 1.38f;
 		public const float LockbarHeight = 0.93f;
+		// the body's underside, and the backbox at the far end of the cabinet
+		public const float BodyBottom = 0.53f;
+		public const float BackboxDepth = 0.28f;
+		public const float BackboxBottom = 1f;
+		public const float BackboxHeight = 0.8f;
 		// where the player stands in front of the lockbar
 		public const float PlayerZoneDepth = 0.9f;
 		public const float PlayerZoneWidth = 1.2f;
@@ -88,7 +93,18 @@ namespace VisualPinball.Unity
 			Gizmos.DrawLine(new Vector3(-StandardWidth / 2f, LockbarHeight, 0f), new Vector3(StandardWidth / 2f, LockbarHeight, 0f));
 			Gizmos.DrawLine(Vector3.zero, new Vector3(0f, LockbarHeight, 0f));
 
-			// the player's zone in front of it
+			// the body and the backbox at its far end, which the player looks at
+			Gizmos.color = Primary ? new Color(1f, 0.55f, 0.1f, 0.5f) : new Color(1f, 0.8f, 0.4f, 0.4f);
+			Gizmos.DrawWireCube(new Vector3(0f, (BodyBottom + LockbarHeight) / 2f, CabinetLength / 2f),
+				new Vector3(StandardWidth, LockbarHeight - BodyBottom, CabinetLength));
+			var backbox = new Vector3(0f, BackboxBottom + BackboxHeight / 2f, CabinetLength - BackboxDepth / 2f);
+			var backboxSize = new Vector3(StandardWidth, BackboxHeight, BackboxDepth);
+			Gizmos.color = new Color(1f, 0.55f, 0.1f, 0.25f);
+			Gizmos.DrawCube(backbox, backboxSize);
+			Gizmos.color = new Color(1f, 0.55f, 0.1f, 1f);
+			Gizmos.DrawWireCube(backbox, backboxSize);
+
+			// where the player stands
 			Gizmos.color = new Color(0.3f, 0.8f, 1f, 0.5f);
 			Gizmos.DrawWireCube(new Vector3(0f, 0f, -PlayerZoneDepth / 2f), new Vector3(PlayerZoneWidth, 0f, PlayerZoneDepth));
 

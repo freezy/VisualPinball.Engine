@@ -273,9 +273,10 @@ namespace VisualPinball.Unity
 		/// Whether to measure the table as if its root stood at the world's origin, unturned and unscaled, as a package
 		/// loads it, instead of where it is.
 		/// </param>
+		/// <param name="includes">Which of the table's cabinets can have the lockbar, or null for all of them.</param>
 		/// <exception cref="ArgumentException">The table has no playfield.</exception>
 		public static TableReferenceFrame FromTable(TableComponent table, LockbarReference? authored = null, bool simulateActivation = false,
-			bool rootAtOrigin = false)
+			bool rootAtOrigin = false, Func<CabinetComponent, bool> includes = null)
 		{
 			if (!table) {
 				throw new ArgumentNullException(nameof(table));
@@ -293,7 +294,7 @@ namespace VisualPinball.Unity
 					: (float4x4)playfield.transform.localToWorldMatrix;
 
 			if (authored == null) {
-				var cabinet = FindAuthoredLockbar(table, out var lockbar);
+				var cabinet = FindAuthoredLockbar(table, out var lockbar, includes);
 				if (cabinet && simulateActivation && cabinet.transform.IsChildOf(playfield.transform)) {
 					// a cabinet under the playfield tilts with it: where the lockbar is on the playfield, carried along
 					var onPlayfield = playfield.transform.InverseTransformPoint(root.TransformPoint(lockbar.Center));
@@ -311,12 +312,13 @@ namespace VisualPinball.Unity
 		/// </summary>
 		/// <param name="table">The table.</param>
 		/// <param name="lockbar">The lockbar in table-root space, where it is now.</param>
+		/// <param name="includes">Which cabinets to look at, or null for all of them.</param>
 		/// <returns>The cabinet it's on, or null if none of them has one.</returns>
-		public static CabinetComponent FindAuthoredLockbar(TableComponent table, out LockbarReference lockbar)
+		public static CabinetComponent FindAuthoredLockbar(TableComponent table, out LockbarReference lockbar, Func<CabinetComponent, bool> includes = null)
 		{
 			if (table) {
 				foreach (var cabinet in table.GetComponentsInChildren<CabinetComponent>(true)) {
-					if (cabinet.GetLockbar(table.transform) is { } authored) {
+					if ((includes == null || includes(cabinet)) && cabinet.GetLockbar(table.transform) is { } authored) {
 						lockbar = authored;
 						return cabinet;
 					}

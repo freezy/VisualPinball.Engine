@@ -301,6 +301,8 @@ namespace VisualPinball.Unity.Test
 				var frame = TableReferenceFrame.FromTable(table);
 				Assert.That(frame.IsEstimated, Is.False);
 				AssertNear(new float3(0.25f, 0.1f - 0.9f, -1.2f), frame.Origin);
+				Assert.That(TableReferenceFrame.FindAuthoredLockbar(table, out _, c => c != configured), Is.Null, "left out by the caller");
+				Assert.That(TableReferenceFrame.FromTable(table, includes: c => c != configured).IsEstimated, Is.True);
 
 			} finally {
 				Object.DestroyImmediate(tableGo);
