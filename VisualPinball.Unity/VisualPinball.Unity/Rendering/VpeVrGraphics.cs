@@ -202,6 +202,16 @@ namespace VisualPinball.Unity
 		public static bool EyeTargetChangePending => Active && PipelineFixesEyeTargets
 			&& (MsaaSamplesOf(Current) != MsaaSamplesOf(SessionStart) || Current.ResolutionScale != SessionStart.ResolutionScale);
 
+		// The anti-aliasing stays the session's while the eye targets do: a change to MSAA would end the temporal
+		// one without getting its samples before the next session.
+		private static VpeVrGraphicsSettings InSession(VpeVrGraphicsSettings settings)
+		{
+			if (PipelineFixesEyeTargets) {
+				settings.AntiAliasing = SessionStart.AntiAliasing;
+			}
+			return settings;
+		}
+
 		/// <summary>How many samples MSAA takes, 1 when the profile anti-aliases temporally.</summary>
 		public static int MsaaSamples => MsaaSamplesOf(Current);
 
@@ -233,7 +243,7 @@ namespace VisualPinball.Unity
 			}
 			_sessionBegun = false;
 			Active = true;
-			VpeGraphics.Apply(ToGraphicsSettings(Current));
+			VpeGraphics.Apply(ToGraphicsSettings(InSession(Current)));
 			Changed?.Invoke();
 		}
 
@@ -307,7 +317,7 @@ namespace VisualPinball.Unity
 		/// the settings without what a headset doesn't render for any other stereo camera, else the settings.
 		/// </summary>
 		public static VpeGraphicsSettings ForCamera(VpeGraphicsSettings requested, UnityEngine.Camera camera)
-			=> Effective(requested, Active, VpeGraphics.IsXrCamera(camera), Current);
+			=> Effective(requested, Active, VpeGraphics.IsXrCamera(camera), InSession(Current));
 
 		public static VpeGraphicsSettings Effective(VpeGraphicsSettings requested, bool active, bool stereo, in VpeVrGraphicsSettings profile)
 		{

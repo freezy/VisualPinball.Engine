@@ -171,7 +171,7 @@ namespace VisualPinball.Unity
 			if (!hasBackbox) {
 				CreateBackbox(table, frame, size, scale, string.IsNullOrWhiteSpace(engineDmdId) ? DefaultDmdId : engineDmdId.Trim(), parts);
 				if (hasBody) {
-					FitToBody(table, frame, size, parts.Backbox);
+					FitToBody(table, activated ? null : playfield, frame, size, parts.Backbox);
 				}
 			}
 			Logger.Info("Table {Table} got a generic {Parts} ({Width:0.00} x {Length:0.00} m).", table.name,
@@ -355,8 +355,9 @@ namespace VisualPinball.Unity
 
 		// A backbox for an authored body sits on its rear end: on the highest point of the body under its
 		// footprint, flush with the body's back. Measured from the body's meshes in the frame's space, without
-		// displays and screens; a body without any keeps the generic position.
-		private static void FitToBody(TableComponent table, in TableReferenceFrame frame, in GenericCabinetSize size, GameObject backbox)
+		// displays and screens; a body without any keeps the generic position. A playfield that isn't activated yet takes
+		// what is under it along when it tilts, so that is measured where it will be.
+		private static void FitToBody(TableComponent table, PlayfieldComponent tilting, in TableReferenceFrame frame, in GenericCabinetSize size, GameObject backbox)
 		{
 			var screens = new HashSet<Renderer>();
 			foreach (var screen in table.GetComponentsInChildren<CabinetScreenComponent>(true)) {
@@ -370,6 +371,9 @@ namespace VisualPinball.Unity
 			var boxes = new List<(Vector3 Min, Vector3 Max)>();
 			var back = float.MinValue;
 			var vertices = new List<Vector3>();
+			var tilt = tilting
+				? (Matrix4x4)TableReferenceFrame.ActivatedPlayfieldToWorld(tilting.transform, tilting.RenderSlope) * tilting.transform.worldToLocalMatrix
+				: Matrix4x4.identity;
 			foreach (var cabinet in table.GetComponentsInChildren<CabinetComponent>(true)) {
 				foreach (var filter in cabinet.GetComponentsInChildren<MeshFilter>(true)) {
 					var mesh = filter.sharedMesh;
@@ -378,8 +382,11 @@ namespace VisualPinball.Unity
 						|| !IsActiveUpTo(filter.transform, table.transform)) {
 						continue;
 					}
+					var toWorld = filter.transform.localToWorldMatrix;
+					if (tilting && filter.transform.IsChildOf(tilting.transform)) {
+						toWorld = tilt * toWorld;
+					}
 					if (mesh.isReadable) {
-						var toWorld = filter.transform.localToWorldMatrix;
 						mesh.GetVertices(vertices);
 						var points = new Vector3[vertices.Count];
 						for (var i = 0; i < points.Length; i++) {
@@ -388,7 +395,7 @@ namespace VisualPinball.Unity
 						}
 						meshes.Add((points, mesh.triangles));
 					} else {
-						FrameBounds(filter, frame, out var min, out var max);
+						FrameBounds(mesh.bounds, toWorld, frame, out var min, out var max);
 						boxes.Add((min, max));
 						back = Mathf.Max(back, max.z);
 					}
@@ -464,12 +471,10 @@ namespace VisualPinball.Unity
 		}
 
 		// A mesh's bounds in the frame's space.
-		private static void FrameBounds(MeshFilter filter, in TableReferenceFrame frame, out Vector3 min, out Vector3 max)
+		private static void FrameBounds(Bounds b, Matrix4x4 toWorld, in TableReferenceFrame frame, out Vector3 min, out Vector3 max)
 		{
 			min = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue);
 			max = new Vector3(float.MinValue, float.MinValue, float.MinValue);
-			var b = filter.sharedMesh.bounds;
-			var toWorld = filter.transform.localToWorldMatrix;
 			for (var i = 0; i < 8; i++) {
 				var corner = b.center + Vector3.Scale(b.extents, new Vector3((i & 1) == 0 ? -1 : 1, (i & 2) == 0 ? -1 : 1, (i & 4) == 0 ? -1 : 1));
 				var p = (Vector3)frame.FromWorld(toWorld.MultiplyPoint3x4(corner));

@@ -365,7 +365,9 @@ int VpePcmStreamPushTo(void* context, int stream, const void* samples, int frame
 int VpePcmStreamMetrics(void* context, int stream, float* values, int count) {
 	auto* s = Stream(context, stream);
 	if (!s || !values || count != 6) return 0;
-	values[0] = static_cast<float>(s->write.load() - s->read.load()); values[1] = static_cast<float>(s->Control());
+	// read first: it can only move on towards a write loaded after it, so the difference never wraps
+	const auto read = s->read.load();
+	values[0] = static_cast<float>(s->write.load() - read); values[1] = static_cast<float>(s->Control());
 	values[2] = s->underflows.load(); values[3] = s->overflows.load(); values[4] = s->discontinuities.load(); values[5] = s->drops.load();
 	return 1;
 }
@@ -727,7 +729,8 @@ int VpePcmTapRender(void* context, int tap, float* output, int frames, int chann
 int VpePcmTapMetrics(void* context, int tap, float* values, int count) {
 	if (!context || tap < 0 || tap >= TapCount || !values || count != 5) return 0;
 	const auto& t = C(context)->taps[tap];
-	values[0] = static_cast<float>(t.write.load() - t.read.load()); values[1] = static_cast<float>(t.Control());
+	const auto read = t.read.load(); // first, as in VpePcmStreamMetrics
+	values[0] = static_cast<float>(t.write.load() - read); values[1] = static_cast<float>(t.Control());
 	values[2] = t.underflows.load(); values[3] = t.overflows.load(); values[4] = t.drops.load();
 	return 1;
 }

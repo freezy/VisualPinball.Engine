@@ -59,6 +59,7 @@ namespace VisualPinball.Unity.Simulation
 		private readonly Queue<Event> _events = new(64);
 		private bool _acceptsPresses;
 		private long _dropped;
+		private object _reader;
 		// Once the queue is full, what comes after it only keeps the last state per source and action: per
 		// action, a bit per source that has one, and a bit per source whether it's pressed. Nothing goes into
 		// the queue again until that's drained, so nothing newer overtakes it.
@@ -127,13 +128,36 @@ namespace VisualPinball.Unity.Simulation
 			}
 		}
 
-		/// <summary>
-		/// The next event. What came after the queue was full comes after the queued events, as the last state
-		/// per source and action.
-		/// </summary>
-		internal bool TryDequeue(out Event evt)
+		/// <summary>Makes <paramref name="reader"/> the only one that gets events, from the next one on.</summary>
+		internal void Attach(object reader)
 		{
 			lock (_lock) {
+				_reader = reader;
+			}
+		}
+
+		/// <summary>Takes the queue from <paramref name="reader"/>, unless another one has it by now.</summary>
+		internal void Detach(object reader)
+		{
+			lock (_lock) {
+				if (_reader == reader) {
+					_reader = null;
+				}
+			}
+		}
+
+		/// <summary>
+		/// The next event, for the attached reader only: one that was replaced can't take what is submitted for its
+		/// successor. What came after the queue was full comes after the queued events, as the last state per source
+		/// and action.
+		/// </summary>
+		internal bool TryDequeue(object reader, out Event evt)
+		{
+			lock (_lock) {
+				if (_reader != reader) {
+					evt = default;
+					return false;
+				}
 				if (_events.Count > 0) {
 					evt = _events.Dequeue();
 					return true;

@@ -130,6 +130,24 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void FixedEyeTargetsKeepTheSessionsAntiAliasing()
+		{
+			var fixes = VpeVrGraphics.PipelineFixesEyeTargets;
+			try {
+				VpeVrGraphics.PipelineFixesEyeTargets = true;
+				VpeVrGraphics.BeginSession(Vr(VpeVrProfile.Balanced, VpeVrAntiAliasing.Taa));
+				VpeVrGraphics.Apply(Vr(VpeVrProfile.Balanced));
+				Assert.That(VpeVrGraphics.ForCamera(default, null).AntiAliasing, Is.EqualTo((int)VpeAntiAliasing.Taa), "MSAA only comes with the next session");
+				Assert.That(VpeVrGraphics.EyeTargetChangePending, Is.True);
+				VpeVrGraphics.PipelineFixesEyeTargets = false;
+				Assert.That(VpeVrGraphics.ForCamera(default, null).AntiAliasing, Is.EqualTo((int)VpeAntiAliasing.None), "elsewhere it's there at once");
+			} finally {
+				VpeVrGraphics.PipelineFixesEyeTargets = fixes;
+				VpeVrGraphics.Leave();
+			}
+		}
+
+		[Test]
 		public void NothingAppliesOutsideASession()
 		{
 			Assert.That(VpeVrGraphics.Active, Is.False);

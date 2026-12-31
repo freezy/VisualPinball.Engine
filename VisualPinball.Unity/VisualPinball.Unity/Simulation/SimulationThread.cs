@@ -112,10 +112,14 @@ namespace VisualPinball.Unity.Simulation
 		private readonly bool[] _physicalActionStates;
 		// What the external sources (e.g. VR controllers) hold, merged into _actionStates with the physical state.
 		private readonly ExternalInputHolds _externalHolds;
-		private volatile ExternalInputQueue _externalInput;
-		// counts the queues assigned; the simulation thread lets go of the holds when it sees another one
-		private volatile int _externalInputGeneration;
-		private int _drainedExternalInputGeneration;
+		// a new one with every queue assigned; the simulation thread lets go of the holds when it sees another one
+		private sealed class ExternalInputAttachment
+		{
+			public readonly ExternalInputQueue Queue;
+			public ExternalInputAttachment(ExternalInputQueue queue) => Queue = queue;
+		}
+		private volatile ExternalInputAttachment _externalInput;
+		private ExternalInputAttachment _drainedExternalInput;
 		// set on a new start, before the thread runs: the next drain lets go of the holds
 		private volatile bool _releaseExternalHolds;
 		// external events of this tick applied after the native input, in order (allocation-free after warm-up)
@@ -238,7 +242,7 @@ namespace VisualPinball.Unity.Simulation
 			_fault = null;
 			NativeInputManager.GamePaused = paused;
 			// nothing from before this start: no queued press, no hold
-			_externalInput?.Clear();
+			_externalInput?.Queue?.Clear();
 			_releaseExternalHolds = true;
 			UpdateExternalInputGate();
 			_gamelogicStarted = _gamelogicEngine != null;
@@ -363,19 +367,22 @@ namespace VisualPinball.Unity.Simulation
 		/// </summary>
 		/// <remarks><b>Thread:</b> Main thread only.</remarks>
 		public ExternalInputQueue ExternalInput {
-			get => _externalInput;
+			get => _externalInput?.Queue;
 			set {
-				if (_externalInput == value) {
+				var previous = _externalInput;
+				if (previous?.Queue == value) {
 					return;
 				}
-				if (_externalInput != null) {
-					_externalInput.AcceptsPresses = false;
+				if (previous?.Queue != null) {
+					previous.Queue.AcceptsPresses = false;
+					previous.Queue.Detach(previous);
 				}
 				// nothing from before it was attached, and what the old queue's sources held is let go of when the
 				// simulation thread first drains this one
 				value?.Clear();
-				_externalInput = value;
-				_externalInputGeneration++;
+				var attachment = new ExternalInputAttachment(value);
+				value?.Attach(attachment);
+				_externalInput = attachment;
 				UpdateExternalInputGate();
 			}
 		}
@@ -383,7 +390,7 @@ namespace VisualPinball.Unity.Simulation
 		// Like the native input, external presses are only taken while the game runs.
 		private void UpdateExternalInputGate()
 		{
-			var queue = _externalInput;
+			var queue = ExternalInput;
 			if (queue != null) {
 				queue.AcceptsPresses = _running && !_paused;
 			}
@@ -932,16 +939,11 @@ namespace VisualPinball.Unity.Simulation
 		/// <remarks><b>Thread:</b> Simulation thread only.</remarks>
 		private void ProcessExternalInput()
 		{
-			// The queue is set before its generation is counted: read in the other order, a generation that
-			// stays the same is the queue's own. A swap in between waits for the next tick.
-			var generation = _externalInputGeneration;
-			var queue = _externalInput;
-			if (generation != _externalInputGeneration) {
-				return;
-			}
-			if (_releaseExternalHolds || generation != _drainedExternalInputGeneration) {
+			// read once: a queue assigned meanwhile waits for the next tick, which lets go of the holds first
+			var attachment = _externalInput;
+			if (_releaseExternalHolds || attachment != _drainedExternalInput) {
 				_releaseExternalHolds = false;
-				_drainedExternalInputGeneration = generation;
+				_drainedExternalInput = attachment;
 				_deferredExternalEvents.Clear();
 				for (var i = 0; i < _actionStates.Length; i++) {
 					for (var source = 0; source < ExternalInputQueue.MaxSources; source++) {
@@ -951,10 +953,11 @@ namespace VisualPinball.Unity.Simulation
 					}
 				}
 			}
+			var queue = attachment?.Queue;
 			if (queue == null) {
 				return;
 			}
-			while (queue.TryDequeue(out var evt)) {
+			while (queue.TryDequeue(attachment, out var evt)) {
 				if (evt.ReleasesAll) {
 					for (var i = 0; i < _actionStates.Length; i++) {
 						if (_externalHolds.Holds(evt.Source, i) || HasDeferredExternalEvent(evt.Source, i)) {

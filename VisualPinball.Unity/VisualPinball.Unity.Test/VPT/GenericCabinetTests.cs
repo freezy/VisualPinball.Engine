@@ -225,6 +225,32 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void BackboxSitsOnABodyThatTiltsWithThePlayfield()
+		{
+			// away from the world's origin, which the playfield tilts around
+			_tableGo.transform.position = new Vector3(0f, 0f, 3f);
+			var playfield = _tableGo.GetComponentInChildren<PlayfieldComponent>(true);
+			var cabinet = new GameObject("cabinet");
+			cabinet.transform.SetParent(playfield.transform, false);
+			cabinet.AddComponent<CabinetComponent>();
+			var frame = TableReferenceFrame.FromTable(_table, simulateActivation: true);
+
+			// where the body is once it's tilted: its deck at 1.05 m, ending 1.6 m behind the lockbar
+			var body = GameObject.CreatePrimitive(PrimitiveType.Cube);
+			body.transform.SetParent(cabinet.transform, false);
+			body.transform.localScale = new Vector3(0.7f, 1.05f, 1.6f);
+			body.transform.SetPositionAndRotation((Vector3)frame.ToWorld(new float3(0f, 0.525f, 0.8f)), frame.Rotation);
+			body.transform.RotateAround(Vector3.zero, Vector3.right, playfield.RenderSlope);
+
+			var parts = GenericCabinet.Prepare(_table);
+
+			var bounds = parts.Backbox.GetComponent<MeshFilter>().sharedMesh.bounds;
+			var bottom = frame.FromWorld(parts.Backbox.transform.TransformPoint(new Vector3(0f, bounds.min.y, bounds.max.z)));
+			Assert.That(bottom.y, Is.EqualTo(1.05f).Within(1e-3f), "on top of the body");
+			Assert.That(bottom.z, Is.EqualTo(1.6f).Within(1e-3f), "flush with its back");
+		}
+
+		[Test]
 		public void BackboxSitsOnADeckSlopingInBothDirections()
 		{
 			var cabinet = new GameObject("cabinet");

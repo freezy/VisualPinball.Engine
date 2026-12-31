@@ -207,6 +207,20 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void OnlyTheAttachedReaderTakesEvents()
+		{
+			var queue = new ExternalInputQueue { AcceptsPresses = true };
+			object before = new(), now = new();
+			queue.Attach(before);
+			queue.Attach(now);
+			queue.Submit(0, NativeInputApi.InputAction.LeftFlipper, true);
+			Assert.That(queue.TryDequeue(before, out _), Is.False, "a press for the new attachment isn't the old one's");
+			queue.Detach(before);
+			Assert.That(queue.TryDequeue(now, out var evt), Is.True, "nor can the old one take the queue from it");
+			Assert.That(evt.Pressed, Is.True);
+		}
+
+		[Test]
 		public void AReattachedQueueBringsNothingOld()
 		{
 			External(0, true);
