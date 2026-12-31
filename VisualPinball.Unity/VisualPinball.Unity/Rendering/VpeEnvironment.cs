@@ -36,6 +36,8 @@ namespace VisualPinball.Unity
 		/// <summary>How far the spot reaches, in meters.</summary>
 		public float Range;
 		public bool Shadows;
+		/// <summary>For a spot that casts shadows: what's closer to it than this, in meters, casts none. 0 leaves the pipeline's default.</summary>
+		public float ShadowNearPlane;
 		/// <summary>
 		/// How large a directional light's source looks from the table, in degrees: the larger, the softer its
 		/// shadows where the pipeline makes them so. 0 leaves the pipeline's default (about the sun's).
@@ -90,6 +92,9 @@ namespace VisualPinball.Unity
 				light.spotAngle = spec.SpotAngle;
 				light.innerSpotAngle = spec.SpotAngle * spec.InnerSpotPercent / 100f;
 				light.range = spec.Range;
+				if (spec.ShadowNearPlane > 0f) {
+					light.shadowNearPlane = spec.ShadowNearPlane;
+				}
 			}
 		}
 	}
