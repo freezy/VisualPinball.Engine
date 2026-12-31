@@ -25,7 +25,7 @@ namespace VisualPinball.Unity
 	/// <summary>
 	/// The ambient light a cubemap gives, as Unity computes it from the skybox, for a cubemap that isn't the
 	/// skybox: what a pipeline needs when a room shows something else than what lights it. The cubemap's texels are
-	/// read back once; turning or scaling the light only adds them up again.
+	/// read back once; turning the light only adds them up again, and scaling it costs nothing.
 	/// </summary>
 	public sealed class VpeCubemapAmbient
 	{
@@ -35,6 +35,10 @@ namespace VisualPinball.Unity
 		private Texture _source;
 		private int _size;
 		private half4[] _texels;
+		// the light as it was last turned, at a scale of 1
+		private SphericalHarmonicsL2 _turned;
+		private float _yaw;
+		private bool _hasTurned;
 
 		/// <summary>
 		/// The ambient probe of <paramref name="cubemap"/>, turned by <paramref name="yaw"/> degrees like a transform
@@ -46,7 +50,12 @@ namespace VisualPinball.Unity
 			if ((_texels == null || _source != cubemap) && !Read(cubemap)) {
 				return false;
 			}
-			probe = Project(_texels, _size, yaw, scale);
+			if (!_hasTurned || _yaw != yaw) {
+				_turned = Project(_texels, _size, yaw, 1f);
+				_yaw = yaw;
+				_hasTurned = true;
+			}
+			probe = _turned * scale;
 			return true;
 		}
 
@@ -54,6 +63,7 @@ namespace VisualPinball.Unity
 		{
 			_source = null;
 			_texels = null;
+			_hasTurned = false;
 		}
 
 		private bool Read(Texture cubemap)

@@ -194,6 +194,10 @@ namespace VisualPinball.Unity.Test
 			straight.Evaluate(before, expected);
 			turned.Evaluate(after, actual);
 			Assert.That(expected[0].g, Is.GreaterThan(expected[1].g + 0.2f), "it is lit from ahead");
+			Assert.That(ambient.TryCompute(cube, 30f, 0.25f, out var dimmed), Is.True);
+			dimmed.Evaluate(after, actual);
+			Assert.That(actual[0].g, Is.EqualTo(expected[0].g / 4f).Within(0.01f), "dimmed, still turned");
+			turned.Evaluate(after, actual);
 			for (var i = 0; i < 4; i++) {
 				Assert.That(actual[i].g, Is.EqualTo(expected[i].g).Within(0.01f), before[i].ToString());
 			}

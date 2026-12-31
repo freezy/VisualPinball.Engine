@@ -70,6 +70,12 @@ namespace VisualPinball.Unity
 	{
 		public VpeRoomSky Sky;
 		public VpeRoomFog Fog;
+
+		/// <summary>
+		/// Whether the sky's brightness is on its way somewhere, a little further with every frame. A pipeline may leave what is
+		/// slow to compute for the last one, which doesn't fade.
+		/// </summary>
+		public bool Fading;
 	}
 
 	/// <summary>
