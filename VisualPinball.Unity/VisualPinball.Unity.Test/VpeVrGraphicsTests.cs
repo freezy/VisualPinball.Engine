@@ -32,7 +32,8 @@ namespace VisualPinball.Unity.Test
 			var msaa = Vr(VpeVrProfile.Balanced);
 			var taa = Vr(VpeVrProfile.Balanced, VpeVrAntiAliasing.Taa);
 
-			Assert.That(VpeVrGraphics.ToGraphicsSettings(msaa).AntiAliasing, Is.EqualTo((int)VpeAntiAliasing.None), "MSAA needs no post anti-aliasing");
+			Assert.That(VpeVrGraphics.ToGraphicsSettings(msaa).AntiAliasing, Is.EqualTo((int)VpeAntiAliasing.Smaa), "what MSAA leaves: reflections and cut-outs");
+			Assert.That(VpeVrGraphics.ToGraphicsSettings(Vr(VpeVrProfile.Performance)).AntiAliasing, Is.EqualTo((int)VpeAntiAliasing.None), "the cheapest");
 			Assert.That(VpeVrGraphics.ToGraphicsSettings(taa).AntiAliasing, Is.EqualTo((int)VpeAntiAliasing.Taa));
 			Assert.That(VpeVrGraphics.MsaaSamplesOf(taa), Is.EqualTo(1));
 		}
@@ -66,6 +67,18 @@ namespace VisualPinball.Unity.Test
 			Assert.That(vr.Shadows, Is.EqualTo((int)VpeShadows.High));
 			Assert.That(vr.AntiAliasing, Is.EqualTo((int)VpeAntiAliasing.Smaa));
 		}
+
+		[Test]
+		public void TheGraphicsCardsTimeIsInMilliseconds()
+		{
+			Assert.That(PerformanceMonitor.GpuMilliseconds(15201.7, true), Is.EqualTo(15.2017).Within(1e-6), "microseconds");
+			Assert.That(PerformanceMonitor.GpuMilliseconds(15.2, true), Is.EqualTo(15.2));
+			Assert.That(PerformanceMonitor.GpuMilliseconds(1500, false), Is.EqualTo(1500), "a frame that really took that long");
+		}
+
+		[Test]
+		public void TexturesGetMipmapsAlsoWhereTheirAssetHadNone()
+			=> Assert.That(VpeTextureSources.ToPayload(new VpeTexture { Id = "art", GenerateMipMaps = false }).GenerateMipMaps, Is.True);
 
 		[Test]
 		public void SettingsAreMadeValid()
@@ -140,7 +153,7 @@ namespace VisualPinball.Unity.Test
 				Assert.That(VpeVrGraphics.ForCamera(default, null).AntiAliasing, Is.EqualTo((int)VpeAntiAliasing.Taa), "MSAA only comes with the next session");
 				Assert.That(VpeVrGraphics.EyeTargetChangePending, Is.True);
 				VpeVrGraphics.PipelineFixesEyeTargets = false;
-				Assert.That(VpeVrGraphics.ForCamera(default, null).AntiAliasing, Is.EqualTo((int)VpeAntiAliasing.None), "elsewhere it's there at once");
+				Assert.That(VpeVrGraphics.ForCamera(default, null).AntiAliasing, Is.EqualTo((int)VpeAntiAliasing.Smaa), "elsewhere it's there at once");
 			} finally {
 				VpeVrGraphics.PipelineFixesEyeTargets = fixes;
 				VpeVrGraphics.Leave();

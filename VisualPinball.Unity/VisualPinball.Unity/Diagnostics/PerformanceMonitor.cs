@@ -274,6 +274,14 @@ namespace VisualPinball.Unity
 			return _haveLatest;
 		}
 
+		// what Unity says the GPU took, in milliseconds
+		internal static double GpuMilliseconds(in FrameTiming timing)
+			=> GpuMilliseconds(timing.gpuFrameTime, VpeGraphics.XrActive && SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Direct3D11);
+
+		// with a headset on Direct3D 11 it comes in microseconds, where no picture takes less than one millisecond
+		internal static double GpuMilliseconds(double gpuFrameTime, bool headsetOnD3D11)
+			=> headsetOnD3D11 && gpuFrameTime >= 1000.0 ? gpuFrameTime / 1000.0 : gpuFrameTime;
+
 		#endregion
 
 		#region Per frame
@@ -287,6 +295,7 @@ namespace VisualPinball.Unity
 			_haveLatest = FrameTimingManager.GetLatestTimings(1, Timing) > 0;
 			if (_haveLatest) {
 				_latest = Timing[0];
+				_latest.gpuFrameTime = GpuMilliseconds(_latest);
 			}
 			StartupTimeline.OnFrameEnd();
 			LoadAttempt.OnFrameEnd();

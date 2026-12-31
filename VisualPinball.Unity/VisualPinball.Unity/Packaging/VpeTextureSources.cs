@@ -63,7 +63,9 @@ namespace VisualPinball.Unity
 				WrapMode = (int)VpeMaterialEnums.ParseWrapMode(texture.WrapMode),
 				FilterMode = (int)VpeMaterialEnums.ParseFilterMode(texture.FilterMode),
 				AnisoLevel = texture.AnisoLevel,
-				GenerateMipMaps = texture.GenerateMipMaps,
+				// always, also where the asset was imported without: a table is seen from a distance, and what's smaller
+				// on the screen than in the texture breaks up into pixels
+				GenerateMipMaps = true,
 				RuntimeCompress = texture.RuntimeCompress,
 				ForceUncompressed = texture.ForceUncompressed,
 				SourceName = texture.SourceName,

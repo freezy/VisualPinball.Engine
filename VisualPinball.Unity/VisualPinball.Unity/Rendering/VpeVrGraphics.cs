@@ -281,8 +281,10 @@ namespace VisualPinball.Unity
 		{
 			var profile = (VpeVrProfile)vr.Profile;
 			return Restrict(new VpeGraphicsSettings {
-				// MSAA is the pipeline's, set apart from the post anti-aliasing
-				AntiAliasing = (int)((VpeVrAntiAliasing)vr.AntiAliasing == VpeVrAntiAliasing.Taa ? VpeAntiAliasing.Taa : VpeAntiAliasing.None),
+				// MSAA is the pipeline's, set apart from the post anti-aliasing. It only smooths the meshes' outlines: SMAA
+				// takes the steps out of thin reflections and cut-out artwork
+				AntiAliasing = (int)((VpeVrAntiAliasing)vr.AntiAliasing == VpeVrAntiAliasing.Taa ? VpeAntiAliasing.Taa
+					: profile == VpeVrProfile.Performance ? VpeAntiAliasing.None : VpeAntiAliasing.Smaa),
 				AmbientOcclusion = profile == VpeVrProfile.Quality,
 				Bloom = true,
 				Shadows = (int)(profile == VpeVrProfile.Performance ? VpeShadows.Low : VpeShadows.High),
