@@ -237,6 +237,7 @@ namespace VisualPinball.Unity
 			}
 			SplitNormalUses(payload);
 			var normals = VpeTextureCook.CollectNormalTextureIds(payload);
+			var edgedNormals = VpeTextureCook.CollectEdgedNormalTextureIds(payload);
 			var digests = integrity.Entries.ToDictionary(e => e.Path, StringComparer.Ordinal);
 			compress &= SystemInfo.SupportsTextureFormat(TextureFormat.BC7);
 			var textures = new Dictionary<string, Texture2D>(StringComparer.Ordinal);
@@ -268,6 +269,9 @@ namespace VisualPinball.Unity
 				var digest = DigestOf(source);
 				var descriptor = VpeTextureSources.ToPlayedPayload(source);
 				var hash = digest.Sha256;
+				if (cookSupported && edgedNormals.Contains(source.Id)) {
+					hash = VpeIntegrity.KeyHash(new { Domain = "VPE-NORMAL-EDGES", Version = 1, Source = digest.Sha256 });
+				}
 				// A mask with baked occlusion is a recipe of both sources (the source is the one with more texels,
 				// the other is sampled into it). An occlusion map that is the mask cooks like the map itself.
 				var merge = occlusionMerges.TryGetValue(source.Id, out var m) && m.Mask != null ? m : null;
@@ -354,7 +358,7 @@ namespace VisualPinball.Unity
 						try {
 							if (cookSupported && Sized(data) && (sampledBytes == null || Sized(sampledBytes))) {
 								var transforms = sampledBytes != null ? new Dictionary<string, Action<byte[], int, int>>(StringComparer.Ordinal) { [source.Id] = MergeOcclusion } : null;
-								cooked = await VpeTextureCook.CookAsync(new[] { descriptor }, normals, data, null, ct, divisor, compress, transforms, bounded ? maxBytes - used : long.MaxValue);
+								cooked = await VpeTextureCook.CookAsync(new[] { descriptor }, normals, data, null, ct, divisor, compress, transforms, bounded ? maxBytes - used : long.MaxValue, edgedNormals);
 							}
 						}
 						catch (Exception e) when (!(e is OperationCanceledException) && !(e is OutOfMemoryException) && !(e is InvalidPackageException)) { Logger.Warn(e, "Texture cook failed; using encoded source {Texture}", source.FileName); }
@@ -381,7 +385,8 @@ namespace VisualPinball.Unity
 						// Encoded fallbacks are cached only where nothing cooks (compute availability is part of the
 						// recipe). A cook that failed where it's supported isn't: the key is shared by every graphics
 						// API, so another one, or the next load, would take the uncooked source as cooked.
-						if (cooked != null || !cookSupported) {
+						// Nor is a normal map that kept the edges its key says it lost.
+						if (cooked != null ? !cooked.KeptEdges : !cookSupported) {
 							try { await Task.Run(() => Write(key, descriptor, data, packed), ct); writtenKeys.Add(key); wrote = true; }
 							catch (Exception e) when (e is IOException || e is InvalidDataException || e is UnauthorizedAccessException) { Logger.Warn(e, "Cannot persist shared texture cache."); }
 						}
