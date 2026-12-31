@@ -218,6 +218,12 @@ namespace VisualPinball.Unity
 				materials = null;
 				OwnMaterials(room, scene.Gltf);
 				CheckTextureBytes(room, scene.Gltf);
+				// also the glTF ones that no profile replaced, but not glTFast's default, which every import shares
+				var shared = scene.Gltf?.GetDefaultMaterial();
+				foreach (var material in room.Root.GetComponentsInChildren<Renderer>(true)
+					         .SelectMany(r => r.sharedMaterials).Where(m => m && m != shared).Distinct()) {
+					VpeRoomEnvironment.AdaptMaterial(material);
+				}
 
 				foreach (var light in room.Root.GetComponentsInChildren<Light>(true)) {
 					// a removed one can still be there until the frame ends

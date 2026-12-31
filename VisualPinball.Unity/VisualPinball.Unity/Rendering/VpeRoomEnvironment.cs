@@ -127,6 +127,19 @@ namespace VisualPinball.Unity
 	}
 
 	/// <summary>
+	/// Implemented by an environment applier whose pipeline can't draw every material a room may come with: a build only
+	/// has the shader variants it was made with, and a room is made after it.
+	/// </summary>
+	public interface IVpeRoomMaterialAdapter
+	{
+		/// <summary>
+		/// Changes a room's material, which is the room's alone, to one this pipeline's builds have the variants for,
+		/// and which looks the same. Main thread.
+		/// </summary>
+		void AdaptMaterial(Material material);
+	}
+
+	/// <summary>
 	/// Bridges a room's environment to the render pipeline, the same pattern as <see cref="VpeEnvironment"/>:
 	/// the SRP assembly registers its applier before any scene loads.
 	/// </summary>
@@ -186,6 +199,14 @@ namespace VisualPinball.Unity
 		/// </summary>
 		public static Texture2D AdaptLightmap(Texture2D lightmap, long maxBytes)
 			=> lightmap && _applier is IVpeRoomLightmapAdapter adapter ? adapter.AdaptLightmap(lightmap, maxBytes) ?? lightmap : lightmap;
+
+		/// <summary>Makes a room's own material one the pipeline can draw in a build (see <see cref="IVpeRoomMaterialAdapter"/>).</summary>
+		public static void AdaptMaterial(Material material)
+		{
+			if (material && _applier is IVpeRoomMaterialAdapter adapter) {
+				adapter.AdaptMaterial(material);
+			}
+		}
 
 		/// <summary>Without a pipeline applier the probe is a built-in custom probe.</summary>
 		public static ReflectionProbe AddReflectionProbe(Transform node, in VpeRoomReflectionProbe spec)
