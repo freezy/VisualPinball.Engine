@@ -87,6 +87,8 @@ namespace VisualPinball.Unity
 		/// support, decode failures); callers then fall back to the slow decode-at-load path.
 		/// <paramref name="pixelTransforms"/> change the decoded pixels of the textures they're keyed by
 		/// (RGBA32, bottom row first, at the decoded size) before mips and compression.
+		/// Throws an <see cref="InvalidPackageException"/> before decoding anything when the cooked textures would take
+		/// more than <paramref name="maxCookedBytes"/>.
 		/// Must be awaited on the main thread.
 		/// </summary>
 		public static async Task<Result> CookAsync(
@@ -95,7 +97,8 @@ namespace VisualPinball.Unity
 			byte[] sourceTextureData,
 			Action<int, int> reportProgress,
 			CancellationToken cancellationToken, int? resolutionDivisor = null, bool? compressTextures = null,
-			IReadOnlyDictionary<string, Action<byte[], int, int>> pixelTransforms = null)
+			IReadOnlyDictionary<string, Action<byte[], int, int>> pixelTransforms = null,
+			long maxCookedBytes = long.MaxValue)
 		{
 			if (textures == null || textures.Length == 0 || sourceTextureData == null) {
 				return null;
@@ -123,6 +126,9 @@ namespace VisualPinball.Unity
 			var plan = BuildPlan(textures, sourceTextureData, normalIds, resolutionDivisor ?? VpeTextureCookSettings.ResolutionDivisor, compressTextures ?? VpeTextureCookSettings.CompressTextures, pixelTransforms, out var cookedSize);
 			if (plan.Count == 0) {
 				return null;
+			}
+			if (cookedSize > maxCookedBytes) {
+				throw new InvalidPackageException($"The textures take {cookedSize >> 20} MiB more, of {maxCookedBytes >> 20} MiB left.");
 			}
 			var cookedData = new byte[cookedSize];
 

@@ -80,14 +80,14 @@ namespace VisualPinball.Unity
 					if (image == null || image["uri"] != null) {
 						throw new InvalidPackageException($"The {what}'s scene image {i} isn't in the GLB; a package's scene is self-contained.");
 					}
-					var viewIndex = image["bufferView"]?.Type == JTokenType.Integer ? (int)image["bufferView"] : -1;
-					var view = views != null && viewIndex >= 0 && viewIndex < views.Count ? views[viewIndex] as JObject : null;
-					if (view == null || binStart < 0 || (view["buffer"]?.Type == JTokenType.Integer ? (int)view["buffer"] : -1) != 0) {
+					var viewIndex = Integer(image["bufferView"], -1);
+					var view = views != null && viewIndex >= 0 && viewIndex < views.Count ? views[(int)viewIndex] as JObject : null;
+					if (view == null || binStart < 0 || Integer(view["buffer"], -1) != 0) {
 						throw new InvalidPackageException($"The {what}'s scene image {i} has no data in the GLB.");
 					}
-					var offset = view["byteOffset"]?.Type == JTokenType.Integer ? (long)view["byteOffset"] : 0;
-					var length = view["byteLength"]?.Type == JTokenType.Integer ? (long)view["byteLength"] : -1;
-					if (offset < 0 || length <= 0 || offset + length > binLength) {
+					var offset = Integer(view["byteOffset"], 0);
+					var length = Integer(view["byteLength"], -1);
+					if (offset < 0 || length <= 0 || offset > binLength || length > binLength - offset) {
 						throw new InvalidPackageException($"The {what}'s scene image {i} lies outside the GLB's data.");
 					}
 					var (width, height) = Dimensions(glb, (int)(binStart + offset), (int)length)
@@ -95,8 +95,7 @@ namespace VisualPinball.Unity
 					if (width <= 0 || height <= 0 || width > MaxImageSide || height > MaxImageSide) {
 						throw new InvalidPackageException($"The {what}'s scene image {i} is {width}×{height}; images are at most {MaxImageSide} on a side.");
 					}
-					// RGBA, 8 bits a channel, and a third more for the mips
-					total += (long)width * height * 4 * 4 / 3;
+					total += DecodedBytes(width, height, true);
 					if (total > maxBytes) {
 						throw new InvalidPackageException($"The {what}'s images take more than the {maxBytes >> 20} MiB they may, decoded.");
 					}
@@ -104,6 +103,34 @@ namespace VisualPinball.Unity
 			}
 			return total;
 		}
+
+		// an index, offset or length; -1, which none of them can be, for anything that's no integer of a sensible size
+		private static long Integer(JToken token, long missing)
+		{
+			if (token == null) {
+				return missing;
+			}
+			try {
+				return token.Type == JTokenType.Integer ? (long)token : -1;
+			} catch (OverflowException) {
+				return -1;
+			}
+		}
+
+		/// <summary>What an image takes decoded as RGBA, 8 bits a channel, with or without its mips down to 1×1.</summary>
+		internal static long DecodedBytes(int width, int height, bool mips)
+		{
+			var bytes = (long)width * height * 4;
+			while (mips && (width > 1 || height > 1)) {
+				width = System.Math.Max(1, width >> 1);
+				height = System.Math.Max(1, height >> 1);
+				bytes += (long)width * height * 4;
+			}
+			return bytes;
+		}
+
+		/// <summary>An image file's size from its header, or null when it's no PNG, JPEG or KTX2.</summary>
+		internal static (int Width, int Height)? Dimensions(byte[] image) => Dimensions(image, 0, image.Length);
 
 		// width and height from the image's header, or null when it's none of the formats glTFast reads
 		private static (int Width, int Height)? Dimensions(byte[] b, int start, int length)

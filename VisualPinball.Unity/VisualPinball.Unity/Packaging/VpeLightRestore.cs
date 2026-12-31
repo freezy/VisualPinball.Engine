@@ -76,7 +76,7 @@ namespace VisualPinball.Unity
 		/// Applies the lights payload (meta/lights.json) to the imported table. Lights resolve by
 		/// node id, falling back to their index for lights on synthetic nodes.
 		/// </summary>
-		public static void RestoreLightProfiles(GameObject table, IPackageFolder tableFolder, Func<string, Transform> resolveNode, bool room = false)
+		public static void RestoreLightProfiles(GameObject table, IPackageFolder tableFolder, Func<string, Transform> resolveNode, bool room = false, ICollection<Light> removed = null)
 		{
 			if (!table || tableFolder == null || !tableFolder.TryGetFolder(PackageApi.MetaFolder, out var metaFolder)) {
 				return;
@@ -88,7 +88,7 @@ namespace VisualPinball.Unity
 			using var stream = payloadFile.AsStream();
 			var payload = VpeIntegrity.ParseVersioned<VpeLightsPayload>(
 				VpeIntegrity.ReadBounded(stream, VpeIntegrity.MaxManifestBytes), "version", VpePackageSchemas.Lights, VpeLightsPayload.CurrentVersion);
-			RestoreLightProfiles(table, payload, resolveNode, room);
+			RestoreLightProfiles(table, payload, resolveNode, room, removed);
 		}
 
 		/// <summary>
@@ -101,9 +101,10 @@ namespace VisualPinball.Unity
 		///
 		/// In a <paramref name="room"/>, entries bind by node id only, and lights marked
 		/// <see cref="LightBakeModes.Baked"/> are removed: they are already in the lightmaps and would
-		/// light the scene a second time.
+		/// light the scene a second time. They are added to <paramref name="removed"/>, since in play mode they are
+		/// there until the frame ends.
 		/// </summary>
-		public static void RestoreLightProfiles(GameObject root, VpeLightsPayload payload, Func<string, Transform> resolveNode, bool room = false)
+		public static void RestoreLightProfiles(GameObject root, VpeLightsPayload payload, Func<string, Transform> resolveNode, bool room = false, ICollection<Light> removed = null)
 		{
 			if (!root || payload.Lights == null || payload.Lights.Count == 0) {
 				return;
@@ -119,6 +120,7 @@ namespace VisualPinball.Unity
 				}
 				if (baked) {
 					RemoveLight(target);
+					removed?.Add(target);
 					continue;
 				}
 				profile.Apply(target, room);

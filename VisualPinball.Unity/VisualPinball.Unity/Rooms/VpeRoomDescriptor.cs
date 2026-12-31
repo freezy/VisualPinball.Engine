@@ -18,6 +18,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text.RegularExpressions;
+using Newtonsoft.Json;
 
 namespace VisualPinball.Unity
 {
@@ -63,7 +64,7 @@ namespace VisualPinball.Unity
 			VpeRoomDescriptor descriptor;
 			try {
 				descriptor = VpeIntegrity.ParseVersioned<VpeRoomDescriptor>(json, "version", VpeRoomSchemas.Descriptor, CurrentVersion, ignoreUnknownFields: true);
-			} catch (InvalidDataException e) {
+			} catch (Exception e) when (e is InvalidDataException or JsonException or ArgumentException or FormatException or OverflowException) {
 				throw new InvalidPackageException("The room's descriptor can't be read: " + e.Message, e);
 			}
 			var error = descriptor.Validate();

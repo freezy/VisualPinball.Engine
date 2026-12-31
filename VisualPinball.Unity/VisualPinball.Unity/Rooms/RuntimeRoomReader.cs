@@ -192,11 +192,13 @@ namespace VisualPinball.Unity
 				room.Root.SetActive(false);
 				room.CaptureYaw = room.Root.transform.eulerAngles.y;
 				CheckTriangles(room.Root);
-				CheckTextureBytes(room, scene.Gltf);
+				// what the scene's own images leave is for the material profiles' textures
+				scene.MaxMaterialTextureBytes = MaxTextureBytes - CheckTextureBytes(room, scene.Gltf);
 				scene.BuildRefs();
 
 				var preparing = scene.PrepareMaterialTexturesAsync(storage, prefetch, cancellationToken, null);
 				prefetch = null; // joined by the preparation
+				var baked = new HashSet<Light>();
 				try {
 					// the ambience's sounds; of the assets, sound assets only
 					await scene.Files.UnpackSoundsRuntime(cancellationToken, null);
@@ -205,7 +207,7 @@ namespace VisualPinball.Unity
 					room.OwnedAssets.AddRange(scene.Files.Assets);
 					var references = await scene.RestoreItemsAsync(nodes, null, cancellationToken);
 					await scene.RestoreReferencesAsync(references, null, cancellationToken);
-					VpeLightRestore.RestoreLightProfiles(room.Root, folder, scene.Node, room: true);
+					VpeLightRestore.RestoreLightProfiles(room.Root, folder, scene.Node, room: true, baked);
 				} finally {
 					materials = await preparing;
 				}
@@ -218,7 +220,10 @@ namespace VisualPinball.Unity
 				CheckTextureBytes(room, scene.Gltf);
 
 				foreach (var light in room.Root.GetComponentsInChildren<Light>(true)) {
-					room.RealtimeLights.Add((light, light.intensity));
+					// a removed one can still be there until the frame ends
+					if (!baked.Contains(light)) {
+						room.RealtimeLights.Add((light, light.intensity));
+					}
 				}
 				foreach (var spot in descriptor.Spots) {
 					var anchor = scene.Node(spot.NodeId);
@@ -286,6 +291,9 @@ namespace VisualPinball.Unity
 			if (total > MaxRoomBytes) {
 				throw new InvalidPackageException($"The room takes {MiB(total)} MiB, more than the {MiB(MaxRoomBytes)} MiB a room may.");
 			}
+			if (!storage.GetFolder(folderName).TryGetFile(SceneFile, out _)) {
+				throw new InvalidPackageException("The room has no scene.");
+			}
 			if (lengths.TryGetValue(prefix + SceneFile, out var scene) && scene > MaxSceneBytes) {
 				throw new InvalidPackageException($"The room's scene takes {MiB(scene)} MiB, more than the {MiB(MaxSceneBytes)} MiB it may.");
 			}
@@ -349,7 +357,7 @@ namespace VisualPinball.Unity
 		// the textures the room holds on the GPU: the glTF's, the ones its material profiles brought, and every one
 		// its renderers' materials sample, which includes what the material resolver derived from them (normal
 		// maps repacked, mask maps remapped)
-		private static void CheckTextureBytes(VpeLoadedRoom room, GltfImport gltf)
+		private static long CheckTextureBytes(VpeLoadedRoom room, GltfImport gltf)
 		{
 			var textures = new HashSet<Texture>(room.OwnedAssets.OfType<Texture>());
 			if (gltf != null) {
@@ -382,6 +390,7 @@ namespace VisualPinball.Unity
 			if (bytes > MaxTextureBytes) {
 				throw new InvalidPackageException($"The room's textures take {MiB(bytes)} MiB, more than the {MiB(MaxTextureBytes)} MiB a room may.");
 			}
+			return bytes;
 		}
 
 		private static IPackageStorage Open(string path, CancellationToken cancellationToken)

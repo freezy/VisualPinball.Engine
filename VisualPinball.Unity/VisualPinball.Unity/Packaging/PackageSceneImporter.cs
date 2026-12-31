@@ -104,6 +104,9 @@ namespace VisualPinball.Unity
 		/// </summary>
 		internal GltfImport Gltf { get; private set; }
 		internal int ResolutionDivisor { get; set; } = 1;
+
+		/// <summary>The most the material profiles' textures may take uploaded. Unlimited unless set, for packages that aren't trusted.</summary>
+		internal long MaxMaterialTextureBytes { get; set; } = long.MaxValue;
 		internal bool CompressTextures { get; set; }
 
 		internal IPackageFolder Folder => _folder;
@@ -501,7 +504,7 @@ namespace VisualPinball.Unity
 			var tableFolder = _folder;
 			var payload = prefetch?.Payload;
 			if (payload == null && !VpeMaterialReader.TryLoad(tableFolder, false, out payload, out _, false)) return null;
-			var textures = await VpeSharedTextureCache.LoadAsync(tableFolder, payload, VpeIntegrity.ReadManifest(storage), ResolutionDivisor, CompressTextures, cancellationToken, progress);
+			var textures = await VpeSharedTextureCache.LoadAsync(tableFolder, payload, VpeIntegrity.ReadManifest(storage), ResolutionDivisor, CompressTextures, cancellationToken, progress, MaxMaterialTextureBytes);
 			return new MaterialPrefetchResult { Payload = payload, Textures = textures };
 		}
 

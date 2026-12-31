@@ -14,8 +14,10 @@
 // You should have received a copy of the GNU General Public License
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
 
+using System;
 using System.Collections.Generic;
 using System.IO;
+using Newtonsoft.Json;
 
 namespace VisualPinball.Unity
 {
@@ -134,7 +136,7 @@ namespace VisualPinball.Unity
 			VpeRoomEnvironmentPayload payload;
 			try {
 				payload = VpeIntegrity.ParseVersioned<VpeRoomEnvironmentPayload>(json, "version", VpeRoomSchemas.Environment, CurrentVersion, ignoreUnknownFields: true);
-			} catch (InvalidDataException e) {
+			} catch (Exception e) when (e is InvalidDataException or JsonException or ArgumentException or FormatException or OverflowException) {
 				throw new InvalidPackageException("The room's environment can't be read: " + e.Message, e);
 			}
 			var error = payload.Validate();
@@ -153,7 +155,10 @@ namespace VisualPinball.Unity
 						if (!VpeRoomPaths.IsEntry(Sky.Cubemap)) return $"the sky's cubemap '{Sky.Cubemap}' isn't a path inside the room";
 						break;
 					case SkyKinds.Color:
+						if (!Finite(Sky.Color)) return "the sky's colour has values that are no numbers";
+						break;
 					case SkyKinds.Gradient:
+						if (!Finite(Sky.Top) || !Finite(Sky.Horizon) || !Finite(Sky.Bottom) || !Finite(Sky.Sharpness)) return "the sky's gradient has values that are no numbers";
 						break;
 					default:
 						return $"unknown sky kind '{Sky.Kind}'";
@@ -175,7 +180,7 @@ namespace VisualPinball.Unity
 				if (!Finite(probe.Size.X) || !Finite(probe.Size.Y) || !Finite(probe.Size.Z) || probe.Size.X <= 0f || probe.Size.Y <= 0f || probe.Size.Z <= 0f) return "a reflection probe has no size";
 				if (!Finite(probe.Offset.X) || !Finite(probe.Offset.Y) || !Finite(probe.Offset.Z) || !Finite(probe.BlendDistance) || !Finite(probe.Intensity)) return "a reflection probe has values that are no numbers";
 			}
-			if (Fog != null && (!Finite(Fog.Start) || !Finite(Fog.End) || !Finite(Fog.Density) || Fog.Density < 0f)) return "the fog has values out of range";
+			if (Fog != null && (!Finite(Fog.Color) || !Finite(Fog.Start) || !Finite(Fog.End) || !Finite(Fog.Density) || Fog.Density < 0f)) return "the fog has values out of range";
 			if (Lightmaps != null) {
 				if (Lightmaps.Mode != LightmapModes.NonDirectional && Lightmaps.Mode != LightmapModes.Directional) return $"unknown lightmap mode '{Lightmaps.Mode}'";
 				Lightmaps.Maps ??= new List<LightmapData>();
@@ -224,5 +229,7 @@ namespace VisualPinball.Unity
 		}
 
 		private static bool Finite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
+
+		private static bool Finite(PackableColor color) => Finite(color.R) && Finite(color.G) && Finite(color.B) && Finite(color.A);
 	}
 }

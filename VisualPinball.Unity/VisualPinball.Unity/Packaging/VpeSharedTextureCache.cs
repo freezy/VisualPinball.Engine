@@ -214,7 +214,12 @@ namespace VisualPinball.Unity
 			}
 		}
 
-		public static async Task<Dictionary<string, Texture2D>> LoadAsync(IPackageFolder table, VpeMaterialsPayload payload, VpeIntegrity.Manifest integrity, int divisor, bool compress, CancellationToken ct, Action<int, int> progress = null)
+		/// <param name="maxBytes">
+		/// The most all the textures may take uploaded, for packages that aren't trusted. Checked before each is cooked and
+		/// before each is uploaded, with the same outcome whether it's cached or not; one that goes over it throws an
+		/// <see cref="InvalidPackageException"/>. A source's own size is limited too then. Without it, nothing is checked.
+		/// </param>
+		public static async Task<Dictionary<string, Texture2D>> LoadAsync(IPackageFolder table, VpeMaterialsPayload payload, VpeIntegrity.Manifest integrity, int divisor, bool compress, CancellationToken ct, Action<int, int> progress = null, long maxBytes = long.MaxValue)
 		{
 			// Before the split: it prunes the occlusion maps nothing references once they're merged. Only the cook
 			// merges them; without it the table loads without its baked occlusion.
@@ -233,6 +238,13 @@ namespace VisualPinball.Unity
 			var textures = new Dictionary<string, Texture2D>(StringComparer.Ordinal);
 			var normalPacked = new List<string>();
 			var wrote = false;
+			var bounded = maxBytes < long.MaxValue;
+			long used = 0;
+			InvalidPackageException OverBudget() => new($"The textures take more than the {maxBytes >> 20} MiB they may.");
+			// whether an image says how large it gets decoded; one that doesn't isn't decoded at all
+			bool Sized(byte[] image) => !bounded || VpeGlbPreflight.Dimensions(image) != null;
+			// an object that alone takes more than what's left isn't read, and its source is refused in its place
+			long CacheLimit() => System.Math.Min(MaxObjectBytes, System.Math.Max(0, maxBytes - used));
 			var writtenKeys = new HashSet<string>(StringComparer.Ordinal);
 			// the folder the textures are in: table/, or room/ for a room; warm loads may pass no folder at all
 			var folderName = table?.Name ?? PackageApi.TableFolder;
@@ -245,6 +257,12 @@ namespace VisualPinball.Unity
 					using var stream = file.AsStream();
 					var bytes = VpeIntegrity.ReadBounded(stream, MaxObjectBytes);
 					if (bytes.LongLength != digest.Length || VpeIntegrity.Hash(bytes) != digest.Sha256) throw new InvalidDataException("Texture source checksum mismatch: " + texture.FileName);
+					// by its header, before anything decodes it
+					if (bounded && VpeGlbPreflight.Dimensions(bytes) is var (width, height)) {
+						if (width <= 0 || height <= 0 || width > VpeGlbPreflight.MaxImageSide || height > VpeGlbPreflight.MaxImageSide) {
+							throw new InvalidPackageException($"The texture '{texture.FileName}' is {width}×{height}; images are at most {VpeGlbPreflight.MaxImageSide} on a side.");
+						}
+					}
 					return bytes;
 				}, ct);
 			}
@@ -272,7 +290,8 @@ namespace VisualPinball.Unity
 			// A batch amortizes Unity's main-thread continuation over several cache reads.
 			// Only the current batch and one worker batch are retained, never the whole table.
 			var keys = requests.Select(request => request.Key).ToArray();
-			Task<List<ObjectData>> next = keys.Length == 0 ? null : Task.Run(() => ReadBatch(keys, 0, ct), ct);
+			var cacheLimit = CacheLimit();
+			Task<List<ObjectData>> next = keys.Length == 0 ? null : Task.Run(() => ReadBatch(keys, 0, ct, cacheLimit), ct);
 			List<ObjectData> batch = null;
 			var batchStart = 0;
 			var uploadSlice = System.Diagnostics.Stopwatch.StartNew();
@@ -287,14 +306,16 @@ namespace VisualPinball.Unity
 						uploadSlice.Start();
 						batchStart = i;
 						var following = i + batch.Count;
-						next = following < requests.Length ? Task.Run(() => ReadBatch(keys, following, ct), ct) : null;
+						var limit = CacheLimit();
+						next = following < requests.Length ? Task.Run(() => ReadBatch(keys, following, ct, limit), ct) : null;
 					}
 					var cached = batch[i - batchStart];
 					batch[i - batchStart] = null; // Release consumed CPU payloads while the next batch reads.
 					// Read-ahead can see a duplicate before its first occurrence has populated the cache.
 					if (cached == null && writtenKeys.Contains(key)) {
 						uploadSlice.Stop();
-						cached = await Task.Run(() => TryRead(key), ct);
+						var limit = CacheLimit();
+						cached = await Task.Run(() => TryRead(key, maxBytes: limit), ct);
 						uploadSlice.Start();
 					}
 					byte[] data;
@@ -305,10 +326,9 @@ namespace VisualPinball.Unity
 						if (cached.Header.NormalPacked) normalPacked.Add(source.Id);
 					} else {
 						data = await ReadSourceAsync(source);
+						var sampledBytes = merge != null && cookSupported ? await ReadSourceAsync(merge.CooksFromOcclusion ? merge.Mask : merge.Occlusion) : null;
 						descriptor.ByteOffset = 0; descriptor.ByteLength = data.Length;
-						Dictionary<string, Action<byte[], int, int>> transforms = null;
-						if (merge != null && cookSupported) {
-							var sampledBytes = await ReadSourceAsync(merge.CooksFromOcclusion ? merge.Mask : merge.Occlusion);
+						async Task<Dictionary<string, Action<byte[], int, int>>> OcclusionTransform() {
 							var other = await Task.Run(() => {
 								// the mask as the cook would make it: at its authored size, not the source file's
 								var pixels = merge.CooksFromOcclusion
@@ -321,11 +341,16 @@ namespace VisualPinball.Unity
 								? (rgba, width, height) => VpeBakedOcclusion.ComposeInto(rgba, width, height, other.Pixels, other.Width, other.Height, merge.AoRemap,
 									merge.Mask.WrapMode == VpeWrapModes.Repeat, merge.Mask.FilterMode == VpeFilterModes.Point)
 								: (rgba, width, height) => VpeBakedOcclusion.MultiplyInto(rgba, width, height, other.Pixels, other.Width, other.Height, merge.AoRemap);
-							transforms = new Dictionary<string, Action<byte[], int, int>>(StringComparer.Ordinal) { [source.Id] = transform };
+							return new Dictionary<string, Action<byte[], int, int>>(StringComparer.Ordinal) { [source.Id] = transform };
 						}
 						VpeTextureCook.Result cooked = null;
-						try { if (cookSupported) cooked = await VpeTextureCook.CookAsync(new[] { descriptor }, normals, data, null, ct, divisor, compress, transforms); }
-						catch (Exception e) when (!(e is OperationCanceledException) && !(e is OutOfMemoryException)) { Logger.Warn(e, "Texture cook failed; using encoded source {Texture}", source.FileName); }
+						try {
+							if (cookSupported && Sized(data) && (sampledBytes == null || Sized(sampledBytes))) {
+								var transforms = sampledBytes != null ? await OcclusionTransform() : null;
+								cooked = await VpeTextureCook.CookAsync(new[] { descriptor }, normals, data, null, ct, divisor, compress, transforms, bounded ? maxBytes - used : long.MaxValue);
+							}
+						}
+						catch (Exception e) when (!(e is OperationCanceledException) && !(e is OutOfMemoryException) && !(e is InvalidPackageException)) { Logger.Warn(e, "Texture cook failed; using encoded source {Texture}", source.FileName); }
 						if (merge != null && cooked == null) {
 							// Fall back to the authored mask as it was: its bytes (the encoded occlusion map is no
 							// mask) and its occlusion remap. Not cached, so the next load cooks it again.
@@ -336,6 +361,12 @@ namespace VisualPinball.Unity
 								descriptor.Id = source.Id;
 							}
 							VpeBakedOcclusion.RestoreRemap(payload, merge);
+						}
+						if (cooked == null && !Sized(data)) {
+							Logger.Warn("The texture {Texture} is no PNG or JPEG image; continuing without it.", source.FileName);
+							textures.Add(source.Id, null);
+							progress?.Invoke(i + 1, requests.Length);
+							continue;
 						}
 						var packed = cooked?.Manifest.AgPackedNormalIds.Contains(source.Id) == true;
 						if (cooked != null) { descriptor = cooked.Manifest.Textures.Single(); data = cooked.CookedData; }
@@ -349,11 +380,19 @@ namespace VisualPinball.Unity
 						}
 					}
 					descriptor.ByteOffset = 0; descriptor.ByteLength = data.Length;
+					long size = 0;
+					if (bounded) {
+						// cooked data is uploaded as it is, an encoded image as RGBA
+						size = !string.IsNullOrEmpty(descriptor.PixelFormat) ? data.Length
+							: VpeGlbPreflight.Dimensions(data) is var (width, height) ? VpeGlbPreflight.DecodedBytes(width, height, descriptor.GenerateMipMaps) : 0;
+						if (used + size > maxBytes) throw OverBudget();
+					}
 					using var provider = new VpeMaterialReader.TextureProvider(new[] { descriptor }, data);
 					Texture2D texture = null;
 					try { texture = provider.Get(source.Id); }
 					catch (Exception e) when (!(e is OperationCanceledException) && !(e is OutOfMemoryException)) { Logger.Warn(e, "Cannot upload texture {Texture}; continuing without it.", source.FileName); }
 					textures.Add(source.Id, texture);
+					if (texture) used += size;
 					progress?.Invoke(i + 1, requests.Length);
 					if (uploadSlice.ElapsedMilliseconds >= 8) { await Task.Yield(); uploadSlice.Restart(); }
 				}
@@ -373,13 +412,13 @@ namespace VisualPinball.Unity
 
 		// Stop after 16 objects or 32 MiB. A single object may cross the byte budget, but
 		// TryRead caps it at MaxObjectBytes. Even oversized inputs retain at most two bounded batches.
-		internal static List<ObjectData> ReadBatch(IReadOnlyList<string> keys, int start, CancellationToken ct)
+		internal static List<ObjectData> ReadBatch(IReadOnlyList<string> keys, int start, CancellationToken ct, long maxBytes = MaxObjectBytes)
 		{
 			var batch = new List<ObjectData>(16);
 			long bytes = 0;
 			while (start + batch.Count < keys.Count && batch.Count < 16 && bytes < 32L * 1024 * 1024) {
 				ct.ThrowIfCancellationRequested();
-				var data = TryRead(keys[start + batch.Count]);
+				var data = TryRead(keys[start + batch.Count], maxBytes: maxBytes);
 				batch.Add(data); // Keep misses in position so the main thread can cook the right source.
 				bytes += data?.Bytes.LongLength ?? 0;
 			}

@@ -4,6 +4,8 @@
 
 using System;
 using System.Collections;
+using System.Threading.Tasks;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -44,6 +46,94 @@ namespace VisualPinball.Unity.Test
 				Assert.That(texture.width, Is.EqualTo(8));
 				Assert.That(texture.height, Is.EqualTo(8));
 				Assert.That(texture.format, Is.EqualTo(TextureFormat.RGBA32));
+			}
+		}
+
+		[UnityTest] public IEnumerator TexturesOverTheirBudgetAreRefusedBeforeTheyAreAllThere()
+		{
+			var (payload, integrity) = Seed(19);
+			const long each = 8 * 8 * 4;
+			var uploaded = 0;
+			var task = VpeSharedTextureCache.LoadAsync(null, payload, integrity, 1, false, default, (done, _) => uploaded = done, each * 5);
+			while (!task.IsCompleted) yield return null;
+			Assert.That(task.IsFaulted, Is.True);
+			Assert.That(task.Exception.GetBaseException(), Is.InstanceOf<InvalidPackageException>());
+			Assert.That(uploaded, Is.EqualTo(5));
+			Assert.That(Textures(), Is.Empty);
+		}
+
+		// a header that says 16384x16384, and nothing to decode
+		private static readonly byte[] HugePng = {
+			0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0x40, 0, 0, 0, 0x40, 0, 8, 6, 0, 0, 0, 0, 0, 0, 0
+		};
+
+		[UnityTest] public IEnumerator AnImageOverTheBudgetIsNotDecoded()
+		{
+			var task = LoadSource(HugePng, 64L << 20);
+			while (!task.IsCompleted) yield return null;
+			Assert.That(task.IsFaulted, Is.True);
+			Assert.That(task.Exception.GetBaseException(), Is.InstanceOf<InvalidPackageException>());
+		}
+
+		[UnityTest] public IEnumerator AnImageOfAnotherFormatIsLeftOut()
+		{
+			var task = LoadSource(new byte[] { 0x49, 0x49, 0x2A, 0, 8, 0, 0, 0 }, 64L << 20);
+			while (!task.IsCompleted) yield return null;
+			if (task.IsFaulted) throw task.Exception.GetBaseException();
+			Assert.That(task.Result["source"] == null, Is.True, "a TIFF costs its picture, not the room");
+		}
+
+		// one of another format, and one whose header is all there is
+		[UnityTest] public IEnumerator AnUnreadableOcclusionLeavesTheMask([Values(false, true)] bool hasHeader)
+		{
+			if (!VpeTextureCook.IsSupported) Assert.Ignore("Occlusion is merged by the GPU cook only.");
+			var pixels = new Texture2D(4, 4, TextureFormat.RGBA32, false);
+			pixels.SetPixels32(Enumerable.Repeat(new Color32(200, 100, 50, 255), 16).ToArray());
+			var mask = pixels.EncodeToPNG();
+			UnityEngine.Object.DestroyImmediate(pixels);
+			var occlusion = hasHeader ? (byte[])HugePng.Clone() : new byte[] { 0x49, 0x49, 0x2A, 0, 8, 0, 0, 0 };
+			if (hasHeader) {
+				occlusion[18] = occlusion[22] = 0;
+				occlusion[19] = occlusion[23] = 4;
+			}
+			var payload = new VpeMaterialsPayload {
+				Textures = new[] { Source("mask"), Source("occlusion") },
+				Profiles = new[] { new VpeMaterialProfile { Type = VpeMaterialTypes.Lit, Lit = new VpeLitProfile {
+					MaskMap = new VpeTextureRef { TextureId = "mask" }, OcclusionMap = new VpeTextureRef { TextureId = "occlusion" }
+				} } }
+			};
+			var task = LoadSources(payload, 64L << 20, ("mask.png", mask), ("occlusion.png", occlusion));
+			while (!task.IsCompleted) yield return null;
+			if (task.IsFaulted) throw task.Exception.GetBaseException();
+			var texture = task.Result[payload.Profiles[0].Lit.MaskMap.TextureId];
+			Assert.That(texture != null, Is.True);
+			Assert.That((texture.width, texture.height), Is.EqualTo((4, 4)));
+		}
+
+		private VpeTexture Source(string id) => new() {
+			Id = id, SourceName = _prefix + "-" + id, FileName = id + ".png", MimeType = "image/png", Width = 4, Height = 4
+		};
+
+		private Task<Dictionary<string, Texture2D>> LoadSource(byte[] image, long maxBytes)
+		{
+			var payload = new VpeMaterialsPayload { Textures = new[] { Source("source") } };
+			UseAllTextures(payload);
+			return LoadSources(payload, maxBytes, ("source.png", image));
+		}
+
+		private Task<Dictionary<string, Texture2D>> LoadSources(VpeMaterialsPayload payload, long maxBytes, params (string Name, byte[] Data)[] files)
+		{
+			var path = Path.Combine(_cache, "source.vpe"); Directory.CreateDirectory(_cache);
+			using (var write = PackageApi.StorageManager.CreateStorage(path)) {
+				var folder = write.AddFolder(PackageApi.TableFolder).AddFolder(PackageApi.TexturesFolder);
+				foreach (var file in files) folder.AddFile(file.Name).SetData(file.Data);
+			}
+			return Load();
+
+			async Task<Dictionary<string, Texture2D>> Load()
+			{
+				using var storage = PackageApi.StorageManager.OpenStorage(path);
+				return await VpeSharedTextureCache.LoadAsync(storage.GetFolder(PackageApi.TableFolder), payload, VpeIntegrity.ReadManifest(storage), 1, false, default, null, maxBytes);
 			}
 		}
 
