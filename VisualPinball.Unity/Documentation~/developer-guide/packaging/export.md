@@ -28,6 +28,15 @@ The player exposes a disk-cache limit, defaulting to 10 GiB. It is a soft budget
 
 Editor VPE and VPX imports hash incoming sounds and reuse project/package clips with matching bytes (or supported equivalent PCM) and compatible importer settings. Matches leave shared assets untouched. Re-export embeds the selected source bytes, preserving portable playback and original table sound names.
 
+## VR Room
+
+A table can carry the room it is shown in when it's played in VR. In the table inspector's Package section, set one of these:
+
+- **VR Room Scene** is the scene of the room. Every export builds the room from it, so the table always carries the room's current state. The scene is opened beside the table's for that and closed again. If it's already open, it's exported as it is in the editor, unsaved changes included. This needs an HDRP project.
+- **VR Room File** is an already exported room (`.vpr`), used when no scene is set. A path inside the project is stored relative to the project folder.
+
+Both end up in the package as the room's `room/` folder, copied from the `.vpr` byte for byte. A room with errors, a scene without a room or a missing file stops the export before anything is written.
+
 ## Scene Payload
 
 The visible scene is exported to `table/table.glb` through [Unity's fork of glTFast](https://docs.unity3d.com/Packages/com.unity.cloud.gltfast@6.18/manual/index.html).

@@ -19,15 +19,20 @@ using UnityEngine;
 namespace VisualPinball.Unity
 {
 	/// <summary>
-	/// The VR room a table comes with, for its export: an exported room (<c>.vpr</c>) the table carries, copied
-	/// into the <c>.vpe</c> byte for byte, or else a built-in room the table asks for by name. Not packed itself:
-	/// the package's manifest says it (<c>room</c>, <c>roomRef</c>).
+	/// The VR room a table comes with, for its export: a room the table carries, built from its scene or exported
+	/// already (<c>.vpr</c>) and copied into the <c>.vpe</c> byte for byte, or else a built-in room the table asks for
+	/// by name. Not packed itself: the package's manifest says it (<c>room</c>, <c>roomRef</c>).
 	/// </summary>
 	[DisallowMultipleComponent]
 	[AddComponentMenu("Pinball/Room/Table Room")]
 	public class TableRoomComponent : MonoBehaviour
 	{
-		[Tooltip("An exported room (.vpr) the table carries. Its path, absolute or relative to the project folder.")]
+#if UNITY_EDITOR
+		[Tooltip("The scene of the room the table carries. The room is built from it whenever the table is saved as .vpe.")]
+		public UnityEditor.SceneAsset RoomScene;
+#endif
+
+		[Tooltip("An exported room (.vpr) the table carries when no scene is set. Its path, absolute or relative to the project folder.")]
 		public string RoomFile;
 
 		[Tooltip("A built-in room the table asks for when it carries none, by its name (\"studio\", \"game-room\").")]

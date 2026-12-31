@@ -142,7 +142,36 @@ namespace VisualPinball.Unity.Editor
 			} else {
 				PrepareTable();
 			}
-			await WritePackageFiles(path, progress, ct, new Stopwatch());
+			string builtRoom = null;
+			try {
+				var tableRoom = _isRoom ? null : _table.GetComponent<TableRoomComponent>();
+				if (tableRoom && tableRoom.RoomScene) {
+					// fresh with every export, so the table never carries an outdated room
+					builtRoom = Path.GetFullPath(FileUtil.GetUniqueTempPathInProject() + ".vpr");
+					await RoomSceneExport.WriteAsync(AssetDatabase.GetAssetPath(tableRoom.RoomScene), builtRoom, progress.Within(0f, 0.2f, "VR room: "), ct);
+					_roomPath = builtRoom;
+					progress = progress.Within(0.2f, 1f);
+				} else {
+					_roomPath = RoomFilePath(tableRoom);
+				}
+				await WritePackageFiles(path, progress, ct, new Stopwatch());
+			} finally {
+				if (builtRoom != null) {
+					TryDeletePartial(builtRoom);
+				}
+			}
+		}
+
+		// the exported room the table names, or null; one that is missing is told before the long export
+		private static string RoomFilePath(TableRoomComponent room)
+		{
+			if (!room || string.IsNullOrWhiteSpace(room.RoomFile)) {
+				return null;
+			}
+			var path = Path.IsPathRooted(room.RoomFile)
+				? room.RoomFile
+				: Path.GetFullPath(Path.Combine(Path.GetDirectoryName(Application.dataPath)!, room.RoomFile));
+			return File.Exists(path) ? path : throw new FileNotFoundException($"The table's VR room, '{path}', doesn't exist.", path);
 		}
 
 		private void PrepareTable()
@@ -444,6 +473,8 @@ namespace VisualPinball.Unity.Editor
 			VpePackageManifestIo.Write(storage, manifest);
 		}
 
+		// the exported room the table carries, or null
+		private string _roomPath;
 		private bool _embeddedRoom;
 
 		private void PrepareRoom()
@@ -624,19 +655,12 @@ namespace VisualPinball.Unity.Editor
 		private void EmbedRoom(IPackageStorage storage, CancellationToken ct)
 		{
 			_embeddedRoom = false;
-			if (_isRoom) {
+			if (_roomPath == null) {
 				return;
 			}
-			var room = _table.GetComponent<TableRoomComponent>();
-			if (!room || string.IsNullOrWhiteSpace(room.RoomFile)) {
-				return;
-			}
-			var roomPath = Path.IsPathRooted(room.RoomFile)
-				? room.RoomFile
-				: Path.GetFullPath(Path.Combine(Path.GetDirectoryName(Application.dataPath)!, room.RoomFile));
-			var descriptor = VpeRoomEmbedding.Embed(roomPath, storage, ct);
+			var descriptor = VpeRoomEmbedding.Embed(_roomPath, storage, ct);
 			_embeddedRoom = true;
-			Logger.Info($"Embedded the room '{descriptor.Title}' from {roomPath}.");
+			Logger.Info($"Embedded the room '{descriptor.Title}' from {_roomPath}.");
 		}
 
 		private static string GetWriterId()
