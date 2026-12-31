@@ -51,7 +51,7 @@ namespace VisualPinball.Unity
 		{
 			public VpeTextureCache.Manifest Manifest;
 			public byte[] CookedData;
-			/// <summary>Whether a normal map kept the steep edges it should have lost, because the compute kernel wasn't available.</summary>
+			/// <summary>Whether a normal map kept steep edges it should have had softened, because the compute kernel wasn't available.</summary>
 			public bool KeptEdges;
 		}
 
@@ -61,8 +61,8 @@ namespace VisualPinball.Unity
 			public VpeTexturePayload Cooked;
 			public bool Passthrough;
 			public bool IsNormal;
-			// A normal map whose steep edges are trimmed from the smaller mips.
-			public bool TrimsEdges;
+			// A normal map whose steep edges are softened in the smaller mips.
+			public bool SoftensEdges;
 			public bool UseBc7;
 			public bool MainThreadDecode;
 			// Changes the decoded RGBA32 pixels (bottom row first) before mips and compression.
@@ -91,7 +91,7 @@ namespace VisualPinball.Unity
 		/// support, decode failures); callers then fall back to the slow decode-at-load path.
 		/// <paramref name="pixelTransforms"/> change the decoded pixels of the textures they're keyed by
 		/// (RGBA32, bottom row first, at the decoded size) before mips and compression.
-		/// <paramref name="edgedNormalIds"/> are the normal maps to trim steep edges from (see <see cref="CollectEdgedNormalTextureIds"/>).
+		/// <paramref name="edgedNormalIds"/> are the normal maps to soften the steep edges of (see <see cref="CollectEdgedNormalTextureIds"/>).
 		/// Throws an <see cref="InvalidPackageException"/> before decoding anything when the cooked textures would take
 		/// more than <paramref name="maxCookedBytes"/>.
 		/// Must be awaited on the main thread.
@@ -242,8 +242,8 @@ namespace VisualPinball.Unity
 					}
 					if (item.Cooked.MipCount > 1) {
 						mipped.GenerateMips();
-						if (item.TrimsEdges && repackThisOnGpu) {
-							normalRepack.TrimSteepEdges(mipped);
+						if (item.SoftensEdges && repackThisOnGpu) {
+							normalRepack.SoftenSteepEdges(mipped);
 						}
 					}
 				} catch (Exception ex) {
@@ -408,7 +408,7 @@ namespace VisualPinball.Unity
 				$"in {cookStopwatch.ElapsedMilliseconds}ms (normalRepack={(repackOnGpu ? "gpu" : "cpu")}, " +
 				$"decodeWall={Interlocked.Read(ref decodeWallMs)}ms, decodeCpuSum={Interlocked.Read(ref decodeCpuMs)}ms, " +
 				$"firstGpuItem={firstGpuItemMs}ms, mainThreadUploads={uploadMs}ms).");
-			return new Result { Manifest = manifest, CookedData = cookedData, KeptEdges = !repackOnGpu && plan.Exists(item => item.TrimsEdges && item.UseBc7) };
+			return new Result { Manifest = manifest, CookedData = cookedData, KeptEdges = !repackOnGpu && plan.Exists(item => item.SoftensEdges && item.UseBc7) };
 		}
 
 		/// <summary>
@@ -488,7 +488,13 @@ namespace VisualPinball.Unity
 		}
 
 		/// <summary>
-		/// Ids of the normal maps of hard surfaces, whose baked edges glitter from a distance: those that only opaque lit
+		/// How much of its tilt a steep edge keeps where it's softened. More and it glitters in VR, less and the edge no
+		/// longer catches the light. Part of the shared cache's key.
+		/// </summary>
+		internal const float EdgeTilt = 0.3f;
+
+		/// <summary>
+		/// Ids of the normal maps of hard surfaces, whose baked edges glitter from a distance in VR: those that only opaque lit
 		/// materials use, with a mask that may hold metal. It isn't checked whether it does: glossy plastic glitters as well.
 		/// Inserts, decals and see-through materials keep every slope.
 		/// </summary>
@@ -588,7 +594,7 @@ namespace VisualPinball.Unity
 
 				var mipCount = asset.GenerateMipMaps ? MipCountFor(width, height) : 1;
 				item.IsNormal = normalIds.Contains(asset.Id);
-				item.TrimsEdges = item.IsNormal && edgedNormalIds != null && edgedNormalIds.Contains(asset.Id);
+				item.SoftensEdges = item.IsNormal && edgedNormalIds != null && edgedNormalIds.Contains(asset.Id);
 				item.UseBc7 = !asset.ForceUncompressed && compressTextures
 					&& width % 4 == 0 && height % 4 == 0 && width >= 4 && height >= 4;
 				item.Transform = pixelTransforms != null && pixelTransforms.TryGetValue(asset.Id, out var transform) ? transform : null;
@@ -687,16 +693,17 @@ namespace VisualPinball.Unity
 			var height = item.MipHeights[0];
 			for (var m = 1; m < item.Cooked.MipCount; m++) {
 				current = HalveBox(current, width, height, out width, out height);
-				var mip = item.TrimsEdges ? TrimSteepEdges(current, width, height, cancellationToken) : current;
+				var mip = item.SoftensEdges ? SoftenSteepEdges(current, width, height, cancellationToken) : current;
 				Buffer.BlockCopy(mip, 0, cookedData, (int)item.MipOffsets[m], mip.Length);
 			}
 		}
 
 		/// <summary>
-		/// The TrimSteepEdges kernel of VpeCookNormalRepack.compute, which explains it, for the normal maps that aren't
-		/// block-compressed: a steep texel with a flat one next to it takes that one's normal. Returns new RGBA32 pixels.
+		/// The SoftenSteepEdges kernel of VpeCookNormalRepack.compute, which explains it, for the normal maps that aren't
+		/// block-compressed: a steep texel with a flat one next to it keeps only <see cref="EdgeTilt"/> of what it's tilted
+		/// more. Returns new RGBA32 pixels.
 		/// </summary>
-		internal static byte[] TrimSteepEdges(byte[] normals, int width, int height, CancellationToken cancellationToken = default)
+		internal static byte[] SoftenSteepEdges(byte[] normals, int width, int height, CancellationToken cancellationToken = default)
 		{
 			const int reach = 2;
 			const float steepSquared = 0.067f;
@@ -715,17 +722,19 @@ namespace VisualPinball.Unity
 						continue;
 					}
 					var least = flatSquared;
+					var flat = i;
 					for (var dy = -reach; dy <= reach; dy++) {
 						for (var dx = -reach; dx <= reach; dx++) {
 							var other = (Mathf.Clamp(y + dy, 0, height - 1) * width + Mathf.Clamp(x + dx, 0, width - 1)) * 4;
 							var squared = TiltSquared(other);
 							if (squared < least) {
 								least = squared;
-								result[i + 1] = normals[other + 1];
-								result[i + 3] = normals[other + 3];
+								flat = other;
 							}
 						}
 					}
+					result[i + 1] = (byte)Mathf.RoundToInt(Mathf.Lerp(normals[flat + 1], normals[i + 1], EdgeTilt));
+					result[i + 3] = (byte)Mathf.RoundToInt(Mathf.Lerp(normals[flat + 3], normals[i + 3], EdgeTilt));
 				}
 			}
 			return result;

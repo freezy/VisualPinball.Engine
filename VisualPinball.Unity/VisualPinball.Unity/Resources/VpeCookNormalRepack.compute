@@ -12,7 +12,7 @@
 // read, like the CPU path halves it: each destination texel averages the source texels it covers, at least one, so ratios
 // that aren't whole numbers keep the edges and a smaller source is stretched.
 #pragma kernel RepackNormal
-#pragma kernel TrimSteepEdges
+#pragma kernel SoftenSteepEdges
 
 Texture2D<float4> _Source;
 RWTexture2D<float4> _Dest;
@@ -41,22 +41,24 @@ void RepackNormal(uint3 id : SV_DispatchThreadID)
 	_Dest[id.xy] = float4(1.0, s.g, 1.0, s.r * s.a);
 }
 
-// Trims the steep edges baked into a hard surface's normal map from one of its smaller mips. _Source is a copy of that mip
-// in the AG layout, _Dest the mip itself.
+// Softens the steep edges baked into a hard surface's normal map in one of its smaller mips, for VR. _Source is a copy of
+// that mip in the AG layout, _Dest the mip itself.
 //
 // Such a map tilts the normal by some 40 degrees along the edges of each part, and its padding repeats that tilt around the
 // part. On the part the bevel is a texel or two wide, less than a pixel from where the smaller mips are used, but MSAA shades
 // a triangle's edge pixels at positions beyond the triangle, on the padding: the whole edge shows the bevel's highlight, as
-// a row of white dots. A steep texel with a flat one next to it takes that one's normal. Slopes without a flat texel in reach,
-// such as round parts and facets, stay as they are.
+// a row of white dots. A steep texel with a flat one next to it keeps only a part of what it's tilted more than that one,
+// enough for the edge to catch the light as a line. Slopes without a flat texel in reach, such as round parts and facets,
+// stay as they are.
 //
-// Keep in sync with VpeTextureCook.TrimSteepEdges, which does the same on the CPU.
+// Keep in sync with VpeTextureCook.SoftenSteepEdges, which does the same on the CPU. _EdgeTilt is its EdgeTilt.
+float _EdgeTilt;
 static const int EdgeReach = 2;
 static const float SteepSquared = 0.067; // sin(15 degrees)^2
 static const float FlatSquared = 0.011;  // sin(6 degrees)^2
 
 [numthreads(8, 8, 1)]
-void TrimSteepEdges(uint3 id : SV_DispatchThreadID)
+void SoftenSteepEdges(uint3 id : SV_DispatchThreadID)
 {
 	if (id.x >= _Width || id.y >= _Height) {
 		return;
@@ -64,6 +66,7 @@ void TrimSteepEdges(uint3 id : SV_DispatchThreadID)
 	float2 normal = _Source.Load(int3(id.xy, 0)).ag;
 	float2 tilt = normal * 2.0 - 1.0;
 	if (dot(tilt, tilt) > SteepSquared) {
+		float2 base = normal;
 		float least = FlatSquared;
 		int2 size = int2(_Width, _Height);
 		for (int y = -EdgeReach; y <= EdgeReach; y++) {
@@ -73,10 +76,11 @@ void TrimSteepEdges(uint3 id : SV_DispatchThreadID)
 				float squared = dot(otherTilt, otherTilt);
 				if (squared < least) {
 					least = squared;
-					normal = other;
+					base = other;
 				}
 			}
 		}
+		normal = lerp(base, normal, _EdgeTilt);
 	}
 	_Dest[id.xy] = float4(1.0, normal.y, 1.0, normal.x);
 }

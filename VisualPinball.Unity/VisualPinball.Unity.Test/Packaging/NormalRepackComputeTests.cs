@@ -37,7 +37,7 @@ namespace VisualPinball.Unity.Test
 		private static Color32 EdgedPart(int x, int y) => x < 8 ? new Color32(255, 128, 255, 129) : x < 16 ? new Color32(255, 128, 255, 210) : new Color32(255, 40, 255, 128);
 
 		[Test]
-		public void SteepEdgesNextToFlatTexelsAreTrimmedFromTheSmallerMips()
+		public void SteepEdgesNextToFlatTexelsAreSoftenedInTheSmallerMips()
 		{
 			var repack = new VpeNormalRepackCompute();
 			if (!repack.Initialize()) Assert.Ignore("Compute shaders are not available.");
@@ -50,14 +50,14 @@ namespace VisualPinball.Unity.Test
 				normals.Create();
 				Graphics.CopyTexture(source, 0, 0, normals, 0, 0);
 				normals.GenerateMips();
-				repack.TrimSteepEdges(normals);
+				repack.SoftenSteepEdges(normals);
 
 				var full = Read(normals, 0);
 				Assert.That(full[8].a, Is.EqualTo(210), "the full size keeps its edges");
 				var half = Read(normals, 1);
 				Assert.That(half[3].a, Is.EqualTo(129), "flat texels stay");
-				Assert.That(half[4].a, Is.EqualTo(129), "the edge takes the flat normal next to it");
-				Assert.That(half[5].a, Is.EqualTo(129));
+				Assert.That(half[4].a, Is.InRange(152, 154), "the edge keeps a part of its tilt");
+				Assert.That(half[5].a, Is.InRange(152, 154));
 				Assert.That(half[6].a, Is.EqualTo(210), "steep texels out of a flat one's reach stay");
 				Assert.That(half[12].g, Is.EqualTo(40), "slopes stay");
 			} finally {
@@ -67,21 +67,21 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
-		public void TheCpuTrimsTheSameEdges()
+		public void TheCpuSoftensTheSameEdges()
 		{
 			const int size = 16;
 			var pixels = Enumerable.Range(0, size * size).SelectMany(i => {
 				var c = EdgedPart(i % size * 2, i / size * 2);
 				return new[] { c.r, c.g, c.b, c.a };
 			}).ToArray();
-			var trimmed = VpeTextureCook.TrimSteepEdges(pixels, size, size);
-			Assert.That(new[] { 3, 4, 5, 6 }.Select(x => (int)trimmed[x * 4 + 3]), Is.EqualTo(new[] { 129, 129, 129, 210 }));
-			Assert.That(trimmed[12 * 4 + 1], Is.EqualTo(40));
+			var softened = VpeTextureCook.SoftenSteepEdges(pixels, size, size);
+			Assert.That(new[] { 3, 4, 5, 6 }.Select(x => (int)softened[x * 4 + 3]), Is.EqualTo(new[] { 129, 153, 153, 210 }));
+			Assert.That(softened[12 * 4 + 1], Is.EqualTo(40));
 			Assert.That(pixels[4 * 4 + 3], Is.EqualTo(210), "the source isn't changed");
 		}
 
 		[Test]
-		public void OnlyMapsOfOpaqueMaterialsWithMetalAreTrimmed()
+		public void OnlyMapsOfOpaqueMaterialsWithMetalAreSoftened()
 		{
 			VpeMaterialProfile Lit(string normal, string surface = VpeSurfaceTypes.Opaque, float metal = 1f, string mask = "mask") => new() {
 				Type = VpeMaterialTypes.Lit,
