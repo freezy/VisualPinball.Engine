@@ -597,6 +597,10 @@ namespace VisualPinball.Unity.Test
 			Assert.Throws<InvalidPackageException>(() => VpeGlbPreflight.CheckImages(buffer, 1L << 30, "room"));
 			var wrapping = Glb("{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":24}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":9223372034707292160,\"byteLength\":4294967320}],\"images\":[{\"bufferView\":0}]}", png);
 			Assert.Throws<InvalidPackageException>(() => VpeGlbPreflight.CheckImages(wrapping, 1L << 30, "room"), "a view whose end wraps around");
+			// one 4x4 image: two samplers that say the same, one that doesn't, and a texture of the same again
+			var sampled = Glb("{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":24}],\"bufferViews\":[{\"buffer\":0,\"byteLength\":24}],\"images\":[{\"bufferView\":0}],"
+				+ "\"samplers\":[{\"wrapS\":10497,\"minFilter\":9729,\"magFilter\":9729},{},{\"wrapS\":33071}],\"textures\":[{\"source\":0,\"sampler\":0},{\"source\":0,\"sampler\":1},{\"source\":0,\"sampler\":2},{\"source\":0,\"sampler\":2}]}", png);
+			Assert.That(VpeGlbPreflight.CheckImages(sampled, 1L << 30, "room"), Is.EqualTo(2 * (16L + 4 + 1) * 4), "a texture for each way it's sampled");
 			var outOfRange = Glb("{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":24}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":99999999999999999999,\"byteLength\":24}],\"images\":[{\"bufferView\":0}]}", png);
 			Assert.Throws<InvalidPackageException>(() => VpeGlbPreflight.CheckImages(outOfRange, 1L << 30, "room"), "an offset no integer holds");
 		}
@@ -626,6 +630,35 @@ namespace VisualPinball.Unity.Test
 		}
 
 		[Test]
+		public void ARoomWithoutASceneIsNotEmbedded()
+		{
+			var (room, _, _) = Room("Cellar");
+			var whole = Temp(".vpr");
+			PackageWriter.ForRoom(room).WritePackageSync(whole);
+			// the same package, its integrity entries included, only without the scene
+			var broken = Temp(".vpr");
+			using (var from = PackageApi.StorageManager.OpenStorage(whole))
+			using (var to = PackageApi.StorageManager.CreateStorage(broken)) {
+				VpePackageManifestIo.Write(to, VpePackageManifestIo.TryRead(from));
+				CopyWithoutScene(from.GetFolder(VpePackageKinds.RoomFolder), to.AddFolder(VpePackageKinds.RoomFolder));
+			}
+			Assert.That(RuntimeRoomReader.ReadDescriptor(broken), Is.Not.Null);
+			using (var target = PackageApi.StorageManager.CreateStorage(Temp(".vpe"))) {
+				Assert.Throws<InvalidPackageException>(() => VpeRoomEmbedding.Embed(broken, target));
+			}
+
+			static void CopyWithoutScene(IPackageFolder from, IPackageFolder to)
+			{
+				from.VisitFiles(file => {
+					if (file.Name != RuntimeRoomReader.SceneFile) {
+						to.AddFile(file.Name).SetData(file.GetData());
+					}
+				});
+				from.VisitFolders(folder => CopyWithoutScene(folder, to.AddFolder(folder.Name)));
+			}
+		}
+
+		[Test]
 		public void ARoomWithoutASceneIsRefused()
 		{
 			var path = Temp(".vpr");
@@ -643,6 +676,7 @@ namespace VisualPinball.Unity.Test
 			var (room, _, _) = Room("Patio");
 			var environment = room.AddComponent<RoomEnvironmentComponent>();
 			environment.Sky = RoomSkyMode.Color;
+			environment.SkyColor = new Color(0.2f, 0.4f, 0.6f);
 			environment.Fog = true;
 			environment.FogStart = 3f;
 			var path = Temp(".vpr");
@@ -655,6 +689,8 @@ namespace VisualPinball.Unity.Test
 			var loaded = Take(task);
 			Assert.That(loaded.Environment, Is.Not.Null);
 			Assert.That(loaded.Environment.Sky.Cubemap, Is.Not.Null, "the colour's sky");
+			var color = RoomExportOptions.AuthoredEnvironment(room).Sky.Color;
+			Assert.That((color.R, color.G, color.B), Is.EqualTo((0.2f, 0.4f, 0.6f)));
 			Assert.That(loaded.Environment.Fog.Enabled, Is.True);
 			Assert.That(loaded.Environment.Fog.Start, Is.EqualTo(3f));
 

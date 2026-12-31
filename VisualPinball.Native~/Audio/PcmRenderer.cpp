@@ -16,6 +16,17 @@ constexpr int ZoneCount = 5, TapCount = 4, TapSize = 8192, MaxChannels = 16;
 // The mechanical buses (0 and 1) have a second buffer each for the pair near the backbox, after the seven buses.
 constexpr int SurroundBuses = 2, BufferCount = BusCount + SurroundBuses;
 static_assert(std::atomic<float>::is_always_lock_free && std::atomic<std::uint64_t>::is_always_lock_free, "PCM control atomics must be lock-free");
+// The frames a ring holds: what was loaded belongs together only if the reader didn't move on meanwhile.
+float Queued(const std::atomic<std::uint64_t>& write, const std::atomic<std::uint64_t>& read, int size) {
+	auto from = read.load(); std::uint64_t queued = 0;
+	for (int i = 0; i < 4; ++i) {
+		queued = write.load() - from;
+		const auto now = read.load();
+		if (now == from) break;
+		from = now;
+	}
+	return static_cast<float>(std::min<std::uint64_t>(queued, size));
+}
 float Finite(float value) { return std::isfinite(value) ? value : 0.f; }
 bool Depth(float depth) { return std::isfinite(depth) && depth >= 0 && depth <= 1; }
 bool Controls(float gain, float pitch, float pan) { return std::isfinite(gain) && gain >= 0 && gain <= 4 && std::isfinite(pitch) && pitch >= .01f && pitch <= 3 && std::isfinite(pan) && pan >= -1 && pan <= 1; }
@@ -365,9 +376,7 @@ int VpePcmStreamPushTo(void* context, int stream, const void* samples, int frame
 int VpePcmStreamMetrics(void* context, int stream, float* values, int count) {
 	auto* s = Stream(context, stream);
 	if (!s || !values || count != 6) return 0;
-	// read first: it can only move on towards a write loaded after it, so the difference never wraps
-	const auto read = s->read.load();
-	values[0] = static_cast<float>(s->write.load() - read); values[1] = static_cast<float>(s->Control());
+	values[0] = Queued(s->write, s->read, StreamSize); values[1] = static_cast<float>(s->Control());
 	values[2] = s->underflows.load(); values[3] = s->overflows.load(); values[4] = s->discontinuities.load(); values[5] = s->drops.load();
 	return 1;
 }
@@ -729,8 +738,7 @@ int VpePcmTapRender(void* context, int tap, float* output, int frames, int chann
 int VpePcmTapMetrics(void* context, int tap, float* values, int count) {
 	if (!context || tap < 0 || tap >= TapCount || !values || count != 5) return 0;
 	const auto& t = C(context)->taps[tap];
-	const auto read = t.read.load(); // first, as in VpePcmStreamMetrics
-	values[0] = static_cast<float>(t.write.load() - read); values[1] = static_cast<float>(t.Control());
+	values[0] = Queued(t.write, t.read, TapSize); values[1] = static_cast<float>(t.Control());
 	values[2] = t.underflows.load(); values[3] = t.overflows.load(); values[4] = t.drops.load();
 	return 1;
 }

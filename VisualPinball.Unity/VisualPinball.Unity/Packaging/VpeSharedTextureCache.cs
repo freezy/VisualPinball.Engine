@@ -19,6 +19,10 @@ namespace VisualPinball.Unity
 	{
 		public const int Version = 1;
 		public const int MaxObjectBytes = 512 * 1024 * 1024;
+		// what a source of a package that isn't trusted may take decoded, one at a time
+		private const long MaxSourceBytes = 512L << 20;
+		// enough for nearly every image's size
+		private const int HeaderBytes = 64 << 10;
 		public static long QuotaBytes = 10L * 1024 * 1024 * 1024;
 		private static readonly object Gate = new();
 		private static readonly Dictionary<string, DateTime> Recency = new(StringComparer.Ordinal);
@@ -257,12 +261,6 @@ namespace VisualPinball.Unity
 					using var stream = file.AsStream();
 					var bytes = VpeIntegrity.ReadBounded(stream, MaxObjectBytes);
 					if (bytes.LongLength != digest.Length || VpeIntegrity.Hash(bytes) != digest.Sha256) throw new InvalidDataException("Texture source checksum mismatch: " + texture.FileName);
-					// by its header, before anything decodes it
-					if (bounded && VpeGlbPreflight.Dimensions(bytes) is var (width, height)) {
-						if (width <= 0 || height <= 0 || width > VpeGlbPreflight.MaxImageSide || height > VpeGlbPreflight.MaxImageSide) {
-							throw new InvalidPackageException($"The texture '{texture.FileName}' is {width}×{height}; images are at most {VpeGlbPreflight.MaxImageSide} on a side.");
-						}
-					}
 					return bytes;
 				}, ct);
 			}
@@ -287,6 +285,17 @@ namespace VisualPinball.Unity
 				}
 				return (Source: source, Descriptor: descriptor, Digest: digest, Key: Key(descriptor, hash, normals.Contains(source.Id), divisor, compress, cookSupported), Merge: merge);
 			}).ToArray();
+			if (bounded && table != null) {
+				// all of them, also those that are cached: whether a room loads doesn't depend on what was loaded before
+				var files = requests.SelectMany(r => r.Merge == null ? new[] { r.Source.FileName } : new[] { r.Merge.Mask.FileName, r.Merge.Occlusion.FileName })
+					.Distinct(StringComparer.Ordinal).ToArray();
+				await Task.Run(() => {
+					foreach (var file in files) {
+						ct.ThrowIfCancellationRequested();
+						CheckSourceSize(table, file);
+					}
+				}, ct);
+			}
 			// A batch amortizes Unity's main-thread continuation over several cache reads.
 			// Only the current batch and one worker batch are retained, never the whole table.
 			var keys = requests.Select(request => request.Key).ToArray();
@@ -407,6 +416,40 @@ namespace VisualPinball.Unity
 				if (next != null) { try { await next; } catch { /* Preserve the original failure. */ } }
 				foreach (var texture in textures.Values) if (texture) { if (Application.isPlaying) UnityEngine.Object.Destroy(texture); else UnityEngine.Object.DestroyImmediate(texture); }
 				throw;
+			}
+		}
+
+		// Refuses an image too large to decode, by its header. One without a readable header isn't decoded at all, and
+		// a missing one fails when it's read.
+		private static void CheckSourceSize(IPackageFolder table, string fileName)
+		{
+			if (!table.TryGetFolder(PackageApi.TexturesFolder, out var textures) || !PackageApi.TryGetTextureFile(textures, fileName, out var file)) {
+				return;
+			}
+			(int Width, int Height)? size;
+			using (var stream = file.AsStream()) {
+				var start = new byte[HeaderBytes];
+				int length = 0, read;
+				while (length < start.Length && (read = stream.Read(start, length, start.Length - length)) > 0) {
+					length += read;
+				}
+				Array.Resize(ref start, length);
+				size = VpeGlbPreflight.Dimensions(start);
+			}
+			if (size == null) {
+				// a JPEG's size comes after its metadata, which can be long
+				using var stream = file.AsStream();
+				size = VpeGlbPreflight.Dimensions(VpeIntegrity.ReadBounded(stream, MaxObjectBytes));
+			}
+			if (size is not var (width, height)) {
+				return;
+			}
+			if (width <= 0 || height <= 0 || width > VpeGlbPreflight.MaxImageSide || height > VpeGlbPreflight.MaxImageSide) {
+				throw new InvalidPackageException($"The texture '{fileName}' is {width}×{height}; images are at most {VpeGlbPreflight.MaxImageSide} on a side.");
+			}
+			var bytes = VpeGlbPreflight.DecodedBytes(width, height, false);
+			if (bytes > MaxSourceBytes) {
+				throw new InvalidPackageException($"The texture '{fileName}' takes {bytes >> 20} MiB decoded, more than the {MaxSourceBytes >> 20} MiB an image may.");
 			}
 		}
 

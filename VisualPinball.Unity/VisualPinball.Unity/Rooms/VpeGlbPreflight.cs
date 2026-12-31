@@ -15,15 +15,19 @@
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Text;
 using Newtonsoft.Json.Linq;
+using UnityEngine;
 
 namespace VisualPinball.Unity
 {
 	/// <summary>
 	/// Checks an untrusted GLB before glTFast decodes it: self-contained (no buffer or image URIs, data URIs
 	/// included), and its images, read from their headers, decoded with their mips within a budget. Every image
-	/// counts, also those no texture uses, since glTFast decodes them all.
+	/// counts, also those no texture uses, since glTFast decodes them all, and once for each way it's sampled, since
+	/// glTFast makes a texture of each.
 	/// </summary>
 	public static class VpeGlbPreflight
 	{
@@ -75,6 +79,7 @@ namespace VisualPinball.Unity
 			var views = json["bufferViews"] as JArray;
 			long total = 0;
 			if (json["images"] is JArray images) {
+				var variants = SamplerVariants(json);
 				for (var i = 0; i < images.Count; i++) {
 					var image = images[i] as JObject;
 					if (image == null || image["uri"] != null) {
@@ -95,13 +100,61 @@ namespace VisualPinball.Unity
 					if (width <= 0 || height <= 0 || width > MaxImageSide || height > MaxImageSide) {
 						throw new InvalidPackageException($"The {what}'s scene image {i} is {width}×{height}; images are at most {MaxImageSide} on a side.");
 					}
-					total += DecodedBytes(width, height, true);
+					total += DecodedBytes(width, height, true) * (variants.TryGetValue(i, out var samplers) ? samplers.Count : 1);
 					if (total > maxBytes) {
 						throw new InvalidPackageException($"The {what}'s images take more than the {maxBytes >> 20} MiB they may, decoded.");
 					}
 				}
 			}
 			return total;
+		}
+
+		// The samplers each image is used with, by the filter and wrap modes glTFast makes of them: it shares a
+		// texture between those that come out the same.
+		private static Dictionary<long, HashSet<(FilterMode, TextureWrapMode, TextureWrapMode)>> SamplerVariants(JObject json)
+		{
+			var variants = new Dictionary<long, HashSet<(FilterMode, TextureWrapMode, TextureWrapMode)>>();
+			if (json["textures"] is not JArray textures) {
+				return variants;
+			}
+			var samplers = json["samplers"] as JArray;
+			foreach (var texture in textures.OfType<JObject>()) {
+				var index = Integer(texture["sampler"], -1);
+				var sampler = samplers != null && index >= 0 && index < samplers.Count ? samplers[(int)index] as JObject : null;
+				var key = (Filter(sampler), Wrap(sampler?["wrapS"]), Wrap(sampler?["wrapT"]));
+				Add(texture["source"], key);
+				// KHR_texture_basisu and the like name another image
+				if (texture["extensions"] is JObject extensions) {
+					foreach (var extension in extensions.Properties()) {
+						Add((extension.Value as JObject)?["source"], key);
+					}
+				}
+			}
+			return variants;
+
+			void Add(JToken source, (FilterMode, TextureWrapMode, TextureWrapMode) key)
+			{
+				var image = Integer(source, -1);
+				if (image < 0) {
+					return;
+				}
+				if (!variants.TryGetValue(image, out var keys)) {
+					variants[image] = keys = new HashSet<(FilterMode, TextureWrapMode, TextureWrapMode)>();
+				}
+				keys.Add(key);
+			}
+
+			static FilterMode Filter(JObject sampler) => Integer(sampler?["minFilter"], -1) switch {
+				9987 => FilterMode.Trilinear,
+				9728 or 9984 or 9986 => FilterMode.Point,
+				_ => Integer(sampler?["magFilter"], -1) == 9728 ? FilterMode.Point : FilterMode.Bilinear,
+			};
+
+			static TextureWrapMode Wrap(JToken mode) => Integer(mode, -1) switch {
+				33071 => TextureWrapMode.Clamp,
+				33648 => TextureWrapMode.Mirror,
+				_ => TextureWrapMode.Repeat,
+			};
 		}
 
 		// an index, offset or length; -1, which none of them can be, for anything that's no integer of a sensible size

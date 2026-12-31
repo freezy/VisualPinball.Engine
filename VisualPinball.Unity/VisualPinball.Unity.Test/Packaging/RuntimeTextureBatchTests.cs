@@ -75,6 +75,24 @@ namespace VisualPinball.Unity.Test
 			Assert.That(task.Exception.GetBaseException(), Is.InstanceOf<InvalidPackageException>());
 		}
 
+		// also when a table left the same texture in the cache
+		[UnityTest] public IEnumerator ASourceTooLargeToDecodeIsRefused([Values(false, true)] bool cached)
+		{
+			if (cached) {
+				var descriptor = VpeTextureSources.ToPayload(Source("source"));
+				var key = VpeSharedTextureCache.Key(descriptor, VpeIntegrity.Hash(HugePng), false, 1, false, VpeTextureCook.IsSupported);
+				descriptor.PixelFormat = VpePixelFormats.Rgba32; descriptor.MimeType = "application/octet-stream";
+				VpeSharedTextureCache.Write(key, descriptor, new byte[4 * 4 * 4], false);
+				var table = LoadSource(HugePng, long.MaxValue);
+				while (!table.IsCompleted) yield return null;
+				Assert.That(table.Result["source"] != null, Is.True, "the cache has it");
+			}
+			var task = LoadSource(HugePng, 8L << 30);
+			while (!task.IsCompleted) yield return null;
+			Assert.That(task.IsFaulted, Is.True);
+			Assert.That(task.Exception.GetBaseException(), Is.InstanceOf<InvalidPackageException>());
+		}
+
 		[UnityTest] public IEnumerator AnImageOfAnotherFormatIsLeftOut()
 		{
 			var task = LoadSource(new byte[] { 0x49, 0x49, 0x2A, 0, 8, 0, 0, 0 }, 64L << 20);
